@@ -7,7 +7,8 @@
  * `structuredContent` and `content[]` — for a `/search` HTTP failure and each
  * tool's outage recovery, Europe PMC's empty `{ version }` envelope, a sort it
  * refuses, the single-source query the search sends, and a 503 on a
- * caller-supplied `cursorMark`.
+ * caller-supplied `cursorMark` — and, on a served page, the preprint server and
+ * version links Europe PMC sends (#328).
  * @module tests/mcp-server/tools/definitions/europepmc-search-failures.test
  */
 
@@ -18,6 +19,14 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { EUROPEPMC_SERVICE_ERRORS } from '@/services/error-contracts.js';
 import { readCommonMark, textBlocks } from '../../../_helpers.js';
+import {
+  MED43044327_CORE,
+  MED43044327_LINK,
+  MED43044327_LITE,
+  PPR1367458_CORE,
+  PPR1367458_LINK,
+  PPR1367458_LITE,
+} from '../../../services/europe-pmc/_preprint-fixtures.js';
 
 vi.mock('@cyanheads/mcp-ts-core/utils', async () => {
   const actual = await vi.importActual<typeof import('@cyanheads/mcp-ts-core/utils')>(
@@ -102,7 +111,7 @@ function stubFetch(replies: Reply[]) {
 type ErrorEnvelope = {
   code: number;
   message: string;
-  data?: { reason?: string; retryAfter?: string; recovery?: { hint: string } };
+  data?: { reason?: string; retryAfter?: string; retryable?: boolean; recovery?: { hint: string } };
 };
 
 /**
@@ -248,11 +257,12 @@ describe.each([
     expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
     expect(error.data?.reason).toBe('europepmc_unreachable');
     expect(error.data?.recovery?.hint).toBe(unreachableHint);
+    expect(error.data?.retryable).toBe(true);
     expect(error.message).toMatch(
       new RegExp(`Status: 503.*\\(failed after ${EXHAUSTED} attempts\\)$`),
     );
     expect(text).toBe(
-      `Error: ${error.message}\n\nRecovery: ${unreachableHint}\n\n(reason europepmc_unreachable)`,
+      `Error: ${error.message}\n\nRecovery: ${unreachableHint}\n\n(reason europepmc_unreachable · retryable)`,
     );
     expect(fetchSpy).toHaveBeenCalledTimes(EXHAUSTED);
   });
@@ -270,12 +280,13 @@ describe.each([
     expect(error.data?.retryAfter).toBe('5');
     expect(error.data?.reason).toBe('europepmc_rate_limited');
     expect(error.data?.recovery?.hint).toBe(RATE_LIMITED_HINT);
+    expect(error.data?.retryable).toBe(true);
     expect(error.message).toMatch(
       new RegExp(`Status: 429.*\\(failed after ${EXHAUSTED} attempts\\)$`),
     );
     // The framework's closing line carries the wait too, as a code span.
     expect(text).toBe(
-      `Error: ${error.message}\n\nRecovery: ${RATE_LIMITED_HINT}\n\n(reason europepmc_rate_limited · retry after ⟨code_inline:5⟩)`,
+      `Error: ${error.message}\n\nRecovery: ${RATE_LIMITED_HINT}\n\n(reason europepmc_rate_limited · retryable · retry after ⟨code_inline:5⟩)`,
     );
     expect(text).not.toContain(unreachableHint);
     expect(fetchSpy).toHaveBeenCalledTimes(EXHAUSTED);
@@ -291,8 +302,9 @@ describe.each([
     );
     expect(error.data?.reason).toBe('europepmc_timed_out');
     expect(error.data?.recovery?.hint).toBe(unreachableHint);
+    expect(error.data?.retryable).toBe(true);
     expect(text).toBe(
-      `Error: ${error.message}\n\nRecovery: ${unreachableHint}\n\n(reason europepmc_timed_out)`,
+      `Error: ${error.message}\n\nRecovery: ${unreachableHint}\n\n(reason europepmc_timed_out · retryable)`,
     );
     expect(text).not.toContain('europepmc_unreachable');
     expect(fetchSpy).toHaveBeenCalledTimes(EXHAUSTED);
@@ -386,10 +398,11 @@ describe.each([
         reason: 'europepmc_deadline_exceeded',
         deadlineMs: 45_000,
         recovery: { hint: outageHint },
+        retryable: true,
       },
     });
     expect(text).toBe(
-      `Error: ${error.message}\n\nRecovery: ${outageHint}\n\n(reason europepmc_deadline_exceeded)`,
+      `Error: ${error.message}\n\nRecovery: ${outageHint}\n\n(reason europepmc_deadline_exceeded · retryable)`,
     );
     // Two requests run out their own 20 s timeout; the deadline cuts the third.
     expect(fetchSpy).toHaveBeenCalledTimes(3);
@@ -576,12 +589,13 @@ describe('pubmed_europepmc_search sorts Europe PMC refuses (#239)', () => {
       expect(error.data?.reason).toBe('europepmc_unreachable');
       expect(error.data).not.toHaveProperty('sort');
       expect(error.data?.recovery?.hint).toBe(SEARCH_UNREACHABLE_HINT);
+      expect(error.data?.retryable).toBe(true);
       expect(error.message).toMatch(
         new RegExp(`Status: 503 \\(failed after ${EXHAUSTED} attempts\\)$`),
       );
       expect(error.message).not.toContain('CITED');
       expect(text).toBe(
-        `Error: ${error.message}\n\nRecovery: ${SEARCH_UNREACHABLE_HINT}\n\n(reason europepmc_unreachable)`,
+        `Error: ${error.message}\n\nRecovery: ${SEARCH_UNREACHABLE_HINT}\n\n(reason europepmc_unreachable · retryable)`,
       );
       // Every attempt with the sort at the caller's page size; no probe.
       expect(sentParams().map((p) => [p.get('sort'), p.get('pageSize')])).toEqual(
@@ -875,4 +889,64 @@ describe('pubmed_europepmc_search query too long for a URL (#321)', () => {
       expect(sentInit?.method ?? 'GET').toBe(method);
     },
   );
+});
+
+/**
+ * PPR1367458 and MED/43044327 as Europe PMC's `/search` served them, through the
+ * real service, its JSON parse included: the `reference` line break crosses the
+ * wire as a JSON `\n` escape. The readers are tabled at their own seam. (#328)
+ */
+describe('preprint server and version links on a served page (#328)', () => {
+  const PAGE_QUERY = '(EXT_ID:PPR1367458 AND SRC:PPR) OR (EXT_ID:43044327 AND SRC:MED)';
+  const served = (resultType: 'core' | 'lite', result: unknown[]): Reply => ({
+    status: 200,
+    body: {
+      version: '6.9',
+      hitCount: result.length,
+      request: { queryString: PAGE_QUERY, resultType, cursorMark: '*', pageSize: result.length },
+      resultList: { result },
+    },
+  });
+
+  it('pubmed_europepmc_fetch returns both fields of a core page on both paths', async () => {
+    stubFetch([served('core', [PPR1367458_CORE, MED43044327_CORE])]);
+    const result = await runToolContract(pubmedEuropepmcFetchTool, {
+      records: [
+        { source: 'PPR', epmcId: 'PPR1367458' },
+        { source: 'MED', epmcId: '43044327' },
+      ],
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(sentParams()[0]?.get('resultType')).toBe('core');
+    const { records } = result.structuredContent as {
+      records: Array<{ preprintServer?: string; versionLinks?: unknown[] }>;
+    };
+    expect(records.map((r) => r.preprintServer)).toEqual(['bioRxiv', undefined]);
+    expect(records.map((r) => r.versionLinks)).toEqual([[PPR1367458_LINK], [MED43044327_LINK]]);
+    const text = allText(result);
+    expect(text).toContain('\n**Preprint server:** bioRxiv\n');
+    expect(text).toContain(
+      '\n**Preprint of:** `MED/43044327` — Biochemical and biophysical research communications. 2026 Nov;844:154897 — Note: Link created based on a title-first author match\n',
+    );
+    expect(text).toContain(
+      '\n**Preprint in:** `PPR/PPR1367458` — Note: Link created based on a title-first author match\n',
+    );
+  });
+
+  it('pubmed_europepmc_search returns the server and no links from a lite page', async () => {
+    stubFetch([served('lite', [PPR1367458_LITE, MED43044327_LITE])]);
+    const result = await search({ query: 'PANK1 SGLT2', resultType: 'lite' });
+
+    expect(result.isError).toBeFalsy();
+    expect(sentParams()[0]?.get('resultType')).toBe('lite');
+    const { hits } = result.structuredContent as {
+      hits: Array<{ preprintServer?: string; versionLinks?: unknown[] }>;
+    };
+    expect(hits.map((h) => h.preprintServer)).toEqual(['bioRxiv', undefined]);
+    expect(hits.filter((h) => 'versionLinks' in h)).toEqual([]);
+    const text = allText(result);
+    expect(text).toContain('\n**Preprint server:** bioRxiv\n');
+    expect(text).not.toMatch(/Preprint (of|in)/);
+  });
 });

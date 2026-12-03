@@ -1,8 +1,10 @@
 /**
  * @fileoverview Types for the Europe PMC REST API. Covers the search response
  * shape and the fullTextXML endpoint contract, including which search hits it
- * publishes full text for (`epmcFullTextId`) and where each result type keeps
- * the journal name (`epmcJournal`).
+ * publishes full text for (`epmcFullTextId`), where each result type keeps
+ * the journal name (`epmcJournal`), a preprint's server (`epmcPreprintServer`),
+ * and the links between a preprint and its published version
+ * (`epmcVersionLinks`, over the type-filtered `epmcCommentCorrections`).
  *
  * See https://europepmc.org/RestfulWebService for the full API. We use the
  * search endpoint (`/webservices/rest/search`, or `/webservices/rest/searchPOST`
@@ -14,6 +16,8 @@
  */
 
 import type { CallDeadline } from '@/services/call-deadline.js';
+import { toDisplayText } from '@/services/ncbi/parsing/text-helpers.js';
+import { ensureArray } from '@/services/ncbi/parsing/xml-helpers.js';
 
 /** Base URL for Europe PMC's RESTful web service. */
 export const EUROPEPMC_API_BASE = 'https://www.ebi.ac.uk/europepmc/webservices/rest';
@@ -39,8 +43,21 @@ export const EUROPEPMC_ALL_SOURCES = ['MED', 'PMC', 'PPR', 'PAT', 'AGR'] as cons
 export interface EuropePmcSearchHit {
   abstractText?: string;
   authorString?: string;
-  bookOrReportDetails?: unknown;
+  /**
+   * On a `PPR` record, `publisher` names the preprint server, on both result
+   * types; a `MED` Bookshelf record carries the block too, naming the book's
+   * publisher. Read through {@link epmcPreprintServer}.
+   */
+  bookOrReportDetails?: { publisher?: string; [extra: string]: unknown };
   citedByCount?: number;
+  /**
+   * The record's links to related records — preprint and published versions,
+   * errata, retractions, comments. `core` results only. Read through
+   * {@link epmcCommentCorrections}.
+   */
+  commentCorrectionList?: {
+    commentCorrection?: EuropePmcCommentCorrection[] | EuropePmcCommentCorrection;
+  };
   doi?: string;
   /** ISO date (YYYY-MM-DD) of first index in EPMC. */
   firstIndexDate?: string;
@@ -103,6 +120,89 @@ export function epmcFullTextId(hit: EuropePmcSearchHit): string | undefined {
 export function epmcJournal(hit: EuropePmcSearchHit): string | undefined {
   const journal = hit.journalInfo?.journal;
   return hit.journalTitle || journal?.medlineAbbreviation || journal?.title || undefined;
+}
+
+/**
+ * The server a preprint was posted to (`bioRxiv`, `Research Square`,
+ * `F1000Res`) as display text: `bookOrReportDetails.publisher` on a `PPR`
+ * record, which both result types carry. `undefined` on every other source —
+ * a `MED` Bookshelf record carries the same field naming its book's publisher.
+ * (#328)
+ */
+export function epmcPreprintServer(hit: EuropePmcSearchHit): string | undefined {
+  const publisher = hit.source === 'PPR' ? hit.bookOrReportDetails?.publisher : undefined;
+  return (publisher && toDisplayText(publisher)) || undefined;
+}
+
+/**
+ * One entry of a `core` record's `commentCorrectionList`: a link from the
+ * record to another Europe PMC record. `reference` (a citation of the linked
+ * record) and `note` (how Europe PMC made the link) depend on the type.
+ */
+export interface EuropePmcCommentCorrection {
+  id: string;
+  note?: string;
+  /** Europe PMC's ordering key (10001 on `Preprint of`, 10002 on `Preprint in`). Not relayed. */
+  orderIn?: number;
+  reference?: string;
+  source: string;
+  /** `Preprint of`, `Preprint in`, `Erratum for`, `Retraction in`, `Retraction of`, `Comment in`, `Update of`, … */
+  type: string;
+}
+
+/** A `commentCorrectionList` entry as the tools return it. */
+export interface EuropePmcRecordLink<T extends string = string> {
+  /** The linked record's Europe PMC id — with `source`, a `pubmed_europepmc_fetch` address. */
+  epmcId: string;
+  note?: string;
+  reference?: string;
+  source: string;
+  type: T;
+}
+
+/** The `commentCorrectionList` entry types that link a preprint and its published version. */
+export const EPMC_VERSION_LINK_TYPES = ['Preprint of', 'Preprint in'] as const;
+
+/**
+ * A hit's `commentCorrectionList` entries of the named types, in Europe PMC's
+ * order, as {@link EuropePmcRecordLink}s with `reference` and `note` as display
+ * text: Europe PMC breaks and indents a long `reference`
+ * (`"…communications. \n    2026 Nov;844:154897"`), and the break collapses to
+ * one space. Every captured list was an array, one-entry lists included; a bare
+ * entry object would read as one entry, the way `resultList.result` is read.
+ * Empty for a `lite` result, which carries no list.
+ */
+export function epmcCommentCorrections<const T extends string>(
+  hit: EuropePmcSearchHit,
+  types: readonly T[],
+): EuropePmcRecordLink<T>[] {
+  const wanted: ReadonlySet<string> = new Set(types);
+  return ensureArray(hit.commentCorrectionList?.commentCorrection)
+    .filter((entry): entry is EuropePmcCommentCorrection & { type: T } => wanted.has(entry.type))
+    .map((entry) => {
+      const reference = entry.reference ? toDisplayText(entry.reference) : '';
+      const note = entry.note ? toDisplayText(entry.note) : '';
+      return {
+        type: entry.type,
+        source: entry.source,
+        epmcId: entry.id,
+        ...(reference && { reference }),
+        ...(note && { note }),
+      };
+    });
+}
+
+/**
+ * The links between a preprint and its published version: `Preprint of` on a
+ * preprint, naming its published record; `Preprint in` on a published record,
+ * naming a preprint of it. Not symmetric — a published record's `Preprint in`
+ * names one preprint record even when several preprint versions link to it.
+ * (#328)
+ */
+export function epmcVersionLinks(
+  hit: EuropePmcSearchHit,
+): EuropePmcRecordLink<(typeof EPMC_VERSION_LINK_TYPES)[number]>[] {
+  return epmcCommentCorrections(hit, EPMC_VERSION_LINK_TYPES);
 }
 
 /** Wrapper for the `resultList` block in a search response. */

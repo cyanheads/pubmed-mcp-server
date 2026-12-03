@@ -13,7 +13,13 @@ import { NCBI_SERVICE_ERRORS } from '@/services/error-contracts.js';
 import { NcbiResponseHandler } from '@/services/ncbi/response-handler.js';
 import type { ParsedBriefSummary } from '@/services/ncbi/types.js';
 
-import { bunMarkdown, readCommonMark, renderedText, textBlocks } from '../../../_helpers.js';
+import {
+  bunMarkdown,
+  cpuMsPerCall,
+  readCommonMark,
+  renderedText,
+  textBlocks,
+} from '../../../_helpers.js';
 import {
   BOOK_ESUMMARY_XML,
   CHAPTER_DATES_ESUMMARY_XML,
@@ -43,7 +49,7 @@ const { extractBriefSummaries: realExtractBriefSummaries } = await vi.importActu
   typeof import('@/services/ncbi/parsing/esummary-parser.js')
 >('@/services/ncbi/parsing/esummary-parser.js');
 
-const { searchArticlesTool, withoutFormattingTags } = await import(
+const { partitionQuotedPhrases, searchArticlesTool, withoutFormattingTags } = await import(
   '@/mcp-server/tools/definitions/search-articles.tool.js'
 );
 
@@ -1400,8 +1406,9 @@ describe('searchArticlesTool', () => {
       await searchArticlesTool.handler(input, ctx);
 
       const enrichment = getEnrichment(ctx);
-      expect(enrichment.notice).toBeDefined();
-      expect(enrichment.notice).toContain('pubmed_spell_check');
+      expect(enrichment.notice).toBe(
+        'No results matched your query. Try running pubmed_spell_check for a suggested correction or broaden the query.',
+      );
     });
 
     it('suggests removing filters when totalCount is 0 with filters applied', async () => {
@@ -1779,7 +1786,7 @@ describe('searchArticlesTool', () => {
       const { notice, text } = await noticeOf({ query: '"zzqxw yyqzv"[tiab]', maxResults: 0 });
 
       expect(notice).toBe(
-        'PubMed matched nothing for `"zzqxw yyqzv"[tiab]`, so that clause contributed no results. Check the spelling.',
+        'PubMed matched nothing for `"zzqxw yyqzv"[tiab]`, so that clause contributed no results. Check the spelling. PubMed looks a quoted phrase up in its phrase index, which does not hold every phrase its records contain. `"zzqxw yyqzv"[tiab:~0]` finds the words next to each other in any order, and `:~3` in place of `:~0` allows up to three words between them.',
       );
       expect(text).toContain(notice);
     });
@@ -1791,7 +1798,7 @@ describe('searchArticlesTool', () => {
         'a free-text clause',
         { query: '"tnf/il6 zzqx"[tiab]', maxResults: 0 },
         unmatchedXml('"tnf/il6 zzqx"[tiab]', { quoted: ['"tnf/il6 zzqx"[tiab]'] }),
-        'PubMed matched nothing for `"tnf/il6 zzqx"[tiab]`, so that clause contributed no results. Check the spelling.',
+        'PubMed matched nothing for `"tnf/il6 zzqx"[tiab]`, so that clause contributed no results. Check the spelling. PubMed looks a quoted phrase up in its phrase index, which does not hold every phrase its records contain. `"tnf/il6 zzqx"[tiab:~0]` finds the words next to each other in any order, and `:~3` in place of `:~0` allows up to three words between them.',
       ],
       [
         'a journal clause',
@@ -1899,6 +1906,400 @@ describe('searchArticlesTool', () => {
       expect(shape.language.description).toContain('"en" matches nothing');
       expect(shape.journal.description).toContain('"N Engl J Med"');
       expect(shape.journal.description).toContain('ISSN');
+    });
+  });
+
+  describe('a quoted phrase PubMed searched as separate words (issue #325)', () => {
+    /**
+     * An ESearch answer in the shape ESearch sent on 2026-12-03: its count, its
+     * `QueryTranslation`, and its `QuotedPhraseNotFound` list, with "No items
+     * found." beside a zero count. Text goes in as ESearch writes it in XML:
+     * `&` encoded once in the translation and twice in the list.
+     */
+    const phraseXml = (count: number, queryTranslation: string, quoted: string[]) =>
+      `<?xml version="1.0" encoding="UTF-8" ?>\n<!DOCTYPE eSearchResult PUBLIC "-//NLM//DTD esearch 20060628//EN" "https://eutils.ncbi.nlm.nih.gov/eutils/dtd/20060628/esearch.dtd">\n<eSearchResult><Count>${count}</Count><RetMax>0</RetMax><RetStart>0</RetStart><IdList/><TranslationSet/><QueryTranslation>${queryTranslation}</QueryTranslation><WarningList>${quoted.map((p) => `<QuotedPhraseNotFound>${p}</QuotedPhraseNotFound>`).join('')}${count === 0 ? '<OutputMessage>No items found.</OutputMessage>' : ''}</WarningList></eSearchResult>\n`;
+
+    /** ESearch's answers for `"zzqxw yyqzv" AND heart` and `"zzqxw yyqzv" OR heart`, as captured. */
+    const PHRASE_AND_HEART_XML = `<?xml version="1.0" encoding="UTF-8" ?>\n<!DOCTYPE eSearchResult PUBLIC "-//NLM//DTD esearch 20060628//EN" "https://eutils.ncbi.nlm.nih.gov/eutils/dtd/20060628/esearch.dtd">\n<eSearchResult><Count>0</Count><RetMax>0</RetMax><RetStart>0</RetStart><IdList/><TranslationSet><Translation>     <From>heart</From>     <To>"heart"[MeSH Terms] OR "heart"[All Fields] OR "hearts"[All Fields] OR "heart's"[All Fields]</To>    </Translation></TranslationSet><QueryTranslation>"zzqxw yyqzv" AND heart</QueryTranslation><WarningList><QuotedPhraseNotFound>"zzqxw yyqzv"</QuotedPhraseNotFound><OutputMessage>No items found.</OutputMessage></WarningList></eSearchResult>\n`;
+    const PHRASE_OR_HEART_XML = `<?xml version="1.0" encoding="UTF-8" ?>\n<!DOCTYPE eSearchResult PUBLIC "-//NLM//DTD esearch 20060628//EN" "https://eutils.ncbi.nlm.nih.gov/eutils/dtd/20060628/esearch.dtd">\n<eSearchResult><Count>2033237</Count><RetMax>0</RetMax><RetStart>0</RetStart><IdList/><TranslationSet><Translation>     <From>heart</From>     <To>"heart"[MeSH Terms] OR "heart"[All Fields] OR "hearts"[All Fields] OR "heart's"[All Fields]</To>    </Translation></TranslationSet><QueryTranslation>"heart"[MeSH Terms] OR "heart"[All Fields] OR "hearts"[All Fields] OR "heart s"[All Fields]</QueryTranslation><WarningList><QuotedPhraseNotFound>"zzqxw yyqzv"</QuotedPhraseNotFound></WarningList></eSearchResult>\n`;
+
+    /** The notice on both surfaces: structuredContent's string and the raw content[] text. */
+    const noticeOf = async (args: Record<string, unknown>) => {
+      const result = await runToolContract(searchArticlesTool, args as never);
+      return {
+        notice: (result.structuredContent as { notice?: string }).notice ?? '',
+        text: contractText(result),
+      };
+    };
+
+    const UNTAGGED_ADVICE =
+      'Check the spelling, or resolve the term with pubmed_lookup_mesh before filtering on it.';
+
+    // ESearch keeps a phrase none of whose words it could search verbatim in
+    // the translation, or drops it from an OR, and either way it matched
+    // nothing: the sentence #96 gave it stands, whatever the hit count.
+    it.each([
+      [
+        'alone, kept verbatim',
+        '"zzqxw yyqzv"',
+        phraseXml(0, '"zzqxw yyqzv"', ['"zzqxw yyqzv"']),
+        '`"zzqxw yyqzv"`',
+      ],
+      [
+        'kept with its capitals',
+        '"Zzqxw Yyqzv"',
+        phraseXml(0, '"Zzqxw Yyqzv"', ['"Zzqxw Yyqzv"']),
+        '`"Zzqxw Yyqzv"`',
+      ],
+      [
+        'kept with its hyphen',
+        '"zzqxw-yyqzv aaqzz"',
+        phraseXml(0, '"zzqxw-yyqzv aaqzz"', ['"zzqxw-yyqzv aaqzz"']),
+        '`"zzqxw-yyqzv aaqzz"`',
+      ],
+      [
+        'kept with its `&`, which ESearch double-encodes in the list only',
+        '"zzqxw & yyqzv"',
+        phraseXml(0, '"zzqxw &amp; yyqzv"', ['"zzqxw &amp;amp; yyqzv"']),
+        '`"zzqxw & yyqzv"`',
+      ],
+      [
+        'ANDed with a term, kept',
+        '"zzqxw yyqzv" AND heart',
+        PHRASE_AND_HEART_XML,
+        '`"zzqxw yyqzv"`',
+      ],
+      [
+        'ORed with a term, dropped beside its 2,033,237 hits',
+        '"zzqxw yyqzv" OR heart',
+        PHRASE_OR_HEART_XML,
+        '`"zzqxw yyqzv"`',
+      ],
+    ])(
+      'keeps "contributed no results" for an untagged phrase %s',
+      async (_label, query, xml, quoted) => {
+        mockESearch.mockResolvedValue(eSearchResultOf(xml));
+        const { notice, text } = await noticeOf({ query, maxResults: 0 });
+
+        expect(notice).toBe(
+          `PubMed matched nothing for ${quoted}, so that clause contributed no results. ${UNTAGGED_ADVICE}`,
+        );
+        expect(text).toContain(notice);
+        expect(notice).not.toContain('phrase index');
+      },
+    );
+
+    // Proximity searching runs only in Title, Title/Abstract, and Affiliation,
+    // on two or more words with no wildcard; any other clause keeps its
+    // field's advice alone.
+    it.each([
+      ['under a field with no proximity search', '"dapagliflozin mortality"[tw]'],
+      ['of one word', '"zzqxwyy"[tiab]'],
+      ['holding a wildcard', '"zzqxw yyqz*"[tiab]'],
+    ])('gives a tagged phrase %s spelling advice only', async (_label, clause) => {
+      mockESearch.mockResolvedValue(eSearchResultOf(phraseXml(0, clause, [clause])));
+      const { notice, text } = await noticeOf({ query: clause, maxResults: 0 });
+
+      expect(notice).toBe(
+        `PubMed matched nothing for \`${clause}\`, so that clause contributed no results. Check the spelling.`,
+      );
+      expect(text).toContain(notice);
+    });
+
+    /** How ESearch searched `"dapagliflozin mortality"` once it dropped the quotes, as captured. */
+    const DAPAGLIFLOZIN_MORTALITY =
+      '("dapagliflozin"[Supplementary Concept] OR "dapagliflozin"[All Fields] OR "dapagliflozin s"[All Fields]) AND ("mortality"[MeSH Terms] OR "mortality"[All Fields] OR "mortalities"[All Fields] OR "mortality"[MeSH Subheading])';
+    const DAPAGLIFLOZIN = DAPAGLIFLOZIN_MORTALITY.slice(1, DAPAGLIFLOZIN_MORTALITY.indexOf(')'));
+
+    /** The sentence for one phrase PubMed searched as words. */
+    const searchedAsWords = (quoted: string) =>
+      `PubMed did not find ${quoted} in its phrase index, so it dropped the quotes and searched each word it could map to a term on its own; the results are not limited to that phrase.`;
+    /** The proximity search sentence for one phrase. */
+    const proximity = (query: string) =>
+      `${query} finds the words next to each other in any order, and \`:~3\` in place of \`:~0\` allows up to three words between them.`;
+
+    it('says PubMed searched the words of a phrase outside its index, with the `[tiab:~0]` search, on both surfaces', async () => {
+      // The captured answer for step 1: 714 hits, the phrase listed in
+      // QuotedPhraseNotFound, its words searched separately.
+      mockESearch.mockResolvedValue(
+        eSearchResultOf(
+          `<?xml version="1.0" encoding="UTF-8" ?>\n<!DOCTYPE eSearchResult PUBLIC "-//NLM//DTD esearch 20060628//EN" "https://eutils.ncbi.nlm.nih.gov/eutils/dtd/20060628/esearch.dtd">\n<eSearchResult><Count>714</Count><RetMax>0</RetMax><RetStart>0</RetStart><IdList/><TranslationSet/><QueryTranslation>("dapagliflozin"[Supplementary Concept] OR "dapagliflozin"[All Fields] OR "dapagliflozin s"[All Fields]) AND ("mortality"[MeSH Terms] OR "mortality"[All Fields] OR "mortalities"[All Fields] OR "mortality"[MeSH Subheading])</QueryTranslation><WarningList><QuotedPhraseNotFound>"dapagliflozin mortality"</QuotedPhraseNotFound></WarningList></eSearchResult>\n`,
+        ),
+      );
+      const { notice, text } = await noticeOf({
+        query: '"dapagliflozin mortality"',
+        maxResults: 0,
+      });
+
+      expect(notice).toBe(
+        `${searchedAsWords('`"dapagliflozin mortality"`')} ${proximity('`"dapagliflozin mortality"[tiab:~0]`')}`,
+      );
+      expect(text).toContain(notice);
+      expect(notice).not.toContain('contributed no results');
+    });
+
+    it.each([
+      [
+        'a word ESearch dropped beside one it searched, at the count for that word alone',
+        '"dapagliflozin zzqxw"',
+        phraseXml(4887, DAPAGLIFLOZIN, ['"dapagliflozin zzqxw"']),
+        '`"dapagliflozin zzqxw"`',
+      ],
+      [
+        'ORed with a term',
+        '"dapagliflozin mortality" OR heart',
+        phraseXml(
+          2033403,
+          `(${DAPAGLIFLOZIN_MORTALITY}) OR ("heart"[MeSH Terms] OR "heart"[All Fields] OR "hearts"[All Fields] OR "heart s"[All Fields])`,
+          ['"dapagliflozin mortality"'],
+        ),
+        '`"dapagliflozin mortality"`',
+      ],
+      [
+        'with an apostrophe ESearch spells as a space',
+        '"crohn\'s mortality benefit"',
+        phraseXml(
+          176,
+          '("crohn disease"[MeSH Terms] OR ("crohn"[All Fields] AND "disease"[All Fields]) OR "crohn disease"[All Fields] OR "crohn s"[All Fields] OR "crohn"[All Fields] OR "crohns"[All Fields]) AND ("mortality"[MeSH Terms] OR "mortality"[All Fields] OR "mortalities"[All Fields] OR "mortality"[MeSH Subheading]) AND ("benefit"[All Fields] OR "benefited"[All Fields] OR "benefiting"[All Fields] OR "benefits"[All Fields] OR "benefitted"[All Fields] OR "benefitting"[All Fields])',
+          ['"crohn\'s mortality benefit"'],
+        ),
+        '`"crohn\'s mortality benefit"`',
+      ],
+      [
+        // Only the hyphenated, capitalized word survives, so only ESearch's
+        // spelling of it (lowercased, the hyphen a space) can match.
+        'whose one searched word ESearch lowercases and splits at its hyphen',
+        '"SGLT-2 zzqxw"',
+        phraseXml(1, '"sglt 2"[All Fields]', ['"SGLT-2 zzqxw"']),
+        '`"SGLT-2 zzqxw"`',
+      ],
+      [
+        'with an `&`, which ESearch double-encodes in the list',
+        '"dapagliflozin & mortality"',
+        phraseXml(714, DAPAGLIFLOZIN_MORTALITY, ['"dapagliflozin &amp;amp; mortality"']),
+        '`"dapagliflozin & mortality"`',
+      ],
+      [
+        // ESearch mapped "b cell" as one unit and wrote its words only inside
+        // the quoted terms it mapped them to, never on their own; 278,723 hits.
+        'whose words ESearch searched only inside the multiword terms it mapped them to',
+        '"b cell zzqxw"',
+        phraseXml(
+          278723,
+          '"b lymphocytes"[MeSH Terms] OR "b lymphocytes"[All Fields] OR "b cell"[All Fields]',
+          ['"b cell zzqxw"'],
+        ),
+        '`"b cell zzqxw"`',
+      ],
+    ])('treats a phrase %s as searched as words', async (_label, query, xml, quoted) => {
+      mockESearch.mockResolvedValue(eSearchResultOf(xml));
+      const { notice, text } = await noticeOf({ query, maxResults: 0 });
+
+      expect(notice).toBe(
+        `${searchedAsWords(quoted)} ${proximity(`${quoted.slice(0, -1)}[tiab:~0]\``)}`,
+      );
+      expect(text).toContain(notice);
+    });
+
+    it('gives no proximity search for a phrase searched as words that holds a wildcard', async () => {
+      mockESearch.mockResolvedValue(
+        eSearchResultOf(
+          phraseXml(709, `(${DAPAGLIFLOZIN}) AND "mortalit*"[All Fields]`, [
+            '"dapagliflozin mortalit*"',
+          ]),
+        ),
+      );
+      const { notice } = await noticeOf({ query: '"dapagliflozin mortalit*"', maxResults: 0 });
+
+      expect(notice).toBe(searchedAsWords('`"dapagliflozin mortalit*"`'));
+    });
+
+    it('names only the phrase ESearch lists beside one it holds', async () => {
+      mockESearch.mockResolvedValue(
+        eSearchResultOf(
+          phraseXml(506, `"heart failure"[All Fields] AND (${DAPAGLIFLOZIN_MORTALITY})`, [
+            '"dapagliflozin mortality"',
+          ]),
+        ),
+      );
+      const { notice } = await noticeOf({
+        query: '"heart failure" AND "dapagliflozin mortality"',
+        maxResults: 0,
+      });
+
+      expect(notice).toBe(
+        `${searchedAsWords('`"dapagliflozin mortality"`')} ${proximity('`"dapagliflozin mortality"[tiab:~0]`')}`,
+      );
+    });
+
+    it('names every phrase searched as words, and the proximity search for each that takes one', async () => {
+      mockESearch.mockResolvedValue(
+        eSearchResultOf(
+          phraseXml(
+            1,
+            `(${DAPAGLIFLOZIN_MORTALITY}) AND (${DAPAGLIFLOZIN}) AND "mortalit*"[All Fields] AND ("empagliflozin"[Supplementary Concept] OR "empagliflozin"[All Fields]) AND ("benefit"[All Fields] OR "benefits"[All Fields])`,
+            ['"dapagliflozin mortality"', '"dapagliflozin mortalit*"', '"empagliflozin benefit"'],
+          ),
+        ),
+      );
+      const { notice, text } = await noticeOf({
+        query:
+          '"dapagliflozin mortality" AND "dapagliflozin mortalit*" AND "empagliflozin benefit"',
+        maxResults: 0,
+      });
+
+      expect(notice).toBe(
+        'PubMed did not find `"dapagliflozin mortality"`, `"dapagliflozin mortalit*"`, `"empagliflozin benefit"` in its phrase index, so it dropped their quotes and searched each word it could map to a term on its own; the results are not limited to those phrases. `"dapagliflozin mortality"[tiab:~0]`, `"empagliflozin benefit"[tiab:~0]` find each phrase\'s words next to each other in any order, and `:~3` in place of `:~0` allows up to three words between them.',
+      );
+      expect(text).toContain(notice);
+    });
+
+    it('follows the phrase searched as words with the guidance for a query with filters when nothing matched (step 3)', async () => {
+      mockESearch.mockResolvedValue(
+        eSearchResultOf(
+          phraseXml(0, `${DAPAGLIFLOZIN_MORTALITY} AND 1990/01/01:1991/12/31[Date - Publication]`, [
+            '"dapagliflozin mortality"',
+          ]),
+        ),
+      );
+      const { notice, text } = await noticeOf({
+        query: '"dapagliflozin mortality"',
+        dateRange: { minDate: '1990', maxDate: '1991' },
+        maxResults: 0,
+      });
+
+      expect(notice).toBe(
+        [
+          searchedAsWords('`"dapagliflozin mortality"`'),
+          proximity('`"dapagliflozin mortality"[tiab:~0]`'),
+          'No results matched your query with the applied filters. If a query term may be misspelled, run pubmed_spell_check; otherwise try removing filters (e.g. dateRange, publicationTypes, meshTerms), broadening dates, or verifying author/journal spelling.',
+        ].join(' '),
+      );
+      expect(text).toContain(notice);
+    });
+
+    it('gives the guidance for a query with filters when nothing matched a phrase whose words were searched only inside multiword terms', async () => {
+      // ESearch's answer for `"vitamin d zzqxw"` with dateRange 1900–1901: the
+      // words searched only inside the terms "vitamin d" mapped to.
+      mockESearch.mockResolvedValue(
+        eSearchResultOf(
+          phraseXml(
+            0,
+            '("vitamin d"[Supplementary Concept] OR "vitamin d"[All Fields] OR "ergocalciferols"[Supplementary Concept] OR "ergocalciferols"[All Fields] OR "vitamin d"[MeSH Terms] OR "ergocalciferols"[MeSH Terms]) AND 1900/01/01:1901/12/31[Date - Publication]',
+            ['"vitamin d zzqxw"'],
+          ),
+        ),
+      );
+      const { notice, text } = await noticeOf({
+        query: '"vitamin d zzqxw"',
+        dateRange: { minDate: '1900', maxDate: '1901' },
+        maxResults: 0,
+      });
+
+      expect(notice).toBe(
+        [
+          searchedAsWords('`"vitamin d zzqxw"`'),
+          proximity('`"vitamin d zzqxw"[tiab:~0]`'),
+          'No results matched your query with the applied filters. If a query term may be misspelled, run pubmed_spell_check; otherwise try removing filters (e.g. dateRange, publicationTypes, meshTerms), broadening dates, or verifying author/journal spelling.',
+        ].join(' '),
+      );
+      expect(text).toContain(notice);
+      expect(notice).not.toContain('contributed no results');
+    });
+
+    it('keeps a clause that matched nothing ahead of the generic guidance beside a phrase searched as words', async () => {
+      mockESearch.mockResolvedValue(
+        eSearchResultOf(
+          phraseXml(0, `${DAPAGLIFLOZIN_MORTALITY} AND "zzqxw yyqzv"`, [
+            '"dapagliflozin mortality"',
+            '"zzqxw yyqzv"',
+          ]),
+        ),
+      );
+      const { notice } = await noticeOf({
+        query: '"dapagliflozin mortality" AND "zzqxw yyqzv"',
+        maxResults: 0,
+      });
+
+      expect(notice).toBe(
+        [
+          `PubMed matched nothing for \`"zzqxw yyqzv"\`, so that clause contributed no results. ${UNTAGGED_ADVICE}`,
+          searchedAsWords('`"dapagliflozin mortality"`'),
+          proximity('`"dapagliflozin mortality"[tiab:~0]`'),
+        ].join(' '),
+      );
+      expect(notice).not.toContain('No results matched');
+    });
+
+    /** The sentence a tagged phrase that matched nothing gains when its field runs proximity searches. */
+    const PHRASE_INDEX =
+      'PubMed looks a quoted phrase up in its phrase index, which does not hold every phrase its records contain.';
+
+    it.each([
+      [
+        'Title/Abstract by tag',
+        '"dapagliflozin mortality"[tiab]',
+        '"dapagliflozin mortality"[tiab:~0]',
+      ],
+      [
+        'Title/Abstract by its full name',
+        '"dapagliflozin mortality"[Title/Abstract]',
+        '"dapagliflozin mortality"[Title/Abstract:~0]',
+      ],
+      ['Title', '"dapagliflozin mortality"[ti]', '"dapagliflozin mortality"[ti:~0]'],
+      ['Affiliation', '"hopkins zzqxw"[Affiliation]', '"hopkins zzqxw"[Affiliation:~0]'],
+    ])(
+      'adds the proximity search under its own tag to a phrase in %s that matched nothing',
+      async (_label, clause, query) => {
+        mockESearch.mockResolvedValue(eSearchResultOf(phraseXml(0, clause, [clause])));
+        const { notice, text } = await noticeOf({ query: clause, maxResults: 0 });
+
+        expect(notice).toBe(
+          `PubMed matched nothing for \`${clause}\`, so that clause contributed no results. Check the spelling. ${PHRASE_INDEX} ${proximity(`\`${query}\``)}`,
+        );
+        expect(text).toContain(notice);
+      },
+    );
+
+    it('names the proximity search only for the clauses of a field group that take one', async () => {
+      const quoted = ['"zzqxw yyqzv"[tiab]', '"zzqxwyy"[tiab]', '"dapagliflozin mortality"[tw]'];
+      mockESearch.mockResolvedValue(eSearchResultOf(phraseXml(0, quoted.join(' AND '), quoted)));
+      const { notice } = await noticeOf({ query: quoted.join(' AND '), maxResults: 0 });
+
+      expect(notice).toBe(
+        `PubMed matched nothing for \`"zzqxw yyqzv"[tiab]\`, \`"zzqxwyy"[tiab]\`, \`"dapagliflozin mortality"[tw]\`, so those clauses contributed no results. Check the spelling. ${PHRASE_INDEX} ${proximity('`"zzqxw yyqzv"[tiab:~0]`')}`,
+      );
+    });
+
+    const PROXIMITY_LIMITS =
+      'Proximity searching (`:~N`) works only in `[ti]`, `[tiab]`, and `[ad]`, on two or more words with no wildcard (`*`).';
+
+    // ESearch keeps the modifier on a clause it lists in QuotedPhraseNotFound;
+    // one it can run never lands there.
+    it.each([
+      ['Text Word', '"dapagliflozin mortality"[tw:~3]'],
+      ['MeSH Terms, in place of the MeSH advice', '"dapagliflozin mortality"[mh:~3]'],
+      ['All Fields', '"dapagliflozin mortality"[all:~3]'],
+      ['Title/Abstract holding a wildcard', '"dapagliflozin mortalit*"[tiab:~3]'],
+    ])(
+      'says where proximity searching works for a `:~N` clause under %s, adding no search',
+      async (_label, clause) => {
+        mockESearch.mockResolvedValue(eSearchResultOf(phraseXml(0, clause, [clause])));
+        const { notice, text } = await noticeOf({ query: clause, maxResults: 0 });
+
+        expect(notice).toBe(
+          `PubMed matched nothing for \`${clause}\`, so that clause contributed no results. ${PROXIMITY_LIMITS}`,
+        );
+        expect(text).toContain(notice);
+        expect(notice).not.toContain('pubmed_lookup_mesh');
+        expect(notice).not.toContain(':~0');
+      },
+    );
+
+    it('names the phrase searched as words in the notice description', () => {
+      const description = searchArticlesTool.enrichment?.notice?.description ?? '';
+      expect(description).toContain('searched as separate words');
+      expect(description).toContain('proximity');
     });
   });
 
@@ -3004,22 +3405,50 @@ describe('searchArticlesTool filter-only search with no query (issue #245)', () 
     expect(contractText(result)).toContain('the search ran on the filters alone');
   });
 
+  // A query term can be misspelled as easily as a filter; a filter-only search
+  // has no query to spell-check. (#330)
   it.each([
-    ['a filter-only search', { journal: 'Thorax' }, 'No results matched the applied filters.'],
+    [
+      'a filter-only search',
+      { journal: 'Thorax' },
+      'No results matched the applied filters. Try removing filters (e.g. dateRange, publicationTypes, meshTerms), broadening dates, or verifying author/journal spelling.',
+    ],
     [
       'a query with filters',
       { query: 'asthma', journal: 'Thorax' },
-      'No results matched your query with the applied filters.',
+      'No results matched your query with the applied filters. If a query term may be misspelled, run pubmed_spell_check; otherwise try removing filters (e.g. dateRange, publicationTypes, meshTerms), broadening dates, or verifying author/journal spelling.',
     ],
-  ])('words the empty-result notice for %s', async (_label, args, opening) => {
+  ])('words the empty-result notice for %s', async (_label, args, expected) => {
     mockESearch.mockResolvedValue({ count: 0, idList: [], retmax: 0, retstart: 0 });
 
     const result = await runToolContract(searchArticlesTool, args);
 
     const notice = (result.structuredContent as { notice?: string }).notice;
-    expect(notice).toBe(
-      `${opening} Try removing filters (e.g. dateRange, publicationTypes, meshTerms), broadening dates, or verifying author/journal spelling.`,
+    expect(notice).toBe(expected);
+    expect(contractText(result)).toContain(expected);
+  });
+
+  it('points a misspelled query with filters to pubmed_spell_check without calling it (issue #330)', async () => {
+    // ESearch's answer: the misspelling searched in All Fields, nothing listed
+    // as unmatched, so the generic guidance is the notice.
+    mockESearch.mockResolvedValue(
+      eSearchResultOf(
+        '<?xml version="1.0" encoding="UTF-8" ?>\n<!DOCTYPE eSearchResult PUBLIC "-//NLM//DTD esearch 20060628//EN" "https://eutils.ncbi.nlm.nih.gov/eutils/dtd/20060628/esearch.dtd">\n<eSearchResult><Count>0</Count><RetMax>0</RetMax><RetStart>0</RetStart><IdList/><TranslationSet/><QueryTranslation>("semaglutide"[Supplementary Concept] OR "semaglutide"[All Fields] OR "semaglutide"[MeSH Terms]) AND "alzhiemers"[All Fields] AND 2023/01/01:2024/12/31[Date - Publication]</QueryTranslation><WarningList><OutputMessage>No items found.</OutputMessage></WarningList></eSearchResult>\n',
+      ),
     );
+
+    const result = await runToolContract(searchArticlesTool, {
+      query: 'semaglutide alzhiemers',
+      dateRange: { minDate: '2023', maxDate: '2024' },
+      maxResults: 10,
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect((result.structuredContent as { notice?: string }).notice).toBe(
+      'No results matched your query with the applied filters. If a query term may be misspelled, run pubmed_spell_check; otherwise try removing filters (e.g. dateRange, publicationTypes, meshTerms), broadening dates, or verifying author/journal spelling.',
+    );
+    expect(mockESearch).toHaveBeenCalledTimes(1);
+    expect(mockESummary).not.toHaveBeenCalled();
   });
 
   it('joins the narrowing filters to a subject filter with no leading operator', async () => {
@@ -3639,6 +4068,7 @@ describe('searchArticlesTool against a failing NCBI backend (issue #174)', () =>
           endpoint: 'esearch',
           attempts: 1,
           recovery: { hint: SEARCH_OUTAGE_RECOVERY },
+          retryable: true,
         },
       },
     });
@@ -3646,7 +4076,7 @@ describe('searchArticlesTool against a failing NCBI backend (issue #174)', () =>
       [
         `Error: ${failFast}`,
         `Recovery: ${SEARCH_OUTAGE_RECOVERY}`,
-        '(reason ncbi_unreachable)',
+        '(reason ncbi_unreachable · retryable)',
       ].join('\n\n'),
     );
   });
@@ -3847,13 +4277,16 @@ describe('searchArticlesTool against a failing NCBI backend (issue #174)', () =>
           endpoint: 'esearch',
           attempts: 2,
           recovery: { hint: SEARCH_OUTAGE_RECOVERY },
+          retryable: true,
         },
       },
     });
     expect(readCommonMark(contractText(result))).toBe(
-      [`Error: ${message}`, `Recovery: ${SEARCH_OUTAGE_RECOVERY}`, '(reason ncbi_timed_out)'].join(
-        '\n\n',
-      ),
+      [
+        `Error: ${message}`,
+        `Recovery: ${SEARCH_OUTAGE_RECOVERY}`,
+        '(reason ncbi_timed_out · retryable)',
+      ].join('\n\n'),
     );
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
@@ -3951,6 +4384,211 @@ describe('withoutFormattingTags — linear time on adversarial input (issue #260
     }
     // Linear work grows 64× across the span; quadratic grows 4096×.
     expect((times.at(-1) ?? 0) / Math.max(times[0] ?? 0, 0.05)).toBeLessThan(256);
+  });
+});
+
+describe('partitionQuotedPhrases — which phrases ESearch searched as words (issue #325)', () => {
+  it.each([
+    [
+      'a phrase absent from the translation with a word quoted there',
+      ['"dapagliflozin mortality"'],
+      '"dapagliflozin"[All Fields] AND "mortality"[MeSH Terms]',
+      { searchedAsWords: ['"dapagliflozin mortality"'], matchedNothing: [] },
+    ],
+    [
+      'a phrase kept whole, in any case',
+      ['"Zzqxw Yyqzv"'],
+      '"zzqxw yyqzv" AND heart',
+      { searchedAsWords: [], matchedNothing: ['"Zzqxw Yyqzv"'] },
+    ],
+    [
+      'a phrase dropped with none of its words in the translation',
+      ['"zzqxw yyqzv"'],
+      '"heart"[MeSH Terms] OR "heart"[All Fields]',
+      { searchedAsWords: [], matchedNothing: ['"zzqxw yyqzv"'] },
+    ],
+    [
+      'a word present only unquoted',
+      ['"heart zzqxw"'],
+      'heart[All Fields]',
+      { searchedAsWords: [], matchedNothing: ['"heart zzqxw"'] },
+    ],
+    [
+      // ESearch writes a word it mapped as part of a longer unit only inside
+      // that unit's terms: `"b cell zzqxw"` (278,723), `"vitamin d zzqxw"`
+      // (117,443), and `"x ray zzqxw"` (2,584,319) all searched as words.
+      'a word present only inside a longer quoted term',
+      ['"heart zzqxw"'],
+      '"heart failure"[MeSH Terms]',
+      { searchedAsWords: ['"heart zzqxw"'], matchedNothing: [] },
+    ],
+    [
+      'a two-word unit ESearch mapped whole, as captured for `"t cell zzqxw"` (610,735)',
+      ['"t cell zzqxw"'],
+      '"t lymphocytes"[MeSH Terms] OR "t lymphocytes"[All Fields] OR "t cell"[All Fields]',
+      { searchedAsWords: ['"t cell zzqxw"'], matchedNothing: [] },
+    ],
+    [
+      'a unit whose words share no term on their own, as captured for `"x ray zzqxw"`',
+      ['"x ray zzqxw"'],
+      '"diagnostic imaging"[MeSH Subheading] OR ("diagnostic"[All Fields] AND "imaging"[All Fields]) OR "diagnostic imaging"[All Fields] OR "x ray"[All Fields] OR "x rays"[MeSH Terms] OR "x rays"[All Fields]',
+      { searchedAsWords: ['"x ray zzqxw"'], matchedNothing: [] },
+    ],
+    [
+      'a word ESearch spells as two, only one of which a term holds',
+      ['"zzqxw\'s yyqzv"'],
+      '"heart"[MeSH Terms] OR "heart s"[All Fields]',
+      { searchedAsWords: [], matchedNothing: ['"zzqxw\'s yyqzv"'] },
+    ],
+    [
+      'a tagged phrase, never searched as words',
+      ['"dapagliflozin mortality"[tiab]'],
+      '"dapagliflozin"[All Fields]',
+      { searchedAsWords: [], matchedNothing: ['"dapagliflozin mortality"[tiab]'] },
+    ],
+    [
+      'a word of punctuation alone, which spells no term, beside an empty quoted term',
+      ['"zzqxw & yyqzv"'],
+      '"" AND heart',
+      { searchedAsWords: [], matchedNothing: ['"zzqxw & yyqzv"'] },
+    ],
+    [
+      'each phrase on its own, in ESearch’s order',
+      ['"zzqxw yyqzv"', '"sglt-2 zzqxw"', '"dapagliflozin mortality"[tiab]', '"crohn\'s zzqxw"'],
+      '"zzqxw yyqzv" AND "sglt 2"[All Fields] AND "crohn s"[All Fields]',
+      {
+        searchedAsWords: ['"sglt-2 zzqxw"', '"crohn\'s zzqxw"'],
+        matchedNothing: ['"zzqxw yyqzv"', '"dapagliflozin mortality"[tiab]'],
+      },
+    ],
+  ])('sorts %s', (_label, phrases, queryTranslation, expected) => {
+    expect(partitionQuotedPhrases(phrases, queryTranslation)).toEqual(expected);
+  });
+
+  describe('linear time on adversarial input', () => {
+    /** The 64× span a shape is timed over, doubling from its first size. */
+    const FULL = { from: 5_000, to: 320_000 };
+    /**
+     * A shape that runs a regex over a long run stays below the ~80k characters
+     * past which Bun's regex engine can switch to a slower mode, so the step
+     * would read as growth; it still spans 64×.
+     */
+    const BELOW_REGEX_SWITCH = { from: 1_250, to: 80_000 };
+
+    /** `n` characters of translation holding `count` distinct quoted terms of one length, sharing all but their end. */
+    const longTerms = (n: number, count: number) =>
+      Array.from(
+        { length: count },
+        (_, i) => `"${'a'.repeat(n / count - 12)}${String(i).padStart(4, '0')}"[tiab] `,
+      ).join('');
+
+    /**
+     * Worst cases for the translation's term split and set, the phrase check,
+     * the word split, and the punctuation pattern — many words against few
+     * terms, many distinct terms, long terms sharing a prefix, quotes
+     * throughout, a punctuation run inside a word, many phrases — then the two
+     * line-break shapes. Half of each size is phrase text, half translation;
+     * the digit run and the term-heavy shapes carry the full 5k–320k span.
+     */
+    it.each<
+      [
+        string,
+        typeof FULL,
+        (n: number) => [string[], string],
+        (phrases: string[]) => ReturnType<typeof partitionQuotedPhrases>,
+      ]
+    >([
+      [
+        'a phrase of many words, none quoted in the translation',
+        BELOW_REGEX_SWITCH,
+        (n) => [[`"${'ab '.repeat(n / 6)}"`], `"${'xy'.repeat(n / 4)}"`],
+        (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
+      ],
+      [
+        'many distinct quoted terms',
+        FULL,
+        (n) => [
+          ['"zzqxw 7"'],
+          Array.from({ length: n / 16 }, (_, i) => `"${i + 10_000}"[pmid] `).join(''),
+        ],
+        (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
+      ],
+      [
+        'long terms sharing all but their end, matched by none',
+        FULL,
+        (n) => [
+          [
+            `"${longTerms(n / 2, 8)
+              .replaceAll('"', '')
+              .replaceAll('[tiab]', 'x')}"`,
+          ],
+          longTerms(n / 2, 8),
+        ],
+        (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
+      ],
+      [
+        'quotes throughout the translation',
+        FULL,
+        (n) => [['"zzqxw yyqzv"'], '"'.repeat(n)],
+        (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
+      ],
+      [
+        'a punctuation run inside a word',
+        BELOW_REGEX_SWITCH,
+        (n) => [[`"zz${'-'.repeat(n / 2)}yy qq"`], `"zz yy"[All Fields]${' '.repeat(n / 2)}`],
+        (phrases) => ({ searchedAsWords: phrases, matchedNothing: [] }),
+      ],
+      [
+        'a long digit run',
+        FULL,
+        (n) => [[`"${'1'.repeat(n / 2)} 2"`], `"${'1'.repeat(n / 2)}"[All Fields]`],
+        (phrases) => ({ searchedAsWords: phrases, matchedNothing: [] }),
+      ],
+      [
+        'many short phrases',
+        FULL,
+        (n) => [
+          Array.from({ length: n / 20 }, (_, i) => `"w${i} vv"`),
+          `"vv"[All Fields]${' '.repeat(n / 2)}`,
+        ],
+        (phrases) => ({ searchedAsWords: phrases, matchedNothing: [] }),
+      ],
+      [
+        'one long line ending in a break',
+        BELOW_REGEX_SWITCH,
+        (n) => [[`"${'x'.repeat(n / 2)}\ny"`], `"${'x'.repeat(n / 2)}\ny"`],
+        (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
+      ],
+      [
+        'line breaks throughout',
+        BELOW_REGEX_SWITCH,
+        (n) => [[`"${'  \r\n'.repeat(n / 8)}a"`], `"${'  \r\n'.repeat(n / 8)}"`],
+        (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
+      ],
+    ])(
+      'scales linearly over 64×: %s',
+      (_label, span, build, outcome) => {
+        // Doubling over the span, each size checked against the outcome and the
+        // absolute bound before the next runs, with the first size timed again
+        // beside it so a core switch between readings cannot skew the ratio.
+        const [basePhrases, baseTranslation] = build(span.from);
+        const baselines: number[] = [];
+        let largest = 0;
+        for (let n = span.from; n <= span.to; n *= 2) {
+          const [phrases, translation] = build(n);
+          expect(partitionQuotedPhrases(phrases, translation)).toEqual(outcome(phrases));
+          baselines.push(
+            cpuMsPerCall(span.from, () => partitionQuotedPhrases(basePhrases, baseTranslation)),
+          );
+          largest = cpuMsPerCall(n, () => partitionQuotedPhrases(phrases, translation));
+          expect(largest).toBeLessThan(200);
+        }
+        // Linear work grows 64× across the span; quadratic grows 4096×. The least
+        // growth over the baselines read beside each size is the one asserted.
+        expect(largest / Math.max(...baselines, 0.0005)).toBeLessThan(256);
+      },
+      0,
+    );
   });
 });
 

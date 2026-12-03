@@ -18,8 +18,8 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { startCallDeadline } from '@/services/call-deadline.js';
 import { EUROPEPMC_SERVICE_ERRORS } from '@/services/error-contracts.js';
 import { getEuropePmcService } from '@/services/europe-pmc/europe-pmc-service.js';
-import { EUROPEPMC_ALL_SOURCES, epmcFullTextId, epmcJournal } from '@/services/europe-pmc/types.js';
-import { europePmcTitleText, toDisplayText } from '@/services/ncbi/parsing/text-helpers.js';
+import { EPMC_VERSION_LINK_TYPES, EUROPEPMC_ALL_SOURCES } from '@/services/europe-pmc/types.js';
+import { toDisplayText } from '@/services/ncbi/parsing/text-helpers.js';
 import { buildDeferralNotice, fitWholeItems } from './_budget.js';
 import {
   conceptMeta,
@@ -27,14 +27,9 @@ import {
   EDAM_DATA_RETRIEVAL,
   SCHEMA_SCHOLARLY_ARTICLE,
 } from './_concepts.js';
+import { epmcRecordFields, epmcRecordLines } from './_europepmc-record.js';
 import { europePmcSourceInputSchema } from './_schemas.js';
-import {
-  escapeMarkdownBlock,
-  escapeMarkdownInline,
-  escapeMarkdownInParagraph,
-  markdownAutolink,
-  markdownCodeSpan,
-} from './_text.js';
+import { escapeMarkdownBlock, escapeMarkdownInline, markdownCodeSpan } from './_text.js';
 
 const SourceEnum = z.enum(EUROPEPMC_ALL_SOURCES);
 
@@ -66,6 +61,38 @@ const RecordRefSchema = z
   })
   .describe('One record address: the Europe PMC source corpus plus its id within that corpus');
 
+const VersionLinkSchema = z
+  .object({
+    type: z
+      .enum(EPMC_VERSION_LINK_TYPES)
+      .describe(
+        '`Preprint of` — this record is a preprint and the linked record is its published version. `Preprint in` — this record is the published record and the linked record is a preprint of it.',
+      ),
+    source: z
+      .string()
+      .describe(
+        'Europe PMC source of the linked record — `MED` for a published (PubMed) record, `PPR` for a preprint.',
+      ),
+    epmcId: z
+      .string()
+      .describe(
+        "The linked record's Europe PMC id. Pass it with `source` back to this tool as `records: [{ source, epmcId }]`; a `MED` id is the PMID, which `pubmed_fetch_articles` takes in `pmids`.",
+      ),
+    reference: z
+      .string()
+      .optional()
+      .describe(
+        'Citation of the linked record as Europe PMC gives it (journal, date, volume, pages), as display-ready plain text. Europe PMC supplies it on `Preprint of` links, not on `Preprint in`.',
+      ),
+    note: z
+      .string()
+      .optional()
+      .describe(
+        "Europe PMC's note on how it made the link, as display-ready plain text — `CrossRef Pre-print loader` (a Crossref relation), or `Link created based on a title-first author match`, which is weaker evidence.",
+      ),
+  })
+  .describe('One link between a preprint and its published version');
+
 const FetchedRecordSchema = z
   .object({
     source: SourceEnum.describe('Europe PMC source the record was resolved from'),
@@ -88,6 +115,12 @@ const FetchedRecordSchema = z
       .describe(
         'Journal name as Europe PMC reports it — its MEDLINE abbreviation where it records one (e.g. `Otolaryngol Pol`), else the full journal title — the same name `pubmed_europepmc_search` returns for the record. Display-ready plain text — JATS/HTML markup stripped and HTML entities decoded. Absent when Europe PMC carries no journal, as for preprints.',
       ),
+    preprintServer: z
+      .string()
+      .optional()
+      .describe(
+        'Server or platform a preprint was posted to, as Europe PMC names it (`bioRxiv`, `medRxiv`, `Research Square`, `F1000Res`). Display-ready plain text. Preprints (`source: PPR`) only; absent on every other source and on a preprint Europe PMC names no server for.',
+      ),
     pubYear: z.string().optional().describe('Publication year'),
     firstPublicationDate: z.string().optional().describe('First publication date (ISO YYYY-MM-DD)'),
     pmid: z.string().optional().describe('PMID when present in PubMed'),
@@ -97,6 +130,12 @@ const FetchedRecordSchema = z
       .optional()
       .describe(
         'DOI when present, cased as Europe PMC reports it. DOIs are case-insensitive by spec and no case normalization is applied here, so the same DOI can arrive in a different case from `pubmed_fetch_articles` (Europe PMC `10.1056/nejmoa2212948`, NCBI `10.1056/NEJMoa2212948`) — a byte-for-byte comparison across the two reports a false mismatch.',
+      ),
+    versionLinks: z
+      .array(VersionLinkSchema)
+      .optional()
+      .describe(
+        "Links between a preprint and its published version, in Europe PMC's order: `Preprint of` on a preprint, naming the published record it became; `Preprint in` on a published record, naming a preprint of it. A published record's `Preprint in` names one preprint record even when several preprint versions link to it, so deduplicate preprints against published records from the preprint side. Not the preprint's own revision history. Absent on a record with no such link.",
       ),
     isOpenAccess: z
       .boolean()
@@ -253,40 +292,12 @@ export const pubmedEuropepmcFetchTool = tool('pubmed_europepmc_fetch', {
 
     const hits = await epmc.fetchRecords(input.records, ctx.signal, deadline);
 
+    // Normalized as `pubmed_europepmc_search` hits are, the abstract untruncated;
+    // the version links and preprint server are part of the record as served, so
+    // the response budget below counts them.
     const resolvedRecords = hits.map((h) => {
-      // EPMC returns these as raw JSON strings carrying JATS/HTML markup,
-      // un-decoded entities, and soft hyphens (no XML parser runs on them).
-      // Title is the confirmed live vector — preprints carry italicized species
-      // and gene names — but authors and journal are free-text upstream fields
-      // on the same footing, so all three take the single-pass normalization
-      // the abstract already gets. (#102) The title alone carries NCBI's
-      // residual entity layer as well. (#272) The cleanup mirrors
-      // pubmed_europepmc_search; only the truncation is dropped.
       const abstract = h.abstractText ? toDisplayText(h.abstractText) : '';
-      const title = h.title ? europePmcTitleText(h.title) : '';
-      const authors = h.authorString ? toDisplayText(h.authorString) : '';
-      // `core` records, which this lookup requests, keep the journal in
-      // `journalInfo`, not `journalTitle`. (#274)
-      const journalName = epmcJournal(h);
-      const journal = journalName ? toDisplayText(journalName) : '';
-      return {
-        source: h.source as (typeof EUROPEPMC_ALL_SOURCES)[number],
-        epmcId: h.id,
-        ...(title && { title }),
-        ...(authors && { authors }),
-        ...(journal && { journal }),
-        ...(h.pubYear && { pubYear: h.pubYear }),
-        ...(h.firstPublicationDate && { firstPublicationDate: h.firstPublicationDate }),
-        ...(h.pmid && { pmid: h.pmid }),
-        ...(h.pmcid && { pmcId: h.pmcid }),
-        ...(h.doi && { doi: h.doi }),
-        ...(h.isOpenAccess !== undefined && { isOpenAccess: h.isOpenAccess === 'Y' }),
-        ...(h.isOpenAccess !== undefined && { hasFullTextXml: epmcFullTextId(h) !== undefined }),
-        ...(h.license && { license: h.license }),
-        ...(abstract && { abstract }),
-        ...(typeof h.citedByCount === 'number' && { citedByCount: h.citedByCount }),
-        epmcUrl: `https://europepmc.org/article/${h.source}/${h.id}`,
-      };
+      return epmcRecordFields(h, abstract ? { abstract } : {});
     });
 
     // Europe PMC treats identifiers case-insensitively, so match the request
@@ -390,25 +401,7 @@ export const pubmedEuropepmcFetchTool = tool('pubmed_europepmc_fetch', {
       // heading is one inline run; the lines under it share one paragraph,
       // where a lone delimiter in one value pairs with one in another. (#261)
       lines.push(`\n### ${escapeMarkdownInline(r.title ?? r.epmcId)}`);
-      lines.push(`**Source:** ${r.source} | **EPMC ID:** ${escapeMarkdownInParagraph(r.epmcId)}`);
-      if (r.authors) lines.push(`**Authors:** ${escapeMarkdownInParagraph(r.authors)}`);
-      if (r.journal) lines.push(`**Journal:** ${escapeMarkdownInParagraph(r.journal)}`);
-      if (r.firstPublicationDate) {
-        lines.push(`**Published:** ${escapeMarkdownInParagraph(r.firstPublicationDate)}`);
-      }
-      if (r.pubYear) lines.push(`**Year:** ${escapeMarkdownInParagraph(r.pubYear)}`);
-      if (r.pmid) lines.push(`**PMID:** ${escapeMarkdownInParagraph(r.pmid)}`);
-      if (r.pmcId) lines.push(`**PMCID:** ${escapeMarkdownInParagraph(r.pmcId)}`);
-      if (r.doi) lines.push(`**DOI:** ${escapeMarkdownInParagraph(r.doi)}`);
-      if (r.isOpenAccess !== undefined) {
-        lines.push(`**Open Access:** ${r.isOpenAccess ? 'yes' : 'no'}`);
-      }
-      if (r.hasFullTextXml !== undefined) {
-        lines.push(`**Full-text XML in EPMC:** ${r.hasFullTextXml ? 'yes' : 'no'}`);
-      }
-      if (r.license) lines.push(`**License:** ${escapeMarkdownInParagraph(r.license)}`);
-      if (typeof r.citedByCount === 'number') lines.push(`**Cited by:** ${r.citedByCount}`);
-      lines.push(`**URL:** ${markdownAutolink(r.epmcUrl)}`);
+      lines.push(...epmcRecordLines(r));
       // Plain text with no structure of its own, escaped as prose throughout,
       // line starts included. (#255)
       if (r.abstract) lines.push(`\n#### Abstract\n${escapeMarkdownBlock(r.abstract, 'plain')}`);

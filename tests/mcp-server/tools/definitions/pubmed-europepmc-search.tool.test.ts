@@ -10,6 +10,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bunMarkdown, readCommonMark, renderedText, textBlocks } from '../../../_helpers.js';
 import {
+  MED32134616_BOOKSHELF,
+  MED42000234_CORE,
+  MED43044327_CORE,
+  MED43044327_LINK,
+  MED43044327_LITE,
+  PPR1367458_CORE,
+  PPR1367458_LINK,
+  PPR1367458_LITE,
+} from '../../../services/europe-pmc/_preprint-fixtures.js';
+import {
   EPMC_APOS_TITLE_HIT,
   EPMC_ENCODED_TAGS_HIT,
 } from '../../../services/ncbi/parsing/_entity-fixtures.js';
@@ -1541,5 +1551,136 @@ describe('pubmedEuropepmcSearchTool page-size clamp (#232)', () => {
 
     expect(mockSearch.mock.calls[0]?.[0]).toMatchObject({ pageSize: 100 });
     expect(noticeOf(result)).toBeUndefined();
+  });
+});
+
+/**
+ * The readers are tabled at their own seam (`tests/services/europe-pmc/types.test.ts`);
+ * these prove the wiring through the tool, on both surfaces. (#328)
+ */
+describe('pubmedEuropepmcSearchTool preprint server and version links (#328)', () => {
+  beforeEach(() => {
+    mockSearch.mockReset();
+    mockGetEpmc.mockReset();
+    mockGetEpmc.mockReturnValue({ search: mockSearch });
+  });
+
+  const PPR_LINK_LINE =
+    '**Preprint of:** `MED/43044327` — Biochemical and biophysical research communications. 2026 Nov;844:154897 — Note: Link created based on a title-first author match';
+  const MED_LINK_LINE =
+    '**Preprint in:** `PPR/PPR1367458` — Note: Link created based on a title-first author match';
+
+  it("returns PPR1367458's server and link to MED/43044327, and the link back, on both surfaces", async () => {
+    mockSearch.mockResolvedValue(page(2, [PPR1367458_CORE, MED43044327_CORE], 'q'));
+    const result = await runToolContract(pubmedEuropepmcSearchTool, { query: 'PANK1 SGLT2' });
+
+    const { hits } = pubmedEuropepmcSearchTool.output.parse(result.structuredContent);
+    expect(hits[0]?.preprintServer).toBe('bioRxiv');
+    expect(hits[0]?.versionLinks).toEqual([PPR1367458_LINK]);
+    expect(hits[1]?.versionLinks).toEqual([MED43044327_LINK]);
+    expect('preprintServer' in (hits[1] ?? {})).toBe(false);
+    expect('reference' in (hits[1]?.versionLinks?.[0] ?? {})).toBe(false);
+
+    const text = contractText(result);
+    expect(text.match(/^\*\*Preprint server:\*\*.*$/gm)).toEqual(['**Preprint server:** bioRxiv']);
+    expect(text.match(/^\*\*Preprint (of|in):\*\*.*$/gm)).toEqual([PPR_LINK_LINE, MED_LINK_LINE]);
+    expect(readCommonMark(PPR_LINK_LINE)).toBe(
+      '⟨strong⟩Preprint of:⟨/strong⟩ ⟨code_inline:MED/43044327⟩ — Biochemical and biophysical research communications. 2026 Nov;844:154897 — Note: Link created based on a title-first author match',
+    );
+  });
+
+  it('gives a lite preprint hit its server and no versionLinks', async () => {
+    mockSearch.mockResolvedValue(page(2, [PPR1367458_LITE, MED43044327_LITE], 'q'));
+    const result = await runToolContract(pubmedEuropepmcSearchTool, {
+      query: 'PANK1 SGLT2',
+      resultType: 'lite',
+    });
+
+    const { hits } = pubmedEuropepmcSearchTool.output.parse(result.structuredContent);
+    expect(hits.map((h) => h.preprintServer)).toEqual(['bioRxiv', undefined]);
+    expect(hits.filter((h) => 'versionLinks' in h)).toEqual([]);
+    const text = contractText(result);
+    expect(text).toContain('\n**Preprint server:** bioRxiv\n');
+    expect(text).not.toMatch(/Preprint (of|in)/);
+  });
+
+  it('gives a MED Bookshelf record no server, and relays no erratum or retraction link', async () => {
+    mockSearch.mockResolvedValue(page(2, [MED32134616_BOOKSHELF, MED42000234_CORE], 'q'));
+    const result = await runToolContract(pubmedEuropepmcSearchTool, { query: 'q' });
+
+    const { hits } = pubmedEuropepmcSearchTool.output.parse(result.structuredContent);
+    for (const hit of hits) {
+      expect('preprintServer' in hit).toBe(false);
+      expect('versionLinks' in hit).toBe(false);
+    }
+    const text = contractText(result);
+    expect(text).not.toContain('University of Washington');
+    expect(text).not.toMatch(/Preprint|Erratum|Retraction|41775206|42315454/);
+  });
+
+  it('renders every field of each link, escaped as prose, after the identifiers', () => {
+    const text =
+      textBlocks(
+        pubmedEuropepmcSearchTool.format!({
+          hits: [
+            {
+              source: 'PPR',
+              epmcId: 'PPR9',
+              title: 'Preprint',
+              preprintServer: 'Authorea *Preprints*',
+              doi: '10.1/x',
+              versionLinks: [
+                {
+                  type: 'Preprint of',
+                  source: 'MED',
+                  epmcId: '1',
+                  reference: 'J *Biol* Chem. 2026 Nov;1(2):3',
+                  note: 'CrossRef Pre-print loader',
+                },
+                { type: 'Preprint of', source: 'MED', epmcId: '2' },
+                {
+                  type: 'Preprint in',
+                  source: 'PPR',
+                  epmcId: 'PPR_3',
+                  note: 'Link created based on another matching version of this preprint',
+                },
+              ],
+              epmcUrl: 'https://europepmc.org/article/PPR/PPR9',
+            },
+          ],
+          cursorMark: '*',
+          searchUrl: 'https://europepmc.org/search?query=x',
+          totalCount: 1,
+        }),
+      )[0]?.text ?? '';
+
+    const lines = text.split('\n');
+    const from = lines.indexOf('**DOI:** 10.1/x');
+    expect(lines.slice(from + 1, from + 4)).toEqual([
+      '**Preprint of:** `MED/1` — J \\*Biol\\* Chem. 2026 Nov;1(2):3 — Note: CrossRef Pre-print loader',
+      '**Preprint of:** `MED/2`',
+      '**Preprint in:** `PPR/PPR_3` — Note: Link created based on another matching version of this preprint',
+    ]);
+    expect(lines).toContain('**Preprint server:** Authorea \\*Preprints\\*');
+    expect(readCommonMark(text.slice(text.indexOf('**Source:**')))).toContain(
+      [
+        '⟨strong⟩Preprint server:⟨/strong⟩ Authorea *Preprints*',
+        '⟨strong⟩DOI:⟨/strong⟩ 10.1/x',
+        '⟨strong⟩Preprint of:⟨/strong⟩ ⟨code_inline:MED/1⟩ — J *Biol* Chem. 2026 Nov;1(2):3 — Note: CrossRef Pre-print loader',
+      ].join('\n'),
+    );
+  });
+
+  it('describes both fields, the `Preprint in` side, and what `lite` lacks', () => {
+    const shape = pubmedEuropepmcSearchTool.output.shape.hits.element.shape;
+    expect(shape.preprintServer.description).toMatch(/`core` and `lite`/);
+    expect(shape.preprintServer.description).toMatch(/`source: PPR`/);
+    expect(shape.versionLinks.description).toMatch(
+      /`Preprint in` names one preprint record even when several preprint versions link to it/,
+    );
+    expect(shape.versionLinks.description).toMatch(/absent on `lite` results/);
+    const resultType = pubmedEuropepmcSearchTool.input.shape.resultType.description;
+    expect(resultType).toMatch(/no abstract, license, or `versionLinks`/);
+    expect(resultType).toMatch(/`preprintServer`/);
   });
 });

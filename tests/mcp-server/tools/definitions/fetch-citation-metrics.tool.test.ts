@@ -576,12 +576,17 @@ describe('errors', () => {
       error: {
         code: JsonRpcErrorCode.Timeout,
         message: 'NIH iCite request deadline (50000ms) exceeded',
-        data: { reason: 'icite_deadline_exceeded', deadlineMs: 50_000, recovery: { hint } },
+        data: {
+          reason: 'icite_deadline_exceeded',
+          deadlineMs: 50_000,
+          recovery: { hint },
+          retryable: true,
+        },
       },
     });
     expect(text).toContain('Error: NIH iCite request deadline (50000ms) exceeded');
     expect(text).toContain(`Recovery: ${hint}`);
-    expect(text.trimEnd()).toMatch(/\(reason icite_deadline_exceeded\)$/);
+    expect(text.trimEnd()).toMatch(/\(reason icite_deadline_exceeded · retryable\)$/);
   });
 
   it('surfaces attempts that end on a timeout as icite_timed_out with the contract recovery', async () => {
@@ -595,11 +600,11 @@ describe('errors', () => {
     expect(result.structuredContent).toMatchObject({
       error: {
         code: JsonRpcErrorCode.Timeout,
-        data: { reason: 'icite_timed_out', retryAttempts: 1, recovery: { hint } },
+        data: { reason: 'icite_timed_out', retryAttempts: 1, recovery: { hint }, retryable: true },
       },
     });
     expect(text).toContain(`Recovery: ${hint}`);
-    expect(text.trimEnd()).toMatch(/\(reason icite_timed_out\)$/);
+    expect(text.trimEnd()).toMatch(/\(reason icite_timed_out · retryable\)$/);
     expect(text).not.toContain('retry_deadline_exceeded');
   });
 });

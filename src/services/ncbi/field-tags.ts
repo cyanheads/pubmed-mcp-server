@@ -1,8 +1,8 @@
 /**
  * @fileoverview PubMed search field tags — the one set `pubmed_search_articles`
  * reads for its blank-query check and its advice on a clause PubMed matched
- * nothing for, and `pubmed_spell_check` reads to keep the value of an indexed
- * field as written.
+ * nothing for (its field, and the proximity search it can take instead), and
+ * `pubmed_spell_check` reads to keep the value of an indexed field as written.
  * @module src/services/ncbi/field-tags
  */
 
@@ -103,6 +103,26 @@ const FIELD_TAG_GROUPS: ReadonlyMap<string, Exclude<FieldTagGroup, 'other'>> = n
 ]);
 
 /**
+ * The fields PubMed runs a proximity search (`"words"[field:~N]`) in, by tag or
+ * full name: Title, Title/Abstract, and Affiliation. (NLM PubMed Help,
+ * Proximity searching; #325)
+ */
+const PROXIMITY_FIELD_TAGS: ReadonlySet<string> = new Set([
+  'ti',
+  'title',
+  'tiab',
+  'title/abstract',
+  'ad',
+  'affiliation',
+]);
+
+/** A proximity search modifier, `~` and a word distance, once its colon is cut off. */
+const PROXIMITY_MODIFIER = /^~\d+$/;
+
+/** A character that makes a whitespace-separated run of text a word. */
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
+
+/**
  * A bracket's content as a tag name: trimmed, lowercased, and cut at a search
  * modifier (`mh:noexp`, `tiab:~3`). Linear in `content`.
  */
@@ -110,6 +130,35 @@ function tagName(content: string): string {
   const name = content.trim().toLowerCase();
   const colon = name.indexOf(':');
   return colon < 0 ? name : name.slice(0, colon).trimEnd();
+}
+
+/**
+ * The search modifier in a bracket's content, trimmed — what follows its first
+ * colon (`noexp`, `~3`) — or `undefined` when it carries none. Linear in
+ * `content`.
+ */
+function tagModifier(content: string): string | undefined {
+  const colon = content.indexOf(':');
+  return colon < 0 ? undefined : content.slice(colon + 1).trim();
+}
+
+/**
+ * A clause as ESearch reports it, split at the bracket that closes it: the
+ * text before it and the bracket's content (`"a b"[tiab:~3]` → `"a b"` and
+ * `tiab:~3`), or `undefined` when no bracket closes it. Linear in `clause`:
+ * one scan back from its end.
+ */
+function closingBracket(clause: string): { head: string; content: string } | undefined {
+  const text = clause.trimEnd();
+  if (!text.endsWith(']')) return;
+  const open = text.lastIndexOf('[');
+  if (open < 0) return;
+  return { head: text.slice(0, open), content: text.slice(open + 1, -1) };
+}
+
+/** The words in `text`: its whitespace-separated runs that hold a letter or digit. Linear in `text`. */
+function wordCount(text: string): number {
+  return text.split(/\s+/).filter((run) => LETTER_OR_DIGIT.test(run)).length;
 }
 
 /**
@@ -145,9 +194,60 @@ export function fieldTagGroup(content: string): FieldTagGroup | undefined {
  * bracket names no field tag. Linear in `clause`: one scan back from its end.
  */
 export function clauseFieldGroup(clause: string): FieldTagGroup | undefined {
-  const text = clause.trimEnd();
-  if (!text.endsWith(']')) return;
-  const open = text.lastIndexOf('[');
-  if (open < 0) return;
-  return fieldTagGroup(text.slice(open + 1, -1));
+  const bracket = closingBracket(clause);
+  return bracket && fieldTagGroup(bracket.content);
+}
+
+/**
+ * The text inside a quoted phrase — `"heart failure"` → `heart failure` — or
+ * `undefined` when `text`, trimmed, is not one pair of double quotes around
+ * text holding no other. Linear in `text`.
+ */
+export function quotedPhraseText(text: string): string | undefined {
+  const phrase = text.trim();
+  if (phrase.length < 2 || !phrase.startsWith('"') || !phrase.endsWith('"')) return;
+  const words = phrase.slice(1, -1);
+  return words.includes('"') ? undefined : words;
+}
+
+/** What proximity searching offers a quoted clause ESearch reports. (#325) */
+export type ClauseProximity =
+  /** Its field tag carries a proximity modifier (`:~N`) already. */
+  | { kind: 'modifier' }
+  /** The search for its words next to each other in any order, at distance 0. */
+  | { kind: 'search'; query: string };
+
+/**
+ * What proximity searching (`"words"[field:~N]`) offers a clause as ESearch
+ * reports it, read from the bracket that closes it:
+ * - `modifier` when its field tag carries a proximity modifier, whatever the
+ *   field and words. ESearch runs a proximity clause it can and lists one in
+ *   `QuotedPhraseNotFound` only when it could not: a field other than Title,
+ *   Title/Abstract, or Affiliation, one word, or a wildcard.
+ * - `search` with the `:~0` search for a quoted phrase of two or more words
+ *   and no `*`, untagged (as Title/Abstract, `[tiab:~0]`) or tagged
+ *   {@link PROXIMITY_FIELD_TAGS} with no modifier (under its own tag, as it
+ *   wrote it: `[Title/Abstract:~0]`).
+ * - `undefined` for any other clause: another field, a bracket that is no
+ *   field tag, another modifier, or no quoted phrase.
+ *
+ * Linear in `clause`.
+ */
+export function clauseProximity(clause: string): ClauseProximity | undefined {
+  const bracket = closingBracket(clause);
+  if (bracket) {
+    const tag = tagName(bracket.content);
+    if (!PUBMED_FIELD_TAGS.has(tag)) return;
+    const modifier = tagModifier(bracket.content);
+    if (modifier !== undefined) {
+      return PROXIMITY_MODIFIER.test(modifier) ? { kind: 'modifier' } : undefined;
+    }
+    if (!PROXIMITY_FIELD_TAGS.has(tag)) return;
+  }
+  const words = quotedPhraseText(bracket ? bracket.head : clause);
+  if (words === undefined || words.includes('*') || wordCount(words) < 2) return;
+  return {
+    kind: 'search',
+    query: `"${words}"[${bracket ? bracket.content.trim() : 'tiab'}:~0]`,
+  };
 }

@@ -26,7 +26,13 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { sanitization } from '@cyanheads/mcp-ts-core/utils';
 import { startCallDeadline } from '@/services/call-deadline.js';
 import { NCBI_SERVICE_ERRORS, QUERY_INPUT_ERRORS } from '@/services/error-contracts.js';
-import { clauseFieldGroup, type FieldTagGroup, fieldTagKind } from '@/services/ncbi/field-tags.js';
+import {
+  clauseFieldGroup,
+  clauseProximity,
+  type FieldTagGroup,
+  fieldTagKind,
+  quotedPhraseText,
+} from '@/services/ncbi/field-tags.js';
 import { getNcbiService } from '@/services/ncbi/ncbi-service.js';
 import { extractBriefSummaries } from '@/services/ncbi/parsing/esummary-parser.js';
 import { decodeHtmlEntities } from '@/services/ncbi/parsing/text-helpers.js';
@@ -278,9 +284,10 @@ function quoteClauses(clauses: string[]): string {
 
 /**
  * The advice for a clause PubMed matched nothing for, by the
- * {@link FieldTagGroup} of its field, or `unknown` for an untagged phrase,
- * whose field cannot be told. MeSH vocabulary resolves through
- * `pubmed_lookup_mesh`; a journal or a language does not. (#294)
+ * {@link FieldTagGroup} of its field, `unknown` for an untagged phrase, whose
+ * field cannot be told, or `proximity` for a clause carrying a proximity
+ * modifier (`:~N`), whatever its field. MeSH vocabulary resolves through
+ * `pubmed_lookup_mesh`; a journal or a language does not. (#294, #325)
  */
 const UNMATCHED_CLAUSE_ADVICE = {
   mesh: 'Resolve the term with pubmed_lookup_mesh and search the `searchTerm` it returns: a supplementary concept, as many drugs are, searches as `"Name"[nm]`, not as a MeSH heading.',
@@ -291,11 +298,41 @@ const UNMATCHED_CLAUSE_ADVICE = {
   other: 'Check the spelling.',
   unknown:
     'Check the spelling, or resolve the term with pubmed_lookup_mesh before filtering on it.',
-} as const satisfies Record<FieldTagGroup | 'unknown', string>;
+  proximity:
+    'Proximity searching (`:~N`) works only in `[ti]`, `[tiab]`, and `[ad]`, on two or more words with no wildcard (`*`).',
+} as const satisfies Record<FieldTagGroup | 'unknown' | 'proximity', string>;
 
 /** Added to the MeSH advice when an unmatched clause pairs a heading with a qualifier. */
 const QUALIFIER_ADVICE =
   'For a `Heading/qualifier` clause, take the qualifier from the `subheadings` pubmed_lookup_mesh lists for the heading under `includeDetails`.';
+
+/**
+ * Added to the advice for a tagged phrase that matched nothing in a field with
+ * proximity search, before the search itself: `QuotedPhraseNotFound` means the
+ * phrase is not in PubMed's phrase index, though its words may stand next to
+ * each other in a record. (#325)
+ */
+const PHRASE_INDEX_ADVICE =
+  'PubMed looks a quoted phrase up in its phrase index, which does not hold every phrase its records contain.';
+
+/**
+ * The sentence offering the `:~0` proximity search for each phrase that takes
+ * one ({@link clauseProximity}), with `:~3` as the wider form: the words next
+ * to each other in any order, NLM's substitute for a phrase outside its phrase
+ * index. (#325)
+ */
+function proximitySearchAdvice(queries: string[]): string {
+  const finds = queries.length === 1 ? 'finds the words' : "find each phrase's words";
+  return `${quoteClauses(queries)} ${finds} next to each other in any order, and \`:~3\` in place of \`:~0\` allows up to three words between them.`;
+}
+
+/** The `:~0` proximity searches the clauses take, in their order. */
+function proximitySearches(clauses: string[]): string[] {
+  return clauses.flatMap((clause) => {
+    const proximity = clauseProximity(clause);
+    return proximity?.kind === 'search' ? [proximity.query] : [];
+  });
+}
 
 /**
  * One sentence per field among the clauses PubMed matched nothing for, in the
@@ -304,13 +341,18 @@ const QUALIFIER_ADVICE =
  * ({@link clauseFieldGroup}), never from the caller's text: a quoted clause
  * keeps its tag, while an unquoted one comes back bare and trimmed, so a bare
  * phrase that is the `language` sent is the language filter's and any other is
- * `unknown`. Linear in the clauses.
+ * `unknown`. A clause carrying a proximity modifier is advised on where
+ * proximity searching works instead of by its field, and a tagged phrase in a
+ * field with proximity search gains the `:~0` search for its words. An
+ * untagged phrase never does: ESearch keeps one whole only when none of its
+ * words matched a term. Linear in the clauses.
  */
 function unmatchedClauseNotices(clauses: string[], language: string | undefined): string[] {
   const sentLanguage = language?.trim();
-  const byField = Map.groupBy(
-    clauses,
-    (clause) => clauseFieldGroup(clause) ?? (clause === sentLanguage ? 'language' : 'unknown'),
+  const byField = Map.groupBy(clauses, (clause) =>
+    clauseProximity(clause)?.kind === 'modifier'
+      ? 'proximity'
+      : (clauseFieldGroup(clause) ?? (clause === sentLanguage ? 'language' : 'unknown')),
   );
   return [...byField].map(([field, fieldClauses]) => {
     const advice =
@@ -318,8 +360,110 @@ function unmatchedClauseNotices(clauses: string[], language: string | undefined)
         ? `${UNMATCHED_CLAUSE_ADVICE.mesh} ${QUALIFIER_ADVICE}`
         : UNMATCHED_CLAUSE_ADVICE[field];
     const subject = fieldClauses.length === 1 ? 'that clause' : 'those clauses';
-    return `PubMed matched nothing for ${quoteClauses(fieldClauses)}, so ${subject} contributed no results. ${advice}`;
+    const sentence = `PubMed matched nothing for ${quoteClauses(fieldClauses)}, so ${subject} contributed no results. ${advice}`;
+    const searches = field === 'other' ? proximitySearches(fieldClauses) : [];
+    return searches.length > 0
+      ? `${sentence} ${PHRASE_INDEX_ADVICE} ${proximitySearchAdvice(searches)}`
+      : sentence;
   });
+}
+
+/**
+ * The terms an ESearch `QueryTranslation` quotes, lowercased — each run of text
+ * between a double quote and the one that closes it, so `terms.has(term)`
+ * answers whether `"term"` appears in it — and the words those terms hold.
+ * ESearch writes a word it mapped alone as a term of its own
+ * (`"dapagliflozin"[All Fields]`), but a word it mapped as part of a longer unit
+ * only inside that unit's terms (`"b cell"[All Fields]`, `"vitamin d"[MeSH
+ * Terms]`). One pass, linear in `queryTranslation`.
+ */
+function quotedTerms(queryTranslation: string): {
+  terms: ReadonlySet<string>;
+  words: ReadonlySet<string>;
+} {
+  const terms = new Set<string>();
+  const words = new Set<string>();
+  queryTranslation
+    .toLowerCase()
+    .split('"')
+    .forEach((run, index) => {
+      if (index % 2 === 0) return;
+      terms.add(run);
+      for (const word of run.split(' ')) if (word !== '') words.add(word);
+    });
+  return { terms, words };
+}
+
+/** A run of characters ESearch writes as a space in a term: anything but a letter, a digit, or `*`. */
+const TERM_PUNCTUATION = /[^\p{L}\p{N}*]+/gu;
+
+/**
+ * A word of a quoted phrase as ESearch writes it in a `QueryTranslation` term:
+ * lowercased, each run of punctuation a space (`crohn's` as `crohn s`,
+ * `sglt-2` as `sglt 2`), a wildcard kept (`mortalit*`). Linear in `word`.
+ */
+function eSearchSpelling(word: string): string {
+  return word.toLowerCase().replace(TERM_PUNCTUATION, ' ').trim();
+}
+
+/**
+ * The phrases ESearch lists in `QuotedPhraseNotFound` (decoded, as quoted),
+ * split by what it did with each. PubMed searches an untagged phrase outside
+ * its phrase index as separate words, dropping any it cannot map to a term; a
+ * phrase none of whose words it could search is kept whole in the
+ * `QueryTranslation` and matches nothing, or is dropped from an OR. So an
+ * untagged phrase was searched as words when it is absent from the translation
+ * while at least one of its words, in ESearch's spelling
+ * ({@link eSearchSpelling}), appears in a term quoted there: on its own, or
+ * inside a longer unit ESearch mapped it with (`"b cell zzqxw"` runs as `"b
+ * lymphocytes"[MeSH Terms] OR … OR "b cell"[All Fields]`). Absence alone is not
+ * the test: `"zzqxw yyqzv" OR heart` runs `heart` alone. ESearch never searches
+ * a tagged phrase as words, so one listed matched nothing. Each list keeps
+ * ESearch's order. Linear in the phrases and the translation: one pass builds
+ * its quoted terms and their words, read only once an untagged phrase needs
+ * them, and each word is one lookup per part. (#325)
+ *
+ * @internal exported for direct unit tests
+ */
+export function partitionQuotedPhrases(
+  phrases: string[],
+  queryTranslation: string,
+): { searchedAsWords: string[]; matchedNothing: string[] } {
+  let quoted: ReturnType<typeof quotedTerms> | undefined;
+  const searchedAsWords: string[] = [];
+  const matchedNothing: string[] = [];
+  for (const phrase of phrases) {
+    const words = quotedPhraseText(phrase);
+    if (words !== undefined) {
+      quoted ??= quotedTerms(queryTranslation);
+      const { terms, words: termWords } = quoted;
+      const loosened =
+        !terms.has(words.toLowerCase()) &&
+        words.split(/\s+/).some((word) => {
+          const spelled = eSearchSpelling(word);
+          return spelled !== '' && spelled.split(' ').every((part) => termWords.has(part));
+        });
+      if (loosened) {
+        searchedAsWords.push(phrase);
+        continue;
+      }
+    }
+    matchedNothing.push(phrase);
+  }
+  return { searchedAsWords, matchedNothing };
+}
+
+/**
+ * The sentence for the quoted phrases PubMed searched as separate words
+ * ({@link partitionQuotedPhrases}): its results are not limited to them, with
+ * the proximity search for each that takes one. Not a clause that matched
+ * nothing, so it leaves the empty-result guidance in place. (#325)
+ */
+function searchedAsWordsNotice(phrases: string[]): string {
+  const one = phrases.length === 1;
+  const sentence = `PubMed did not find ${quoteClauses(phrases)} in its phrase index, so it dropped ${one ? 'the' : 'their'} quotes and searched each word it could map to a term on its own; the results are not limited to ${one ? 'that phrase' : 'those phrases'}.`;
+  const searches = proximitySearches(phrases);
+  return searches.length > 0 ? `${sentence} ${proximitySearchAdvice(searches)}` : sentence;
 }
 
 /**
@@ -339,8 +483,11 @@ function windowNotice(unreachable: number): string {
  * collected and joined rather than the first match being returned:
  * - A `dateRange` with one bound filled, which drops the date filter entirely
  * - Field tags PubMed did not recognize (results silently unrestricted)
- * - Phrases PubMed matched nothing for, advised by each clause's field (#294)
- * - No matches at all (suggest spell-check / removing filters)
+ * - Phrases PubMed matched nothing for, advised by each clause's field (#294),
+ *   with a proximity search for a tagged phrase that takes one (#325)
+ * - Quoted phrases PubMed searched as separate words, so the results are not
+ *   limited to them, with the proximity search to use instead (#325)
+ * - No matches at all (suggest spell-check / removing filters, #330)
  * - Pagination overshoot (offset ≥ totalCount)
  * - A page reaching PubMed's 9,999-record window with matches left past it,
  *   which no `offset` can page to (#292)
@@ -350,7 +497,8 @@ function windowNotice(unreachable: number): string {
  *
  * The one precedence rule: an unmatched phrase names the exact clause that
  * returned nothing, so it replaces the generic empty-result guidance, which
- * would only guess across every filter the request might have set.
+ * would only guess across every filter the request might have set. A phrase
+ * searched as separate words did return its words' matches, so it is not one.
  */
 function buildNotice(args: {
   totalCount: number;
@@ -366,6 +514,8 @@ function buildNotice(args: {
   /** The `language` filter as sent, which ESearch reports untagged when it matches nothing. */
   language?: string;
   partialDateBound?: { name: 'minDate' | 'maxDate'; value: string };
+  /** The query as ESearch ran it, read to tell a phrase it searched as words. */
+  queryTranslation: string;
   errorList?: ESearchErrorList;
   warningList?: ESearchWarningList;
 }): string | undefined {
@@ -379,6 +529,7 @@ function buildNotice(args: {
     summaryCount,
     language,
     partialDateBound,
+    queryTranslation,
     errorList,
     warningList,
   } = args;
@@ -405,21 +556,30 @@ function buildNotice(args: {
   // ESearch encodes `&`, `<` and `>` in a QuotedPhraseNotFound phrase twice,
   // where QueryTranslation and FieldNotFound carry them once, so the parser's
   // decode leaves `&amp;` behind. One more single pass quotes the clause as the
-  // caller wrote it; unquoted phrases are split at those characters and never
-  // carry one. (#273)
+  // caller wrote it, and spells it as the translation does; unquoted phrases
+  // are split at those characters and never carry one. (#273)
+  const { searchedAsWords, matchedNothing } = partitionQuotedPhrases(
+    (warningList?.QuotedPhraseNotFound ?? []).map(decodeHtmlEntities),
+    queryTranslation,
+  );
   const unmatchedPhrases = [
     ...(errorList?.PhraseNotFound ?? []),
     ...(warningList?.PhraseNotFound ?? []),
-    ...(warningList?.QuotedPhraseNotFound ?? []).map(decodeHtmlEntities),
+    ...matchedNothing,
   ];
   notices.push(...unmatchedClauseNotices(unmatchedPhrases, language));
+  if (searchedAsWords.length > 0) notices.push(searchedAsWordsNotice(searchedAsWords));
 
   if (totalCount === 0) {
     if (unmatchedPhrases.length === 0) {
+      const filterAdvice =
+        'removing filters (e.g. dateRange, publicationTypes, meshTerms), broadening dates, or verifying author/journal spelling.';
       notices.push(
-        hasFilters
-          ? `No results matched ${hasQuery ? 'your query with the applied filters' : 'the applied filters'}. Try removing filters (e.g. dateRange, publicationTypes, meshTerms), broadening dates, or verifying author/journal spelling.`
-          : 'No results matched your query. Try running pubmed_spell_check for a suggested correction or broaden the query.',
+        !hasFilters
+          ? 'No results matched your query. Try running pubmed_spell_check for a suggested correction or broaden the query.'
+          : hasQuery
+            ? `No results matched your query with the applied filters. If a query term may be misspelled, run pubmed_spell_check; otherwise try ${filterAdvice}`
+            : `No results matched the applied filters. Try ${filterAdvice}`,
       );
     }
   } else if (pmidCount === 0 && offset > 0 && offset >= totalCount) {
@@ -710,7 +870,7 @@ export const searchArticlesTool = tool('pubmed_search_articles', {
       .string()
       .optional()
       .describe(
-        "Optional guidance when the result set does not reflect what was asked for — a field tag PubMed ignored, a phrase it matched nothing for (with advice by the clause's field), a dateRange dropped for having one bound, no matches at all, paging past the end, a page that ends at PubMed's 9,999-record window with matches past it that no `offset` reaches, or a `maxResults` or `summaryCount` past its per-call cap, served at the cap. Absent when nothing applies.",
+        "Optional guidance when the result set does not reflect what was asked for — a field tag PubMed ignored, a phrase it matched nothing for (with advice by the clause's field), a quoted phrase outside PubMed's phrase index that it searched as separate words (with the proximity search to run instead), a dateRange dropped for having one bound, no matches at all, paging past the end, a page that ends at PubMed's 9,999-record window with matches past it that no `offset` reaches, or a `maxResults` or `summaryCount` past its per-call cap, served at the cap. Absent when nothing applies.",
       ),
   },
 
@@ -947,6 +1107,7 @@ export const searchArticlesTool = tool('pubmed_search_articles', {
       summaryCount: input.summaryCount,
       ...(language && { language }),
       ...(partialDateBound && { partialDateBound }),
+      queryTranslation: esResult.queryTranslation,
       ...(esResult.errorList && { errorList: esResult.errorList }),
       ...(esResult.warningList && { warningList: esResult.warningList }),
     });

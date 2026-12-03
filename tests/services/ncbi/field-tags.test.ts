@@ -5,7 +5,13 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { clauseFieldGroup, fieldTagGroup, fieldTagKind } from '@/services/ncbi/field-tags.js';
+import {
+  clauseFieldGroup,
+  clauseProximity,
+  fieldTagGroup,
+  fieldTagKind,
+  quotedPhraseText,
+} from '@/services/ncbi/field-tags.js';
 
 import { cpuMsPerCall } from '../../_helpers.js';
 
@@ -224,5 +230,170 @@ describe('clauseFieldGroup — the field of a clause ESearch reports unmatched (
       // growth over the baselines read beside each size is the one asserted.
       expect(largest / Math.max(...baselines, 0.0005)).toBeLessThan(256);
     });
+  });
+});
+
+describe('quotedPhraseText — the words inside a quoted phrase (#325)', () => {
+  it.each([
+    ['"dapagliflozin mortality"', 'dapagliflozin mortality'],
+    ['  "dapagliflozin mortality" ', 'dapagliflozin mortality'],
+    ['"crohn\'s disease"', "crohn's disease"],
+    ['""', ''],
+    // A tagged clause, an unquoted one, and stray or extra quotes are no phrase.
+    ['"dapagliflozin mortality"[tiab]', undefined],
+    ['dapagliflozin mortality', undefined],
+    ['"dapagliflozin', undefined],
+    ['"', undefined],
+    ['"a" "b"', undefined],
+    ['', undefined],
+  ] as const)('reads %s as %s', (text, words) => {
+    expect(quotedPhraseText(text)).toBe(words);
+  });
+});
+
+describe('clauseProximity — what proximity searching offers a quoted clause (#325)', () => {
+  const search = (query: string) => ({ kind: 'search', query });
+  const modifier = { kind: 'modifier' };
+
+  it.each([
+    // An untagged phrase of two or more words: Title/Abstract at distance 0.
+    ['"dapagliflozin mortality"', search('"dapagliflozin mortality"[tiab:~0]')],
+    ['"crohn\'s mortality benefit"', search('"crohn\'s mortality benefit"[tiab:~0]')],
+    [' "dapagliflozin  mortality" ', search('"dapagliflozin  mortality"[tiab:~0]')],
+    // Tagged with a proximity field, by tag or full name: under its own tag.
+    ['"dapagliflozin mortality"[tiab]', search('"dapagliflozin mortality"[tiab:~0]')],
+    ['"dapagliflozin mortality"[TIAB]', search('"dapagliflozin mortality"[TIAB:~0]')],
+    ['"dapagliflozin mortality"[ tiab ]', search('"dapagliflozin mortality"[tiab:~0]')],
+    [
+      '"dapagliflozin mortality"[Title/Abstract]',
+      search('"dapagliflozin mortality"[Title/Abstract:~0]'),
+    ],
+    ['"dapagliflozin mortality"[ti]', search('"dapagliflozin mortality"[ti:~0]')],
+    ['"dapagliflozin mortality"[Title]', search('"dapagliflozin mortality"[Title:~0]')],
+    ['"hopkins bloomberg"[ad]', search('"hopkins bloomberg"[ad:~0]')],
+    ['"hopkins bloomberg"[Affiliation]', search('"hopkins bloomberg"[Affiliation:~0]')],
+    // A proximity modifier, whatever the field and words: ESearch lists one in
+    // QuotedPhraseNotFound only when it could not run it.
+    ['"dapagliflozin mortality"[tw:~3]', modifier],
+    ['"dapagliflozin mortality"[mh:~3]', modifier],
+    ['"dapagliflozin mortality"[all:~3]', modifier],
+    ['"dapagliflozin mortalit*"[tiab:~3]', modifier],
+    ['"dapagliflozin mortality"[Title/Abstract:~10]', modifier],
+    ['"dapagliflozin mortality"[tw : ~3 ]', modifier],
+    // Neither: a field with no proximity search, one word, a wildcard, another
+    // modifier, no field tag, or no quoted phrase.
+    ['"dapagliflozin mortality"[tw]', undefined],
+    ['"dapagliflozin mortality"[mh]', undefined],
+    ['"dapagliflozin mortality"[titl]', undefined],
+    ['"dapagliflozin"[tiab]', undefined],
+    ['"dapagliflozin"', undefined],
+    ['"dapagliflozin &"', undefined],
+    ['"dapagliflozin mortalit*"[tiab]', undefined],
+    ['"dapagliflozin mortalit*"', undefined],
+    ['"dapagliflozin mortality"[tiab:noexp]', undefined],
+    ['"dapagliflozin mortality"[tiab:~]', undefined],
+    ['"dapagliflozin mortality"[NoSuchField:~3]', undefined],
+    ['"dapagliflozin mortality"[18F]', undefined],
+    ['dapagliflozin mortality', undefined],
+    ['dapagliflozin mortality[tiab]', undefined],
+    ['En', undefined],
+    ['', undefined],
+  ] as const)('reads %s as %o', (clause, proximity) => {
+    expect(clauseProximity(clause)).toEqual(proximity);
+  });
+
+  describe('linear time on adversarial input', () => {
+    /** The 64× span a shape is timed over, doubling from its first size. */
+    const FULL = { from: 5_000, to: 320_000 };
+    /**
+     * A shape that runs a regex over a long run stays below the ~80k characters
+     * past which Bun's regex engine can switch to a slower mode, so the step
+     * would read as growth; it still spans 64×.
+     */
+    const BELOW_REGEX_SWITCH = { from: 1_250, to: 80_000 };
+
+    /**
+     * Worst cases for the bracket scan, the phrase check, the word count, and
+     * the modifier pattern — a closer with no opener, openers with no closer,
+     * quotes throughout, long whitespace, punctuation, and digit runs, a run of
+     * colons — then the two line-break shapes. The digit run in the modifier
+     * carries the full 5k–320k span.
+     */
+    it.each<[string, typeof FULL, (n: number) => string, ReturnType<typeof clauseProximity>]>([
+      [
+        'a closing bracket after a long run with no opener',
+        FULL,
+        (n) => `${'x'.repeat(n)}]`,
+        undefined,
+      ],
+      ['openers with no closer, then one closer', FULL, (n) => `${'['.repeat(n)}]`, undefined],
+      ['quotes throughout', FULL, (n) => '"'.repeat(n), undefined],
+      [
+        'a whitespace run between two words',
+        BELOW_REGEX_SWITCH,
+        (n) => `"a${' '.repeat(n)}b"[tiab]`,
+        { kind: 'search', query: '' },
+      ],
+      [
+        'a phrase of many words',
+        BELOW_REGEX_SWITCH,
+        (n) => `"${'ab '.repeat(n / 5)}"`,
+        { kind: 'search', query: '' },
+      ],
+      [
+        'a run with no letter or digit, then one word',
+        BELOW_REGEX_SWITCH,
+        (n) => `"${'-'.repeat(n)} a"`,
+        undefined,
+      ],
+      [
+        'a long digit run in the modifier',
+        FULL,
+        (n) => `"a b"[tw:~${'1'.repeat(n)}]`,
+        { kind: 'modifier' },
+      ],
+      [
+        'a digit run in the modifier that ends in a letter',
+        BELOW_REGEX_SWITCH,
+        (n) => `"a b"[tw:~${'1'.repeat(n)}x]`,
+        undefined,
+      ],
+      ['colons after the tag', FULL, (n) => `"a b"[tiab${':'.repeat(n)}]`, undefined],
+      [
+        'one long line ending in a break',
+        BELOW_REGEX_SWITCH,
+        (n) => `"${'x'.repeat(n)}\ny"`,
+        { kind: 'search', query: '' },
+      ],
+      [
+        'line breaks throughout',
+        BELOW_REGEX_SWITCH,
+        (n) => `"${'  \r\n'.repeat(n / 4)}"`,
+        undefined,
+      ],
+    ])(
+      'scales linearly over 64×: %s',
+      (_label, span, build, outcome) => {
+        // Doubling over the span, each size checked against the outcome and the
+        // absolute bound before the next runs, with the first size timed again
+        // beside it so a core switch between readings cannot skew the ratio.
+        const base = build(span.from);
+        const baselines: number[] = [];
+        let largest = 0;
+        for (let n = span.from; n <= span.to; n *= 2) {
+          const clause = build(n);
+          const proximity = clauseProximity(clause);
+          // A search's query is the clause's own words, so only its kind is checked.
+          expect(proximity?.kind).toBe(outcome?.kind);
+          baselines.push(cpuMsPerCall(span.from, () => clauseProximity(base)));
+          largest = cpuMsPerCall(n, () => clauseProximity(clause));
+          expect(largest).toBeLessThan(200);
+        }
+        // Linear work grows 64× across the span; quadratic grows 4096×. The least
+        // growth over the baselines read beside each size is the one asserted.
+        expect(largest / Math.max(...baselines, 0.0005)).toBeLessThan(256);
+      },
+      0,
+    );
   });
 });

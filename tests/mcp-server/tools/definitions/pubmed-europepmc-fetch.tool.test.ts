@@ -19,6 +19,14 @@ import {
   renderedText as visibleText,
 } from '../../../_helpers.js';
 import {
+  MED32134616_BOOKSHELF,
+  MED42000234_CORE,
+  MED43044327_CORE,
+  MED43044327_LINK,
+  PPR1367458_CORE,
+  PPR1367458_LINK,
+} from '../../../services/europe-pmc/_preprint-fixtures.js';
+import {
   EPMC_APOS_TITLE_HIT,
   EPMC_ENCODED_TAGS_HIT,
 } from '../../../services/ncbi/parsing/_entity-fixtures.js';
@@ -1549,6 +1557,134 @@ describe('pubmedEuropepmcFetchTool pairs quoted as code spans (#263)', () => {
     const structured = result.structuredContent as { notice?: string };
     expect(structured.notice).toContain(
       '3 resolved record(s) were deferred whole: `PPR/PPR1`, `PAT/x._y_.z`, `AGR/a_b_`.',
+    );
+  });
+});
+
+/**
+ * The readers are tabled at their own seam (`tests/services/europe-pmc/types.test.ts`);
+ * these prove the wiring through the tool, on both surfaces. (#328)
+ */
+describe('pubmedEuropepmcFetchTool preprint server and version links (#328)', () => {
+  beforeEach(() => {
+    mockFetchRecords.mockReset();
+    mockGetEpmc.mockReset();
+    mockGetEpmc.mockReturnValue({ fetchRecords: mockFetchRecords });
+  });
+
+  const RECORDS = [
+    { source: 'PPR' as const, epmcId: 'PPR1367458' },
+    { source: 'MED' as const, epmcId: '43044327' },
+  ];
+
+  it("returns PPR1367458's server and link to MED/43044327, and the link back, on both surfaces", async () => {
+    mockFetchRecords.mockResolvedValue([PPR1367458_CORE, MED43044327_CORE]);
+    const result = await runToolContract(pubmedEuropepmcFetchTool, { records: RECORDS });
+
+    const { records } = pubmedEuropepmcFetchTool.output.parse(result.structuredContent);
+    expect(records[0]?.preprintServer).toBe('bioRxiv');
+    expect(records[0]?.versionLinks).toEqual([PPR1367458_LINK]);
+    expect(records[1]?.versionLinks).toEqual([MED43044327_LINK]);
+    expect('preprintServer' in (records[1] ?? {})).toBe(false);
+    expect('reference' in (records[1]?.versionLinks?.[0] ?? {})).toBe(false);
+
+    const text = contractText(result);
+    expect(text.match(/^\*\*Preprint server:\*\*.*$/gm)).toEqual(['**Preprint server:** bioRxiv']);
+    expect(text.match(/^\*\*Preprint (of|in):\*\*.*$/gm)).toEqual([
+      '**Preprint of:** `MED/43044327` — Biochemical and biophysical research communications. 2026 Nov;844:154897 — Note: Link created based on a title-first author match',
+      '**Preprint in:** `PPR/PPR1367458` — Note: Link created based on a title-first author match',
+    ]);
+  });
+
+  it('gives a MED Bookshelf record no server, and relays no erratum or retraction link', async () => {
+    mockFetchRecords.mockResolvedValue([MED32134616_BOOKSHELF, MED42000234_CORE]);
+    const result = await runToolContract(pubmedEuropepmcFetchTool, {
+      records: [
+        { source: 'MED', epmcId: '32134616' },
+        { source: 'MED', epmcId: '42000234' },
+      ],
+    });
+
+    const { records } = pubmedEuropepmcFetchTool.output.parse(result.structuredContent);
+    for (const record of records) {
+      expect('preprintServer' in record).toBe(false);
+      expect('versionLinks' in record).toBe(false);
+    }
+    const text = contractText(result);
+    expect(text).not.toContain('University of Washington');
+    expect(text).not.toMatch(/Preprint|Erratum|Retraction|41775206|42315454/);
+  });
+
+  it('counts the server and the links toward maxResponseCharacters', async () => {
+    mockFetchRecords.mockResolvedValue([PPR1367458_CORE]);
+    const records = [{ source: 'PPR' as const, epmcId: 'PPR1367458' }];
+    const full = await runToolContract(pubmedEuropepmcFetchTool, { records });
+    const record = pubmedEuropepmcFetchTool.output.parse(full.structuredContent).records[0];
+    if (!record?.versionLinks || !record.preprintServer) throw new Error('fields not returned');
+    const { versionLinks: _links, preprintServer: _server, ...bare } = record;
+
+    const cut = await runToolContract(pubmedEuropepmcFetchTool, {
+      records,
+      maxResponseCharacters: JSON.stringify(bare).length,
+    });
+    expect(pubmedEuropepmcFetchTool.output.parse(cut.structuredContent).deferred).toMatchObject({
+      deferredCount: 1,
+      nextDeferredCharacters: JSON.stringify(record).length,
+    });
+  });
+
+  it('renders every field of each link, escaped as prose, after the identifiers', () => {
+    const text = renderedText({
+      records: [
+        {
+          source: 'PPR',
+          epmcId: 'PPR9',
+          title: 'Preprint',
+          preprintServer: 'Authorea *Preprints*',
+          doi: '10.1/x',
+          versionLinks: [
+            {
+              type: 'Preprint of',
+              source: 'MED',
+              epmcId: '1',
+              reference: 'J *Biol* Chem. 2026 Nov;1(2):3',
+              note: 'CrossRef Pre-print loader',
+            },
+            { type: 'Preprint of', source: 'MED', epmcId: '2' },
+            {
+              type: 'Preprint in',
+              source: 'PPR',
+              epmcId: 'PPR_3',
+              note: 'Link created based on another matching version of this preprint',
+            },
+          ],
+          epmcUrl: 'https://europepmc.org/article/PPR/PPR9',
+        },
+      ],
+    });
+
+    const lines = text.split('\n');
+    const from = lines.indexOf('**DOI:** 10.1/x');
+    expect(lines.slice(from + 1, from + 4)).toEqual([
+      '**Preprint of:** `MED/1` — J \\*Biol\\* Chem. 2026 Nov;1(2):3 — Note: CrossRef Pre-print loader',
+      '**Preprint of:** `MED/2`',
+      '**Preprint in:** `PPR/PPR_3` — Note: Link created based on another matching version of this preprint',
+    ]);
+    expect(lines).toContain('**Preprint server:** Authorea \\*Preprints\\*');
+    expect(readCommonMark(text.slice(text.indexOf('**Source:**')))).toContain(
+      [
+        '⟨strong⟩Preprint server:⟨/strong⟩ Authorea *Preprints*',
+        '⟨strong⟩DOI:⟨/strong⟩ 10.1/x',
+        '⟨strong⟩Preprint of:⟨/strong⟩ ⟨code_inline:MED/1⟩ — J *Biol* Chem. 2026 Nov;1(2):3 — Note: CrossRef Pre-print loader',
+      ].join('\n'),
+    );
+  });
+
+  it('describes both fields and the `Preprint in` side', () => {
+    const shape = pubmedEuropepmcFetchTool.output.shape.records.element.shape;
+    expect(shape.preprintServer.description).toMatch(/`source: PPR`/);
+    expect(shape.versionLinks.description).toMatch(
+      /`Preprint in` names one preprint record even when several preprint versions link to it/,
     );
   });
 });
