@@ -2,15 +2,18 @@
  * @fileoverview MeSH eSummary `version=2.0` records captured from NCBI
  * (`esummary.fcgi?db=mesh&version=2.0`, 2026-10-12; `68016449`, a publication
  * type in the `V` tree, and `68016032`, `68018848`, `81000188`, `68004358`,
- * 2026-11-10), keyed by Entrez UID. The bodies of `DS_PaList`, `Children`, and
- * `DS_HeadingMappedToList` are emptied to keep the file small, and so is every
- * `DS_Subheading` but those of `68000900` (Anti-Bacterial Agents), `68016032`
- * (Randomized Controlled Trials as Topic), and `68004358` (Drug Therapy), kept
- * from their 2026-11-10 captures: the other descriptors read as listing no
- * subheadings, whatever upstream lists. Every
- * other field `pubmed_lookup_mesh` reads is verbatim. `99999999` is how
- * version 2.0 answers a UID it holds no record for, inside an otherwise
- * successful set.
+ * 2026-11-10; `67529054` (dapagliflozin), `68009203` (Myocardial Infarction),
+ * `2028264`, and the `mesh-category` records `1000048`, `1000067`, `1000082`,
+ * 2026-12-03), keyed by Entrez UID. The bodies of `DS_PaList`, `Children`, and
+ * `DS_HeadingMappedToList` are emptied to keep the file small, except the
+ * `Children` of `68009203` and the `DS_HeadingMappedToList` of `67529054`, and
+ * so is every `DS_Subheading` but those of `68000900` (Anti-Bacterial Agents),
+ * `68016032` (Randomized Controlled Trials as Topic), and `68004358` (Drug
+ * Therapy), kept from their 2026-11-10 captures: the other descriptors read as
+ * listing no subheadings or children, whatever upstream lists. Every other
+ * field `pubmed_lookup_mesh` reads is verbatim, `DS_PaPx` and each tree
+ * position's `Parent` included. `99999999` is how version 2.0 answers a UID it
+ * holds no record for, inside an otherwise successful set.
  * @module tests/mcp-server/tools/definitions/_mesh-esummary-fixtures
  */
 
@@ -897,6 +900,270 @@ export const MESH_V2_RECORDS: Readonly<Record<string, string>> = {
 	</DS_HeadingMappedToList>
 	<DS_RecordType>descriptor</DS_RecordType>
 	<DS_MeSHUI>D004358</DS_MeSHUI>
+</DocumentSummary>`,
+  '67529054': `<DocumentSummary uid="67529054">
+	<DS_YearIntroduced></DS_YearIntroduced>
+	<DS_ScopeNote></DS_ScopeNote>
+	<DS_RegistryNumber>1ULL0QJ8UC</DS_RegistryNumber>
+	<DS_HeadingMappedTo></DS_HeadingMappedTo>
+	<DS_MeshTerms>
+		<string>dapagliflozin</string>
+		<string>(2S,3R,4R,5S,6R)-2-(4-chloro-3-(4-ethoxybenzyl)phenyl)-6- (hydroxymethyl)tetrahydro-2H-pyran-3,4,5-triol</string>
+		<string>2-(3-(4-ethoxybenzyl)-4-chlorophenyl)-6-hydroxymethyltetrahydro-2H-pyran-3,4,5-triol</string>
+		<string>BMS 512148</string>
+		<string>BMS-512148</string>
+		<string>BMS512148</string>
+		<string>Farxiga</string>
+		<string>Forxiga</string>
+	</DS_MeshTerms>
+	<DS_Subheading>
+	</DS_Subheading>
+	<DS_PaPx>
+		<int>2028264</int>
+	</DS_PaPx>
+	<DS_PreviousIndexing>
+	</DS_PreviousIndexing>
+	<DS_SeeRelated>
+	</DS_SeeRelated>
+	<DS_PaList>
+	</DS_PaList>
+	<DS_IdxLinks>
+		<LinksType>
+			<Parent>1000048</Parent>
+			<TreeNum>@173818</TreeNum>
+			<Children>
+			</Children>
+		</LinksType>
+	</DS_IdxLinks>
+	<DS_EntryDate>1/01/01 00:00</DS_EntryDate>
+	<DS_RevisionDate>1/01/01 00:00</DS_RevisionDate>
+	<DS_HeadingMappedToList>
+		<int>68001559</int>
+		<int>68005960</int>
+	</DS_HeadingMappedToList>
+	<DS_RecordType>supplemental-record</DS_RecordType>
+	<DS_MeSHUI>C529054</DS_MeSHUI>
+</DocumentSummary>`,
+  '68009203': `<DocumentSummary uid="68009203">
+	<DS_YearIntroduced>1979</DS_YearIntroduced>
+	<DS_ScopeNote>NECROSIS of the MYOCARDIUM caused by an obstruction of the blood supply to the heart (CORONARY CIRCULATION).</DS_ScopeNote>
+	<DS_RegistryNumber></DS_RegistryNumber>
+	<DS_HeadingMappedTo></DS_HeadingMappedTo>
+	<DS_MeshTerms>
+		<string>Myocardial Infarction</string>
+		<string>Infarction, Myocardial</string>
+		<string>Infarctions, Myocardial</string>
+		<string>Myocardial Infarctions</string>
+		<string>Heart Attack</string>
+		<string>Heart Attacks</string>
+		<string>Myocardial Infarct</string>
+		<string>Infarct, Myocardial</string>
+		<string>Infarcts, Myocardial</string>
+		<string>Myocardial Infarcts</string>
+		<string>Cardiovascular Stroke</string>
+		<string>Cardiovascular Strokes</string>
+		<string>Stroke, Cardiovascular</string>
+		<string>Strokes, Cardiovascular</string>
+	</DS_MeshTerms>
+	<DS_Subheading>
+	</DS_Subheading>
+	<DS_PaPx>
+	</DS_PaPx>
+	<DS_PreviousIndexing>
+	</DS_PreviousIndexing>
+	<DS_SeeRelated>
+		<int>68006342</int>
+	</DS_SeeRelated>
+	<DS_PaList>
+	</DS_PaList>
+	<DS_IdxLinks>
+		<LinksType>
+			<Parent>68017202</Parent>
+			<TreeNum>C14.280.647.500</TreeNum>
+			<Children>
+				<int>68056988</int>
+				<int>68056989</int>
+				<int>2101083</int>
+				<int>2016755</int>
+				<int>68012770</int>
+				<int>2016754</int>
+			</Children>
+		</LinksType>
+		<LinksType>
+			<Parent>68017202</Parent>
+			<TreeNum>C14.907.585.500</TreeNum>
+			<Children>
+				<int>68056988</int>
+				<int>68056989</int>
+				<int>2101083</int>
+				<int>2016755</int>
+				<int>68012770</int>
+				<int>2016754</int>
+			</Children>
+		</LinksType>
+		<LinksType>
+			<Parent>68007238</Parent>
+			<TreeNum>C23.550.513.355.750</TreeNum>
+			<Children>
+				<int>68056988</int>
+				<int>68056989</int>
+				<int>2101083</int>
+				<int>2016755</int>
+				<int>68012770</int>
+				<int>2016754</int>
+			</Children>
+		</LinksType>
+		<LinksType>
+			<Parent>68007238</Parent>
+			<TreeNum>C23.550.717.489.750</TreeNum>
+			<Children>
+				<int>68056988</int>
+				<int>68056989</int>
+				<int>2101083</int>
+				<int>2016755</int>
+				<int>68012770</int>
+				<int>2016754</int>
+			</Children>
+		</LinksType>
+	</DS_IdxLinks>
+	<DS_EntryDate>1/01/01 00:00</DS_EntryDate>
+	<DS_RevisionDate>1/01/01 00:00</DS_RevisionDate>
+	<DS_HeadingMappedToList>
+	</DS_HeadingMappedToList>
+	<DS_RecordType>descriptor</DS_RecordType>
+	<DS_MeSHUI>D009203</DS_MeSHUI>
+</DocumentSummary>`,
+  '2028264': `<DocumentSummary uid="2028264">
+	<DS_YearIntroduced></DS_YearIntroduced>
+	<DS_ScopeNote></DS_ScopeNote>
+	<DS_RegistryNumber></DS_RegistryNumber>
+	<DS_HeadingMappedTo></DS_HeadingMappedTo>
+	<DS_MeshTerms>
+		<string>Sodium-Glucose Transporter 2 Inhibitors</string>
+	</DS_MeshTerms>
+	<DS_Subheading>
+	</DS_Subheading>
+	<DS_PaPx>
+	</DS_PaPx>
+	<DS_PreviousIndexing>
+	</DS_PreviousIndexing>
+	<DS_SeeRelated>
+	</DS_SeeRelated>
+	<DS_PaList>
+	</DS_PaList>
+	<DS_IdxLinks>
+		<LinksType>
+			<Parent>1000082</Parent>
+			<TreeNum>D000077203</TreeNum>
+			<Children>
+			</Children>
+		</LinksType>
+	</DS_IdxLinks>
+	<DS_EntryDate>1/01/01 00:00</DS_EntryDate>
+	<DS_RevisionDate>1/01/01 00:00</DS_RevisionDate>
+	<DS_HeadingMappedToList>
+	</DS_HeadingMappedToList>
+	<DS_RecordType>pharmacological-action</DS_RecordType>
+	<DS_MeSHUI>D000077203</DS_MeSHUI>
+</DocumentSummary>`,
+  '1000048': `<DocumentSummary uid="1000048">
+	<DS_YearIntroduced></DS_YearIntroduced>
+	<DS_ScopeNote></DS_ScopeNote>
+	<DS_RegistryNumber></DS_RegistryNumber>
+	<DS_HeadingMappedTo></DS_HeadingMappedTo>
+	<DS_MeshTerms>
+		<string>All MeSH Categories</string>
+	</DS_MeshTerms>
+	<DS_Subheading>
+	</DS_Subheading>
+	<DS_PaPx>
+	</DS_PaPx>
+	<DS_PreviousIndexing>
+	</DS_PreviousIndexing>
+	<DS_SeeRelated>
+	</DS_SeeRelated>
+	<DS_PaList>
+	</DS_PaList>
+	<DS_IdxLinks>
+		<LinksType>
+			<Parent>1000048</Parent>
+			<TreeNum>0</TreeNum>
+			<Children>
+			</Children>
+		</LinksType>
+	</DS_IdxLinks>
+	<DS_EntryDate>1/01/01 00:00</DS_EntryDate>
+	<DS_RevisionDate>1/01/01 00:00</DS_RevisionDate>
+	<DS_HeadingMappedToList>
+	</DS_HeadingMappedToList>
+	<DS_RecordType>mesh-category</DS_RecordType>
+	<DS_MeSHUI></DS_MeSHUI>
+</DocumentSummary>`,
+  '1000067': `<DocumentSummary uid="1000067">
+	<DS_YearIntroduced></DS_YearIntroduced>
+	<DS_ScopeNote></DS_ScopeNote>
+	<DS_RegistryNumber></DS_RegistryNumber>
+	<DS_HeadingMappedTo></DS_HeadingMappedTo>
+	<DS_MeshTerms>
+		<string>Diseases Category</string>
+	</DS_MeshTerms>
+	<DS_Subheading>
+	</DS_Subheading>
+	<DS_PaPx>
+	</DS_PaPx>
+	<DS_PreviousIndexing>
+	</DS_PreviousIndexing>
+	<DS_SeeRelated>
+	</DS_SeeRelated>
+	<DS_PaList>
+	</DS_PaList>
+	<DS_IdxLinks>
+		<LinksType>
+			<Parent>1000048</Parent>
+			<TreeNum>C</TreeNum>
+			<Children>
+			</Children>
+		</LinksType>
+	</DS_IdxLinks>
+	<DS_EntryDate>1/01/01 00:00</DS_EntryDate>
+	<DS_RevisionDate>1/01/01 00:00</DS_RevisionDate>
+	<DS_HeadingMappedToList>
+	</DS_HeadingMappedToList>
+	<DS_RecordType>mesh-category</DS_RecordType>
+	<DS_MeSHUI></DS_MeSHUI>
+</DocumentSummary>`,
+  '1000082': `<DocumentSummary uid="1000082">
+	<DS_YearIntroduced></DS_YearIntroduced>
+	<DS_ScopeNote></DS_ScopeNote>
+	<DS_RegistryNumber></DS_RegistryNumber>
+	<DS_HeadingMappedTo></DS_HeadingMappedTo>
+	<DS_MeshTerms>
+		<string>Pharmacological Actions Category</string>
+	</DS_MeshTerms>
+	<DS_Subheading>
+	</DS_Subheading>
+	<DS_PaPx>
+	</DS_PaPx>
+	<DS_PreviousIndexing>
+	</DS_PreviousIndexing>
+	<DS_SeeRelated>
+	</DS_SeeRelated>
+	<DS_PaList>
+	</DS_PaList>
+	<DS_IdxLinks>
+		<LinksType>
+			<Parent>1000048</Parent>
+			<TreeNum>R</TreeNum>
+			<Children>
+			</Children>
+		</LinksType>
+	</DS_IdxLinks>
+	<DS_EntryDate>1/01/01 00:00</DS_EntryDate>
+	<DS_RevisionDate>1/01/01 00:00</DS_RevisionDate>
+	<DS_HeadingMappedToList>
+	</DS_HeadingMappedToList>
+	<DS_RecordType>mesh-category</DS_RecordType>
+	<DS_MeSHUI></DS_MeSHUI>
 </DocumentSummary>`,
   '99999999': `<DocumentSummary uid="99999999">
 <error>cannot get document summary</error>

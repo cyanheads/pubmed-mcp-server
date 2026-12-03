@@ -2,13 +2,17 @@
  * @fileoverview MeSH (Medical Subject Headings) vocabulary lookup tool.
  * Searches the NCBI MeSH database with offset pagination and optionally
  * retrieves detailed records; every record carries its MeSH record type and the
- * PubMed clause that searches it. `limit`, `retmax`, and `pageSize` are accepted as
- * aliases for `maxResults`, `retstart` for `offset`, and `term` for `query`. A
- * `maxResults` past the per-call cap is served at the cap with a notice.
+ * PubMed clause that searches it. With details, the records a page links to
+ * (pharmacological actions, mapped headings, and the pinned heading's broader and
+ * narrower headings) are resolved in one more request. `limit`, `retmax`, and
+ * `pageSize` are accepted as aliases for `maxResults`, `retstart` for `offset`, and
+ * `term` for `query`. A `maxResults` past the per-call cap is served at the cap
+ * with a notice.
  * @module src/mcp-server/tools/definitions/lookup-mesh.tool
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
+import { McpError } from '@cyanheads/mcp-ts-core/errors';
 import { startCallDeadline } from '@/services/call-deadline.js';
 import { NCBI_SERVICE_ERRORS, QUERY_INPUT_ERRORS } from '@/services/error-contracts.js';
 import { getNcbiService } from '@/services/ncbi/ncbi-service.js';
@@ -27,11 +31,33 @@ import { hasVisibleText } from './_visible-text.js';
 
 // ─── MeSH eSummary parsing helpers ───────────────────────────────────────────
 
+const MeshLinkSchema = z
+  .object({
+    name: z.string().describe("The linked record's preferred term, as NLM writes it."),
+    meshId: z
+      .string()
+      .describe(
+        "The linked record's canonical MeSH unique ID. A pharmacological action carries its descriptor's UI.",
+      ),
+    searchTerm: z
+      .string()
+      .describe(
+        "PubMed clause that searches the linked record, by the rule the record's own `searchTerm` follows: `[mh]` for a descriptor, `[pt]` for a publication type, `[pa]` for a pharmacological action, `[sh]` for a qualifier.",
+      ),
+  })
+  .describe('A MeSH record this record links to.');
+
+type MeshLink = z.infer<typeof MeshLinkSchema>;
+
 interface MeshRecord {
+  broaderHeadings?: MeshLink[];
   entrezUid: string;
   entryTerms?: string[];
+  headingsMappedTo?: MeshLink[];
   meshId?: string;
   name: string;
+  narrowerHeadings?: MeshLink[];
+  pharmacologicalActions?: MeshLink[];
   previousIndexing?: string[];
   recordType?: string;
   scopeNote?: string;
@@ -41,11 +67,33 @@ interface MeshRecord {
   yearIntroduced?: string;
 }
 
+/** The link fields every record carries with details. (#326) */
+const RECORD_LINK_FIELDS = ['pharmacologicalActions', 'headingsMappedTo'] as const;
+
 /**
- * A parsed `version=2.0` MeSH summary. The allowable subheadings are held beside
- * the record rather than on it: only the pinned heading match carries them. (#296)
+ * The link fields the pinned heading match carries: every record's, plus the headings
+ * above and below it, held to the pin as its subheadings are. (#326)
+ */
+const PIN_LINK_FIELDS = [...RECORD_LINK_FIELDS, 'broaderHeadings', 'narrowerHeadings'] as const;
+
+type LinkField = (typeof PIN_LINK_FIELDS)[number];
+
+/** A summary read without details links to nothing. */
+const NO_LINKS: Readonly<Record<LinkField, readonly string[]>> = {
+  pharmacologicalActions: [],
+  headingsMappedTo: [],
+  broaderHeadings: [],
+  narrowerHeadings: [],
+};
+
+/**
+ * A parsed `version=2.0` MeSH summary. The allowable subheadings and the Entrez UIDs
+ * of the records it links to are held beside the record rather than on it: only the
+ * pinned heading match carries the subheadings and the tree links, and every link is
+ * resolved to a record before it is served. (#296, #326)
  */
 interface MeshSummary {
+  links: Readonly<Record<LinkField, readonly string[]>>;
   record: MeshRecord;
   subheadings: string[];
 }
@@ -62,26 +110,61 @@ const EXACT_MATCH_CANDIDATES = 5;
 const MAX_RESULTS_CAP = 50;
 
 /**
+ * The record's `DS_IdxLinks/LinksType` entries, one per tree position: each names the
+ * position's `TreeNum`, its `Parent`, and its `Children`. One position parses as an
+ * object, several as an array.
+ */
+function treePositions(doc: Record<string, unknown>): Record<string, unknown>[] {
+  const idxLinks = doc.DS_IdxLinks as Record<string, unknown> | undefined;
+  return ensureArray(idxLinks?.LinksType as Record<string, unknown>[] | undefined);
+}
+
+/**
  * The record's tree numbers. Two `TreeNum` values are not tree positions: a
  * supplementary concept record's mapped-heading pointer (`@218176`, #76), and the
  * record's own UI, which is the only `TreeNum` a pharmacological-action record
  * carries (#247).
  */
-function extractTreeNumbers(doc: Record<string, unknown>, meshId: string | undefined): string[] {
-  const idxLinks = doc.DS_IdxLinks as Record<string, unknown> | undefined;
-  return ensureArray(idxLinks?.LinksType as Record<string, unknown>[] | undefined)
-    .map((link) => getText(link.TreeNum))
+function extractTreeNumbers(
+  positions: readonly Record<string, unknown>[],
+  meshId: string | undefined,
+): string[] {
+  return positions
+    .map((position) => getText(position.TreeNum))
     .filter((treeNum) => treeNum && !treeNum.startsWith('@') && treeNum !== meshId);
 }
 
 /**
- * The `<string>` entries of a summary list element such as `DS_Subheading`; an
- * empty element yields none.
+ * The entries of a summary list element: the `<string>` terms of one such as
+ * `DS_Subheading`, or the `<int>` Entrez UIDs of one such as `DS_PaPx`, as strings.
+ * An empty element parses as `""` and yields none; one entry parses as a scalar.
  */
-function stringList(element: unknown): string[] {
-  return ensureArray((element as Record<string, unknown> | undefined)?.string)
-    .map((entry) => getText(entry))
+function listEntries(element: unknown, entry: 'string' | 'int'): string[] {
+  return ensureArray((element as Record<string, unknown> | undefined)?.[entry])
+    .map((value) => getText(value))
     .filter(Boolean);
+}
+
+/**
+ * The Entrez UIDs of the records a summary links to, by the field each resolves into:
+ * `DS_PaPx` names its pharmacological-action records, `DS_HeadingMappedToList` a
+ * supplementary concept's headings, and each tree position its `Parent` and
+ * `Children`. A heading at several positions repeats its parents and children, so
+ * each list holds a UID once, in the order the summary first names it. (#326)
+ */
+function linkUids(
+  doc: Record<string, unknown>,
+  positions: readonly Record<string, unknown>[],
+): Record<LinkField, string[]> {
+  const unique = (uids: string[]) => [...new Set(uids)];
+  return {
+    pharmacologicalActions: unique(listEntries(doc.DS_PaPx, 'int')),
+    headingsMappedTo: unique(listEntries(doc.DS_HeadingMappedToList, 'int')),
+    broaderHeadings: unique(positions.map((position) => getText(position.Parent)).filter(Boolean)),
+    narrowerHeadings: unique(
+      positions.flatMap((position) => listEntries(position.Children, 'int')),
+    ),
+  };
 }
 
 /**
@@ -116,7 +199,8 @@ function searchTagFor(
  *
  * The record type and the search clause derived from it are read whatever
  * `includeDetails` says, so the tree numbers are too, for the publication-type
- * check; only the details reach the record. (#282, #294)
+ * check; only the details reach the record, and only with them are its links read.
+ * (#282, #294, #326)
  */
 function parseSummaryRecords(
   data: ESummaryResult | undefined,
@@ -129,10 +213,11 @@ function parseSummaryRecords(
   for (const doc of docs) {
     const entrezUid = getText(doc['@_uid']);
     const meshId = getOptionalText(doc.DS_MeSHUI);
-    const entryTerms = stringList(doc.DS_MeshTerms);
+    const entryTerms = listEntries(doc.DS_MeshTerms, 'string');
     const heading = entryTerms[0];
     const recordType = getOptionalText(doc.DS_RecordType);
-    const treeNumbers = extractTreeNumbers(doc, meshId);
+    const positions = treePositions(doc);
+    const treeNumbers = extractTreeNumbers(positions, meshId);
     const searchTag = searchTagFor(recordType, treeNumbers);
     const searchTerm =
       heading !== undefined && searchTag !== undefined ? `"${heading}"[${searchTag}]` : undefined;
@@ -150,12 +235,13 @@ function parseSummaryRecords(
       if (treeNumbers.length > 0) record.treeNumbers = treeNumbers;
       const yearIntroduced = getOptionalText(doc.DS_YearIntroduced);
       if (yearIntroduced) record.yearIntroduced = yearIntroduced;
-      const previousIndexing = stringList(doc.DS_PreviousIndexing);
+      const previousIndexing = listEntries(doc.DS_PreviousIndexing, 'string');
       if (previousIndexing.length > 0) record.previousIndexing = previousIndexing;
     }
     summaries.set(entrezUid, {
       record,
-      subheadings: includeDetails ? stringList(doc.DS_Subheading) : [],
+      subheadings: includeDetails ? listEntries(doc.DS_Subheading, 'string') : [],
+      links: includeDetails ? linkUids(doc, positions) : NO_LINKS,
     });
   }
   return summaries;
@@ -193,7 +279,7 @@ function pinFrom(
 
 export const lookupMeshTool = tool('pubmed_lookup_mesh', {
   description:
-    "Search and explore the MeSH (Medical Subject Headings) controlled vocabulary. Returns MeSH records of every type — descriptors, supplementary concepts, qualifiers, and pharmacological actions — each with its record type and the PubMed clause that searches it, plus tree numbers, scope notes, entry terms, year introduced, previous indexing, and the exact heading match's allowable subheadings, with pagination via offset for paging past the maxResults cap.",
+    'Search and explore the MeSH (Medical Subject Headings) controlled vocabulary. Returns MeSH records of every type — descriptors, supplementary concepts, qualifiers, and pharmacological actions — each with its record type and the PubMed clause that searches it, plus tree numbers, scope notes, entry terms, year introduced, previous indexing, and the pharmacological actions (drug classes) and mapped headings it links to, each with its own search clause. The exact heading match adds its allowable subheadings and its broader and narrower headings. Pagination via offset pages past the maxResults cap.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   _meta: conceptMeta([
     SCHEMA_DEFINED_TERM,
@@ -244,7 +330,7 @@ export const lookupMeshTool = tool('pubmed_lookup_mesh', {
       .boolean()
       .default(true)
       .describe(
-        "Include each record's details: scope note, tree numbers, entry terms, year introduced, previous indexing, and — on the exact heading match only — its allowable subheadings. `recordType` and `searchTerm` are returned either way.",
+        "Include each record's details: scope note, tree numbers, entry terms, year introduced, previous indexing, pharmacological actions, and mapped headings, and — on the exact heading match only — its allowable subheadings and broader and narrower headings. The linked records are resolved with one more request. `recordType` and `searchTerm` are returned either way.",
       ),
   }),
 
@@ -315,6 +401,30 @@ export const lookupMeshTool = tool('pubmed_lookup_mesh', {
               .describe(
                 'Qualifiers this heading accepts, each combined as `"Heading/qualifier"[mh]`; a qualifier the heading does not accept matches nothing. Present only with includeDetails, on the exact heading match pinned to the first page of a query with no field tag. Its absence on any other record does not mean the heading takes none: look that heading up by name to get its list.',
               ),
+            pharmacologicalActions: z
+              .array(MeshLinkSchema)
+              .optional()
+              .describe(
+                'Pharmacological actions NLM assigns this record: the drug classes it belongs to, each searched as `"Class"[pa]`. A `[pa]` clause also matches articles indexed under a drug with that action but not under the class heading, which the class\'s `[mh]` clause misses. Present with includeDetails when the record lists any.',
+              ),
+            headingsMappedTo: z
+              .array(MeshLinkSchema)
+              .optional()
+              .describe(
+                'Headings this supplementary concept maps to, which NLM indexes its articles under beside the concept itself. Present with includeDetails when the record lists any.',
+              ),
+            broaderHeadings: z
+              .array(MeshLinkSchema)
+              .optional()
+              .describe(
+                "Headings one level up the MeSH tree: the parent at each of this heading's tree positions, each listed once. A heading at the top of a tree has none, its parent being a MeSH category, which no clause searches. Present only with includeDetails, on the exact heading match pinned to the first page of a query with no field tag. Its absence on any other record does not mean the heading has none: look that heading up by name to get them.",
+              ),
+            narrowerHeadings: z
+              .array(MeshLinkSchema)
+              .optional()
+              .describe(
+                "Headings one level down the MeSH tree: the children at each of this heading's tree positions, each listed once. A descriptor's own `[mh]` clause already matches them, since `[mh]` explodes to every heading below it; search one alone to narrow the query. Present only with includeDetails, on the exact heading match pinned to the first page of a query with no field tag; look any other heading up by name to get them.",
+              ),
           })
           .describe('Matching MeSH record'),
       )
@@ -332,7 +442,7 @@ export const lookupMeshTool = tool('pubmed_lookup_mesh', {
       .string()
       .optional()
       .describe(
-        `Optional guidance when no MeSH records matched, the offset overshot the result set, or a \`maxResults\` past the per-call cap of ${MAX_RESULTS_CAP} was served at ${MAX_RESULTS_CAP} — suggests spell-check, free-text search, resetting the offset, or the \`nextOffset\` to continue from. Absent on a result page that needs none of these.`,
+        `Optional guidance when no MeSH records matched, the offset overshot the result set, a \`maxResults\` past the per-call cap of ${MAX_RESULTS_CAP} was served at ${MAX_RESULTS_CAP}, or NCBI did not resolve the records the page links to — suggests spell-check, free-text search, resetting the offset, the \`nextOffset\` to continue from, or retrying for the links. Absent on a result page that needs none of these.`,
       ),
   },
 
@@ -453,6 +563,57 @@ export const lookupMeshTool = tool('pubmed_lookup_mesh', {
     }
 
     const summaries = prefetched ?? (await fetchSummaries(ids));
+
+    // Every record links to its pharmacological actions and mapped headings; the pin
+    // alone also to the headings above and below it, which run past a hundred on a
+    // broad heading. Read only with details. (#326)
+    const linkFieldsOf = (id: string) => (id === pinnedUid ? PIN_LINK_FIELDS : RECORD_LINK_FIELDS);
+    const pageLinkUids = [
+      ...new Set(
+        ids.flatMap((id) => {
+          const summary = summaries.get(id);
+          return summary ? linkFieldsOf(id).flatMap((field) => summary.links[field]) : [];
+        }),
+      ),
+    ];
+    // Records this call has already summarized resolve from those summaries; the rest
+    // ride one batched request, after the page's because the page names them.
+    const unsummarized = pageLinkUids.filter((uid) => !summaries.has(uid));
+    let linked: ReadonlyMap<string, MeshSummary> = summaries;
+    let linkFailure: McpError | undefined;
+    if (unsummarized.length > 0) {
+      try {
+        const data = await ncbi.eSummary(
+          { db: 'mesh', id: unsummarized.join(','), version: '2.0' },
+          callOpts,
+        );
+        linked = new Map([...summaries, ...parseSummaryRecords(data, false)]);
+      } catch (error: unknown) {
+        // The page's records are in hand, so an upstream failure costs only their links,
+        // and the notice says so. A caller cancellation, or a failure that is no upstream
+        // one, still ends the call.
+        if (ctx.signal.aborted || !(error instanceof McpError)) throw error;
+        ctx.log.warning('MeSH linked-record ESummary failed; returning the page without links', {
+          uids: unsummarized.length,
+          code: error.code,
+          reason: error.data?.reason,
+        });
+        linkFailure = error;
+      }
+    }
+    // A MeSH category heads a tree and no clause searches it: the parent of a
+    // supplementary concept, a pharmacological action, or a top-level heading is left
+    // out. A UID NCBI returned no record for is left out and counted.
+    const links = new Map<string, MeshLink>();
+    let unresolvedLinks = 0;
+    for (const uid of linkFailure ? [] : pageLinkUids) {
+      const record = linked.get(uid)?.record;
+      if (record?.recordType === 'mesh-category') continue;
+      if (record?.meshId === undefined || record.searchTerm === undefined) unresolvedLinks++;
+      else
+        links.set(uid, { name: record.name, meshId: record.meshId, searchTerm: record.searchTerm });
+    }
+
     // The pinned heading match alone carries its allowable subheadings: on every
     // result they repeat record to record and add about a third to a ten-result page,
     // while looking a heading up by name makes it the pinned match. The pin is
@@ -460,9 +621,15 @@ export const lookupMeshTool = tool('pubmed_lookup_mesh', {
     const results = ids.map((id): MeshRecord => {
       const summary = summaries.get(id);
       if (summary === undefined) return { entrezUid: id, name: id };
-      return id === pinnedUid && summary.subheadings.length > 0
-        ? { ...summary.record, subheadings: summary.subheadings }
-        : summary.record;
+      const record: MeshRecord =
+        id === pinnedUid && summary.subheadings.length > 0
+          ? { ...summary.record, subheadings: summary.subheadings }
+          : { ...summary.record };
+      for (const field of linkFieldsOf(id)) {
+        const list = summary.links[field].flatMap((uid) => links.get(uid) ?? []);
+        if (list.length > 0) record[field] = list;
+      }
+      return record;
     });
 
     results.sort((a, b) => {
@@ -480,6 +647,16 @@ export const lookupMeshTool = tool('pubmed_lookup_mesh', {
         `The exact match filled this page of ${maxResults}. Raise maxResults to see the ${totalCount} ranked match(es) for ${quoted}.`,
       );
     }
+    if (linkFailure) {
+      const reason = linkFailure.data?.reason;
+      notices.push(
+        `NCBI did not resolve this page's linked MeSH records${typeof reason === 'string' ? ` (${markdownCodeSpan(reason)})` : ''}, so its records are returned without pharmacological actions, mapped headings, or broader and narrower headings. Retry the call to get them.`,
+      );
+    } else if (unresolvedLinks > 0) {
+      notices.push(
+        `NCBI returned no summary for ${unresolvedLinks} linked MeSH record(s); they are left out of the link lists.`,
+      );
+    }
     if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
     return { query, offset, ...(hasMore && { nextOffset }), results };
   },
@@ -493,6 +670,17 @@ export const lookupMeshTool = tool('pubmed_lookup_mesh', {
     if (result.nextOffset !== undefined) {
       lines.push(`More available — call again with \`offset: ${result.nextOffset}\`.`);
     }
+    // One link per nested item: its escaped name, its UI, and its clause as a code span.
+    const pushLinks = (label: string, links: readonly MeshLink[] | undefined) => {
+      if (!links?.length) return;
+      lines.push(
+        `- **${label}:**`,
+        ...links.map(
+          (link) =>
+            `  - ${escapeMarkdownInline(link.name)} (${link.meshId}): ${markdownCodeSpan(link.searchTerm)}`,
+        ),
+      );
+    };
     for (const r of result.results) {
       // NLM's names, notes and lists are escaped at render time; structuredContent
       // keeps them as written. A list shares a line, so it is escaped joined. The
@@ -518,6 +706,10 @@ export const lookupMeshTool = tool('pubmed_lookup_mesh', {
       if (r.subheadings?.length) {
         lines.push(`- **Subheadings:** ${escapeMarkdownInline(r.subheadings.join(', '))}`);
       }
+      pushLinks('Pharmacological Actions', r.pharmacologicalActions);
+      pushLinks('Headings Mapped To', r.headingsMappedTo);
+      pushLinks('Broader Headings', r.broaderHeadings);
+      pushLinks('Narrower Headings', r.narrowerHeadings);
     }
     return [{ type: 'text', text: lines.join('\n') }];
   },

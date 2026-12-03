@@ -4,7 +4,7 @@
  */
 
 import { type ContentBlock, z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -38,7 +38,11 @@ function parseSummary(docs: readonly string[]): ESummaryResult {
   ).eSummaryResult;
 }
 
-/** One v2.0 `<DocumentSummary>`, shaped like NCBI's, carrying the fields lookup-mesh reads. */
+/**
+ * One v2.0 `<DocumentSummary>`, shaped like NCBI's, carrying the fields lookup-mesh reads.
+ * Each tree position names `parent` (a MeSH category unless set) and lists `children`;
+ * `papx` and `mappedTo` fill `DS_PaPx` and `DS_HeadingMappedToList`.
+ */
 function meshDoc(
   uid: string,
   {
@@ -47,15 +51,21 @@ function meshDoc(
     recordType = 'descriptor',
     scopeNote = '',
     treeNums = [] as string[],
+    parent = '1000067',
+    children = [] as string[],
+    papx = [] as string[],
+    mappedTo = [] as string[],
     yearIntroduced = '',
     subheadings = [] as string[],
     previousIndexing = [] as string[],
   } = {},
 ): string {
+  const ints = (indent: string, entries: string[]) =>
+    entries.map((e) => `${indent}<int>${e}</int>\n`).join('');
   const links = treeNums
     .map(
       (t) =>
-        `\t\t<LinksType>\n\t\t\t<Parent>1000067</Parent>\n\t\t\t<TreeNum>${t}</TreeNum>\n\t\t\t<Children>\n\t\t\t</Children>\n\t\t</LinksType>\n`,
+        `\t\t<LinksType>\n\t\t\t<Parent>${parent}</Parent>\n\t\t\t<TreeNum>${t}</TreeNum>\n\t\t\t<Children>\n${ints('\t\t\t\t', children)}\t\t\t</Children>\n\t\t</LinksType>\n`,
     )
     .join('');
   const list = (tag: string, entries: string[]) =>
@@ -68,17 +78,63 @@ function meshDoc(
     ...terms.map((t) => `\t\t<string>${t}</string>`),
     '\t</DS_MeshTerms>',
     list('DS_Subheading', subheadings),
+    `\t<DS_PaPx>\n${ints('\t\t', papx)}\t</DS_PaPx>`,
     list('DS_PreviousIndexing', previousIndexing),
     `\t<DS_IdxLinks>\n${links}\t</DS_IdxLinks>`,
+    `\t<DS_HeadingMappedToList>\n${ints('\t\t', mappedTo)}\t</DS_HeadingMappedToList>`,
     `\t<DS_RecordType>${recordType}</DS_RecordType>`,
     `\t<DS_MeSHUI>${ui}</DS_MeSHUI>`,
     '</DocumentSummary>',
   ].join('\n');
 }
 
-/** The captured record for a UID, or a synthetic descriptor for any other UID. */
+/**
+ * The records the captured records link to (#326) — their parents, children,
+ * pharmacological actions, and mapped headings — by the name, type, UI, and tree
+ * numbers NCBI's 2026-12-03 summaries give them. A descriptor's UI is its UID's last
+ * six digits after `D`.
+ */
+const LINKED_RECORDS: Readonly<Record<string, string>> = Object.fromEntries(
+  (
+    [
+      ['68001559', 'Benzhydryl Compounds', ['D02.455.426.559.389.115']],
+      ['68005960', 'Glucosides', ['D09.408.348']],
+      ['68017202', 'Myocardial Ischemia', ['C14.280.647', 'C14.907.585']],
+      ['68007238', 'Infarction', ['C23.550.513.355', 'C23.550.717.489']],
+      ['68056988', 'Anterior Wall Myocardial Infarction', ['C14.280.647.500.093']],
+      ['68056989', 'Inferior Wall Myocardial Infarction', ['C14.280.647.500.187']],
+      ['68012770', 'Shock, Cardiogenic', ['C14.280.647.500.750']],
+      ['68003560', 'Cysts', ['C04.182', 'C23.300.306']],
+      ['68006222', 'Hamartoma', ['C04.445']],
+      ['68009370', 'Neoplasms by Histologic Type', ['C04.557']],
+      ['68000890', 'Anti-Infective Agents', ['D27.505.954.122']],
+      ['68012102', 'Reproductive Control Agents', ['D27.505.696.875', 'D27.505.954.705']],
+      ['68013812', 'Therapeutics', ['E02']],
+      ['68018849', 'Controlled Clinical Trials as Topic', ['E05.318.372.250.250.365']],
+      ['68016430', 'Clinical Trial', ['V03.175.250']],
+      ['68001645', 'Biguanides', ['D02.078.370.141']],
+      ['81000175', 'diagnosis', ['Y04'], 'qualifier', 'Q000175'],
+      ['81000494', 'pharmacology', ['Y07'], 'qualifier', 'Q000494'],
+      ['81000627', 'therapeutic use', ['Y10'], 'qualifier', 'Q000627'],
+      ['81000628', 'therapy', ['Y11'], 'qualifier', 'Q000628'],
+      ['82007004', 'Hypoglycemic Agents', ['D007004'], 'pharmacological-action', 'D007004'],
+      [
+        '2023548',
+        'Antineoplastic Agents, Immunological',
+        ['D000074322'],
+        'pharmacological-action',
+        'D000074322',
+      ],
+    ] as [string, string, string[], string?, string?][]
+  ).map(([uid, name, treeNums, recordType = 'descriptor', ui = `D${uid.slice(-6)}`]) => [
+    uid,
+    meshDoc(uid, { terms: [name], treeNums, recordType, ui, parent: '68000000' }),
+  ]),
+);
+
+/** The captured record for a UID, a record it links to, or a synthetic descriptor for any other UID. */
 function docFor(uid: string): string {
-  return MESH_V2_RECORDS[uid] ?? meshDoc(uid);
+  return MESH_V2_RECORDS[uid] ?? LINKED_RECORDS[uid] ?? meshDoc(uid);
 }
 
 /** ESummary result covering exactly the ids the handler asked for, in order. */
@@ -456,6 +512,14 @@ describe('lookupMeshTool', () => {
           scopeNote:
             'anti-CD19 chimeric antigen receptor (CAR) T-cell therapy for treatment of B-Cell lymphoblastic leukemia',
           entryTerms: ['tisagenlecleucel', 'CTL019', 'KYMRIAH'],
+          // Its `DS_PaPx` record, resolved by the call's second eSummary (#326).
+          pharmacologicalActions: [
+            {
+              name: 'Antineoplastic Agents, Immunological',
+              meshId: 'D000074322',
+              searchTerm: '"Antineoplastic Agents, Immunological"[pa]',
+            },
+          ],
         },
         {
           // One entry term parses to a scalar; the @-pointer TreeNum is dropped (#76).
@@ -579,6 +643,7 @@ describe('lookupMeshTool', () => {
           treeNumbers: ['D27.505.954.122.085'],
         },
         '- **Tree Numbers:** D27.505.954.122.085',
+        '68000890',
       ],
       [
         'Abortifacient Agents',
@@ -590,26 +655,34 @@ describe('lookupMeshTool', () => {
           treeNumbers: ['D27.505.696.875.131', 'D27.505.954.705.131'],
         },
         '- **Tree Numbers:** D27.505.696.875.131, D27.505.954.705.131',
+        '68012102',
       ],
-    ])('pins the %s descriptor first on both surfaces', async (heading, descriptor, treeLine) => {
-      const [paUid, descriptorUid] = EXACT[heading] as [string, string];
-      mockHeading(heading, [paUid, descriptorUid, '68009369']);
+    ])(
+      'pins the %s descriptor first on both surfaces',
+      async (heading, descriptor, treeLine, parentUid) => {
+        const [paUid, descriptorUid] = EXACT[heading] as [string, string];
+        mockHeading(heading, [paUid, descriptorUid, '68009369']);
 
-      const result = await runToolContract(lookupMeshTool, { query: heading, maxResults: 3 });
+        const result = await runToolContract(lookupMeshTool, { query: heading, maxResults: 3 });
 
-      expect(result.isError).toBeFalsy();
-      const results = (result.structuredContent as { results: Record<string, unknown>[] }).results;
-      expect(results.map((r) => r.entrezUid)).toEqual([descriptorUid, paUid, '68009369']);
-      expect(results[0]).toMatchObject(descriptor);
-      const text = textBlocks(result.content as ContentBlock[])
-        .map((b) => b.text)
-        .join('\n');
-      expect(text).toContain(
-        `\n## ${heading}\n- **Record Type:** descriptor\n- **Search Term:** \`"${heading}"[mh]\`\n- **MeSH ID:** ${descriptor.meshId}\n- **Entrez UID:** ${descriptorUid}\n${treeLine}\n- **Scope Note:** ${descriptor.scopeNote}\n- **Entry Terms:** ${heading}; `,
-      );
-      // One eSummary per call, record types included.
-      expect(mockESummary).toHaveBeenCalledTimes(1);
-    });
+        expect(result.isError).toBeFalsy();
+        const results = (result.structuredContent as { results: Record<string, unknown>[] })
+          .results;
+        expect(results.map((r) => r.entrezUid)).toEqual([descriptorUid, paUid, '68009369']);
+        expect(results[0]).toMatchObject(descriptor);
+        const text = textBlocks(result.content as ContentBlock[])
+          .map((b) => b.text)
+          .join('\n');
+        expect(text).toContain(
+          `\n## ${heading}\n- **Record Type:** descriptor\n- **Search Term:** \`"${heading}"[mh]\`\n- **MeSH ID:** ${descriptor.meshId}\n- **Entrez UID:** ${descriptorUid}\n${treeLine}\n- **Scope Note:** ${descriptor.scopeNote}\n- **Entry Terms:** ${heading}; `,
+        );
+        // One eSummary reads the record types and the page; the next, the pin's parent (#326).
+        expect(mockESummary.mock.calls.map((call) => call[0].id)).toEqual([
+          `${paUid},${descriptorUid},68009369`,
+          parentUid,
+        ]);
+      },
+    );
 
     it('reports no UI-valued tree number for a pharmacological-action record in the ranked list', async () => {
       mockHeading('Anti-Bacterial Agents', ['82000900', '68000900']);
@@ -1417,28 +1490,35 @@ describe('lookupMeshTool record type, search term, and heading details (#282, #2
 
   it.each([
     // A publication type is a descriptor in the V tree; [mh] matches it nowhere.
-    ['68016449', 'descriptor', '"Randomized Controlled Trial"[pt]', true],
-    ['68009369', 'descriptor', '"Neoplasms"[mh]', true],
-    ['2025952', 'supplemental-record', '"tisagenlecleucel"[nm]', false],
-    ['81000009', 'qualifier', '"adverse effects"[sh]', true],
-    ['82000019', 'pharmacological-action', '"Abortifacient Agents"[pa]', false],
-  ])('labels %s as %s, searched by %s, with or without details', async (uid, type, term, trees) => {
-    for (const includeDetails of [false, true]) {
-      mockESummary.mockClear();
-      mockPage([], [uid]);
+    ['68016449', 'descriptor', '"Randomized Controlled Trial"[pt]', true, []],
+    ['68009369', 'descriptor', '"Neoplasms"[mh]', true, []],
+    // Its pharmacological action is resolved, with details, by a second eSummary (#326).
+    ['2025952', 'supplemental-record', '"tisagenlecleucel"[nm]', false, ['2023548']],
+    ['81000009', 'qualifier', '"adverse effects"[sh]', true, []],
+    ['82000019', 'pharmacological-action', '"Abortifacient Agents"[pa]', false, []],
+  ])(
+    'labels %s as %s, searched by %s, with or without details',
+    async (uid, type, term, trees, links) => {
+      for (const includeDetails of [false, true]) {
+        mockESummary.mockClear();
+        mockPage([], [uid]);
 
-      const result = await runToolContract(lookupMeshTool, { query: 'record', includeDetails });
+        const result = await runToolContract(lookupMeshTool, { query: 'record', includeDetails });
 
-      const [record] = resultsOf(result);
-      expect(record).toMatchObject({ entrezUid: uid, recordType: type, searchTerm: term });
-      // The V check reads tree numbers on every call; they reach the record only with details.
-      expect(record?.treeNumbers !== undefined).toBe(includeDetails && trees);
-      expect(blockOf(textOf(result), uid)).toContain(
-        `- **Record Type:** ${type}\n- **Search Term:** \`${term}\`\n`,
-      );
-      expect(mockESummary).toHaveBeenCalledTimes(1);
-    }
-  });
+        const [record] = resultsOf(result);
+        expect(record).toMatchObject({ entrezUid: uid, recordType: type, searchTerm: term });
+        // The V check reads tree numbers on every call; they reach the record only with details.
+        expect(record?.treeNumbers !== undefined).toBe(includeDetails && trees);
+        expect(blockOf(textOf(result), uid)).toContain(
+          `- **Record Type:** ${type}\n- **Search Term:** \`${term}\`\n`,
+        );
+        expect(mockESummary.mock.calls.map((call) => call[0].id)).toEqual([
+          uid,
+          ...(includeDetails ? links : []),
+        ]);
+      }
+    },
+  );
 
   it('reads the search term back from content[] as one code span', async () => {
     mockPage([], ['68016449']);
@@ -1464,7 +1544,11 @@ describe('lookupMeshTool record type, search term, and heading details (#282, #2
     expect(blockOf(textOf(result), '82000900')).toBe(
       'Anti-Bacterial Agents\n- **Record Type:** pharmacological-action\n- **Search Term:** `"Anti-Bacterial Agents"[pa]`\n- **MeSH ID:** D000900\n- **Entrez UID:** 82000900\n- **Entry Terms:** Anti-Bacterial Agents',
     );
-    expect(mockESummary).toHaveBeenCalledTimes(1);
+    // The record types ride the page's eSummary; the pinned descriptor's parent, the next (#326).
+    expect(mockESummary.mock.calls.map((call) => call[0].id)).toEqual([
+      '82000900,68000900',
+      '68000890',
+    ]);
   });
 
   it.each([
@@ -1542,16 +1626,20 @@ describe('lookupMeshTool record type, search term, and heading details (#282, #2
     expect(results[2]).not.toHaveProperty('subheadings');
 
     const text = textOf(result);
+    // The pin's broader heading follows its subheadings (#326).
     expect(blockOf(text, '68000900')).toMatch(
       new RegExp(
-        `\\n- \\*\\*Year Introduced:\\*\\* 2004\\(1963\\)\\n- \\*\\*Subheadings:\\*\\* ${ANTI_BACTERIAL_SUBHEADINGS.join(', ')}$`,
+        `\\n- \\*\\*Year Introduced:\\*\\* 2004\\(1963\\)\\n- \\*\\*Subheadings:\\*\\* ${ANTI_BACTERIAL_SUBHEADINGS.join(', ')}\\n- \\*\\*Broader Headings:\\*\\*\\n {2}- Anti-Infective Agents \\(D000890\\): \`"Anti-Infective Agents"\\[mh\\]\`$`,
       ),
     );
     expect(blockOf(text, '68000019')).toMatch(
       /\n- \*\*Year Introduced:\*\* 1975\n- \*\*Previous Indexing:\*\* Abortion, Induced \(1970-1974\)$/,
     );
     expect(text.match(/- \*\*Subheadings:\*\*/g)).toHaveLength(1);
-    expect(mockESummary).toHaveBeenCalledTimes(1);
+    expect(mockESummary.mock.calls.map((call) => call[0].id)).toEqual([
+      '82000900,68000900,68000019',
+      '68000890',
+    ]);
   });
 
   it('pins a lone exact match without a record-type read and still gives it its subheadings', async () => {
@@ -1563,11 +1651,11 @@ describe('lookupMeshTool record type, search term, and heading details (#282, #2
       entrezUid: '68000900',
       subheadings: ANTI_BACTERIAL_SUBHEADINGS,
     });
-    expect(mockESummary).toHaveBeenCalledTimes(1);
-    expect(mockESummary).toHaveBeenCalledWith(
+    // The first eSummary is the page itself; the second, the pin's parent (#326).
+    expect(mockESummary.mock.calls.map((call) => call[0])).toEqual([
       { db: 'mesh', id: '68000900,68000001', version: '2.0' },
-      expect.anything(),
-    );
+      { db: 'mesh', id: '68000890', version: '2.0' },
+    ]);
   });
 
   it('gives the pinned heading its subheadings when the query is one of its entry terms', async () => {
@@ -1589,9 +1677,10 @@ describe('lookupMeshTool record type, search term, and heading details (#282, #2
   });
 
   it.each([
-    ['no exact match', []],
-    ['another heading pinned', ['68000019']],
-  ])('gives an unpinned record its year but no subheadings (%s)', async (_label, exact) => {
+    ['no exact match', [], []],
+    // The pin's parent alone is resolved: the unpinned record's is never asked for (#326).
+    ['another heading pinned', ['68000019'], ['68012102']],
+  ])('gives an unpinned record its year but no subheadings (%s)', async (_label, exact, links) => {
     mockPage(exact, ['68000019', '68000900']);
 
     const result = await runToolContract(lookupMeshTool, { query: 'agents' });
@@ -1600,8 +1689,12 @@ describe('lookupMeshTool record type, search term, and heading details (#282, #2
     // The record was reached with its details read.
     expect(antiBacterial).toMatchObject({ yearIntroduced: '2004(1963)' });
     expect(antiBacterial).not.toHaveProperty('subheadings');
+    expect(antiBacterial).not.toHaveProperty('broaderHeadings');
     expect(textOf(result)).not.toContain('Subheadings');
-    expect(mockESummary).toHaveBeenCalledTimes(1);
+    expect(mockESummary.mock.calls.map((call) => call[0].id)).toEqual([
+      '68000019,68000900',
+      ...links,
+    ]);
   });
 
   it('gives a field-tagged query no subheadings, since it pins nothing', async () => {
@@ -2025,13 +2118,17 @@ describe('lookupMeshTool record type, search term, and heading details (#282, #2
           subheadings: DRUG_THERAPY_SUBHEADINGS,
         });
         expect(results[1]).not.toHaveProperty('subheadings');
+        // The pin's broader heading, Therapeutics, follows its subheadings (#326).
         expect(blockOf(textOf(result), '68004358')).toMatch(
-          new RegExp(`\\n- \\*\\*Subheadings:\\*\\* ${DRUG_THERAPY_SUBHEADINGS.join(', ')}$`),
+          new RegExp(
+            `\\n- \\*\\*Subheadings:\\*\\* ${DRUG_THERAPY_SUBHEADINGS.join(', ')}\\n- \\*\\*Broader Headings:\\*\\*\\n {2}- Therapeutics \\(D013812\\): \`"Therapeutics"\\[mh\\]\`$`,
+          ),
         );
         expect(textOf(result).match(/- \*\*Subheadings:\*\*/g)).toHaveLength(1);
         // The pin sits outside the ranked window and displaces one ranked record.
         expect((result.structuredContent as { nextOffset?: number }).nextOffset).toBe(2);
-        expect(mockESummary).toHaveBeenCalledTimes(1);
+        expect(mockESummary).toHaveBeenCalledTimes(2);
+        expect(mockESummary.mock.calls[1]?.[0]).toMatchObject({ id: '68013812' });
       },
     );
 
@@ -2126,6 +2223,18 @@ describe('lookupMeshTool caller cancellation', () => {
 
     await expect(run(signal)).rejects.toBe(reason);
   });
+
+  it('during the linked-record ESummary: returns no records without their links (#326)', async () => {
+    const { cancel, reason, signal } = cancellation();
+    // Myocardial Infarction pinned: its broader and narrower headings need the second request.
+    searches(['68009203'], ['68009203']);
+    mockESummary
+      .mockImplementationOnce(async (params: { id: string }) => summaryFor(params.id.split(',')))
+      .mockImplementationOnce(cancel);
+
+    await expect(run(signal)).rejects.toBe(reason);
+    expect(mockESummary).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('lookupMeshTool call deadline (issue #310)', () => {
@@ -2142,7 +2251,7 @@ describe('lookupMeshTool call deadline (issue #310)', () => {
     vi.useRealTimers();
   });
 
-  it('passes both ESearches and the ESummary after them one deadline, started with the call, beside ctx.signal', async () => {
+  it('passes both ESearches and the two ESummaries after them one deadline, started with the call, beside ctx.signal', async () => {
     mockESearch.mockImplementation(async (params: { term: string }) =>
       params.term.endsWith('[MH]')
         ? { idList: ['68009369'], count: 1 }
@@ -2155,7 +2264,11 @@ describe('lookupMeshTool call deadline (issue #310)', () => {
     await lookupMeshTool.handler(lookupMeshTool.input.parse({ query: 'Neoplasms' }), ctx);
 
     expect(mockESearch).toHaveBeenCalledTimes(2);
-    expect(mockESummary).toHaveBeenCalledTimes(1);
+    // The page, then the pinned heading's linked records: its parent category (#326).
+    expect(mockESummary.mock.calls.map((call) => call[0].id)).toEqual([
+      '68009369,68001234',
+      '1000067',
+    ]);
     const [first, ...rest] = [...mockESearch.mock.calls, ...mockESummary.mock.calls].map(
       (call) => call[1],
     );
@@ -2167,5 +2280,478 @@ describe('lookupMeshTool call deadline (issue #310)', () => {
       expect(options.signal).toBe(ctx.signal);
       expect(options.deadline).toBe(first.deadline);
     }
+  });
+});
+
+describe('lookupMeshTool linked records (#326)', () => {
+  beforeEach(() => {
+    mockESearch.mockReset();
+    mockESummary.mockReset();
+  });
+
+  /**
+   * `exact` answers the exact-heading search, `ranked` the broad one, the only search
+   * that pages; eSummary serves `docs[uid]`, else the captured or linked record, for
+   * each UID asked.
+   */
+  function mockLookup(
+    exact: string[],
+    ranked: string[],
+    docs: Readonly<Record<string, string>> = {},
+  ) {
+    mockESearch.mockImplementation(
+      async (params: { term: string; retmax: number; retstart?: number }) => {
+        if (params.retstart === undefined) {
+          return { idList: exact.slice(0, params.retmax), count: exact.length };
+        }
+        return {
+          idList: ranked.slice(params.retstart, params.retstart + params.retmax),
+          count: ranked.length,
+        };
+      },
+    );
+    mockESummary.mockImplementation(async (params: { id: string }) =>
+      parseSummary(params.id.split(',').map((uid) => docs[uid] ?? docFor(uid))),
+    );
+  }
+
+  const resultsOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+    (result.structuredContent as { results: Record<string, unknown>[] }).results;
+  /** The `id` each eSummary request asked for, in order. */
+  const summaryRequests = () =>
+    mockESummary.mock.calls.map((call) => (call[0] as { id: string }).id);
+
+  it('keeps a supplementary concept record as before with includeDetails: false, in one eSummary', async () => {
+    mockLookup(['67529054'], ['67529054']);
+
+    const result = await runToolContract(lookupMeshTool, {
+      query: 'dapagliflozin',
+      includeDetails: false,
+    });
+
+    expect(resultsOf(result)).toEqual([
+      {
+        entrezUid: '67529054',
+        meshId: 'C529054',
+        name: 'dapagliflozin',
+        recordType: 'supplemental-record',
+        searchTerm: '"dapagliflozin"[nm]',
+      },
+    ]);
+    expect(summaryRequests()).toEqual(['67529054']);
+  });
+
+  const textOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+    textBlocks(result.content as ContentBlock[])
+      .map((b) => b.text)
+      .join('\n');
+  const noticeOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+    (result.structuredContent as { notice?: string }).notice;
+  /** A link to a heading searched as `[mh]`. */
+  const mh = (name: string, meshId: string) => ({ name, meshId, searchTerm: `"${name}"[mh]` });
+  const SGLT2_INHIBITORS = {
+    name: 'Sodium-Glucose Transporter 2 Inhibitors',
+    meshId: 'D000077203',
+    searchTerm: '"Sodium-Glucose Transporter 2 Inhibitors"[pa]',
+  };
+  const MI_BROADER = [mh('Myocardial Ischemia', 'D017202'), mh('Infarction', 'D007238')];
+  const MI_NARROWER = [
+    mh('Anterior Wall Myocardial Infarction', 'D056988'),
+    mh('Inferior Wall Myocardial Infarction', 'D056989'),
+    mh('MINOCA', 'D000088442'),
+    mh('Non-ST Elevated Myocardial Infarction', 'D000072658'),
+    mh('Shock, Cardiogenic', 'D012770'),
+    mh('ST Elevation Myocardial Infarction', 'D000072657'),
+  ];
+  const LINK_FIELDS = [
+    'pharmacologicalActions',
+    'headingsMappedTo',
+    'broaderHeadings',
+    'narrowerHeadings',
+  ];
+  /** A summary answering a UID it holds no record for, as version 2.0 does. */
+  const noRecord = (uid: string) =>
+    `<DocumentSummary uid="${uid}">\n<error>cannot get document summary</error>\n</DocumentSummary>`;
+
+  it('gives dapagliflozin its pharmacological action and mapped headings, and no broader heading', async () => {
+    mockLookup(['67529054'], ['67529054']);
+
+    const result = await runToolContract(lookupMeshTool, { query: 'dapagliflozin' });
+
+    const [record] = resultsOf(result);
+    expect(record).toMatchObject({
+      pharmacologicalActions: [SGLT2_INHIBITORS],
+      headingsMappedTo: [mh('Benzhydryl Compounds', 'D001559'), mh('Glucosides', 'D005960')],
+    });
+    // Its one tree position's parent is the "All MeSH Categories" record.
+    expect(record).not.toHaveProperty('broaderHeadings');
+    expect(record).not.toHaveProperty('narrowerHeadings');
+    // The page, then every link UID it holds in one batch, the category among them.
+    expect(summaryRequests()).toEqual(['67529054', '2028264,68001559,68005960,1000048']);
+    expect(noticeOf(result)).toBeUndefined();
+    expect(textOf(result)).toContain(
+      [
+        '- **Pharmacological Actions:**',
+        '  - Sodium-Glucose Transporter 2 Inhibitors (D000077203): `"Sodium-Glucose Transporter 2 Inhibitors"[pa]`',
+        '- **Headings Mapped To:**',
+        '  - Benzhydryl Compounds (D001559): `"Benzhydryl Compounds"[mh]`',
+        '  - Glucosides (D005960): `"Glucosides"[mh]`',
+      ].join('\n'),
+    );
+    expect(textOf(result)).not.toMatch(/Broader Headings|Narrower Headings|All MeSH Categories/);
+  });
+
+  it('names Myocardial Infarction’s broader and narrower headings once across its four tree positions', async () => {
+    mockLookup(['68009203'], ['68009203']);
+
+    const result = await runToolContract(lookupMeshTool, { query: 'Myocardial Infarction' });
+
+    const [record] = resultsOf(result);
+    expect(record?.broaderHeadings).toEqual(MI_BROADER);
+    expect(record?.narrowerHeadings).toEqual(MI_NARROWER);
+    expect(record).not.toHaveProperty('pharmacologicalActions');
+    expect(record).not.toHaveProperty('headingsMappedTo');
+    expect(summaryRequests()).toEqual([
+      '68009203',
+      '68017202,68007238,68056988,68056989,2101083,2016755,68012770,2016754',
+    ]);
+    const text = textOf(result);
+    expect(text).toContain(
+      [
+        '- **Broader Headings:**',
+        '  - Myocardial Ischemia (D017202): `"Myocardial Ischemia"[mh]`',
+        '  - Infarction (D007238): `"Infarction"[mh]`',
+        '- **Narrower Headings:**',
+        '  - Anterior Wall Myocardial Infarction (D056988): `"Anterior Wall Myocardial Infarction"[mh]`',
+      ].join('\n'),
+    );
+    expect(text.match(/^ {2}- /gm)).toHaveLength(8);
+  });
+
+  it('gives a top-of-tree heading no broader heading and its children as narrower ones', async () => {
+    // Neoplasms (C04) as NCBI serves it, its first three of fifteen children kept.
+    const neoplasms = meshDoc('68009369', {
+      terms: ['Neoplasms'],
+      treeNums: ['C04'],
+      parent: '1000067',
+      children: ['68003560', '68006222', '68009370'],
+    });
+    mockLookup(['68009369'], ['68009369'], { '68009369': neoplasms });
+
+    const result = await runToolContract(lookupMeshTool, { query: 'Neoplasms' });
+
+    const [record] = resultsOf(result);
+    expect(record).not.toHaveProperty('broaderHeadings');
+    expect(record?.narrowerHeadings).toEqual([
+      mh('Cysts', 'D003560'),
+      mh('Hamartoma', 'D006222'),
+      mh('Neoplasms by Histologic Type', 'D009370'),
+    ]);
+    expect(summaryRequests()).toEqual(['68009369', '1000067,68003560,68006222,68009370']);
+    expect(noticeOf(result)).toBeUndefined();
+  });
+
+  it.each([
+    ['resolved in one more eSummary', ['68016449'], ['68016449', '68018848']],
+    [
+      'read from the page that holds it, with no more requests',
+      ['68016449', '68018848'],
+      ['68016449,68018848'],
+    ],
+  ])(
+    'gives a publication type’s broader heading its [pt] clause, %s',
+    async (_label, ranked, requests) => {
+      mockLookup(['68016449'], ranked);
+
+      const result = await runToolContract(lookupMeshTool, {
+        query: 'Randomized Controlled Trial',
+      });
+
+      // Controlled Clinical Trial is a V-tree descriptor, which matches nothing as [mh].
+      expect(resultsOf(result)[0]?.broaderHeadings).toEqual([
+        {
+          name: 'Controlled Clinical Trial',
+          meshId: 'D018848',
+          searchTerm: '"Controlled Clinical Trial"[pt]',
+        },
+      ]);
+      expect(summaryRequests()).toEqual(requests);
+      expect(textOf(result)).toContain(
+        '- **Broader Headings:**\n  - Controlled Clinical Trial (D018848): `"Controlled Clinical Trial"[pt]`',
+      );
+    },
+  );
+
+  it('reads each link list holding no entry, one, or several, and a tree position or several', async () => {
+    mockLookup(['68100001'], ['68100001', '68100002', '68100003', '68100004'], {
+      // The pin: one tree position with one child.
+      '68100001': meshDoc('68100001', {
+        treeNums: ['C01.100'],
+        parent: '68200001',
+        children: ['68200002'],
+      }),
+      // One pharmacological action, no mapped heading.
+      '68100002': meshDoc('68100002', { papx: ['68200003'] }),
+      // Several pharmacological actions, one mapped heading; two tree positions under one parent.
+      '68100003': meshDoc('68100003', {
+        papx: ['68200003', '68200004'],
+        mappedTo: ['68200005'],
+        treeNums: ['C02.100', 'C03.100'],
+        parent: '68200007',
+        children: ['68200008'],
+      }),
+      // A supplementary concept mapped to several headings.
+      '68100004': meshDoc('68100004', {
+        recordType: 'supplemental-record',
+        ui: 'C100004',
+        mappedTo: ['68200005', '68200006'],
+      }),
+    });
+    const descriptor = (uid: string) => mh(`Descriptor ${uid}`, `D${uid.slice(-6)}`);
+
+    const result = await runToolContract(lookupMeshTool, { query: 'Descriptor 68100001' });
+
+    const [pin, one, several, concept] = resultsOf(result);
+    expect(pin).toMatchObject({
+      broaderHeadings: [descriptor('68200001')],
+      narrowerHeadings: [descriptor('68200002')],
+    });
+    expect(one).toMatchObject({ pharmacologicalActions: [descriptor('68200003')] });
+    expect(one).not.toHaveProperty('headingsMappedTo');
+    expect(several).toMatchObject({
+      pharmacologicalActions: [descriptor('68200003'), descriptor('68200004')],
+      headingsMappedTo: [descriptor('68200005')],
+    });
+    // Unpinned: its parent and child are neither read nor requested.
+    expect(several).not.toHaveProperty('broaderHeadings');
+    expect(several).not.toHaveProperty('narrowerHeadings');
+    expect(concept).toMatchObject({
+      headingsMappedTo: [descriptor('68200005'), descriptor('68200006')],
+    });
+    expect(concept).not.toHaveProperty('pharmacologicalActions');
+    // Each linked UID once, in the order the page names it.
+    expect(summaryRequests()).toEqual([
+      '68100001,68100002,68100003,68100004',
+      '68200001,68200002,68200003,68200004,68200005,68200006',
+    ]);
+  });
+
+  it('sends no link request and gives no record a link list with includeDetails: false', async () => {
+    // The pinned heading has tree links; the others, pharmacological actions and mapped headings.
+    mockLookup(['68009203'], ['68009203', '67529054', '68008687']);
+
+    const result = await runToolContract(lookupMeshTool, {
+      query: 'Myocardial Infarction',
+      includeDetails: false,
+    });
+
+    for (const record of resultsOf(result)) {
+      for (const field of LINK_FIELDS) expect(record).not.toHaveProperty(field);
+    }
+    expect(summaryRequests()).toEqual(['68009203,67529054,68008687']);
+    expect(textOf(result)).not.toMatch(/Pharmacological|Mapped To|Broader|Narrower/);
+  });
+
+  it('gives a heading no tree links when a field-tagged query pins nothing', async () => {
+    mockLookup([], ['68009203', '67529054']);
+
+    const result = await runToolContract(lookupMeshTool, {
+      query: 'Myocardial Infarction[MH]',
+    });
+
+    const [heading, concept] = resultsOf(result);
+    expect(heading).not.toHaveProperty('broaderHeadings');
+    expect(heading).not.toHaveProperty('narrowerHeadings');
+    // A per-record list still resolves; the concept's category parent is never asked for.
+    expect(concept?.pharmacologicalActions).toEqual([SGLT2_INHIBITORS]);
+    expect(summaryRequests()).toEqual(['68009203,67529054', '2028264,68001559,68005960']);
+    expect(textOf(result)).not.toMatch(/Broader Headings|Narrower Headings/);
+  });
+
+  it('sends no link request for a page whose records link to nothing', async () => {
+    // Synthetic records with no tree position, pharmacological action, or mapped heading.
+    mockLookup(['68100001'], ['68100001', '68100002']);
+
+    const result = await runToolContract(lookupMeshTool, { query: 'Descriptor 68100001' });
+
+    for (const record of resultsOf(result)) {
+      for (const field of LINK_FIELDS) expect(record).not.toHaveProperty(field);
+    }
+    expect(summaryRequests()).toEqual(['68100001,68100002']);
+    expect(noticeOf(result)).toBeUndefined();
+  });
+
+  it('gives a pharmacological action shared across a page one request and every record its link', async () => {
+    const insulinLike = (uid: string) =>
+      meshDoc(uid, { terms: [`Insulin ${uid}`], papx: ['2028264'] });
+    mockLookup([], ['68100001', '68100002', '68100003'], {
+      '68100001': insulinLike('68100001'),
+      '68100002': insulinLike('68100002'),
+      '68100003': insulinLike('68100003'),
+    });
+
+    const result = await runToolContract(lookupMeshTool, { query: 'insulin' });
+
+    for (const record of resultsOf(result)) {
+      expect(record.pharmacologicalActions).toEqual([SGLT2_INHIBITORS]);
+    }
+    expect(summaryRequests()).toEqual(['68100001,68100002,68100003', '2028264']);
+  });
+
+  it('leaves out a link NCBI returns no record for, and says how many', async () => {
+    mockLookup(['67529054'], ['67529054'], { '68005960': noRecord('68005960') });
+
+    const result = await runToolContract(lookupMeshTool, { query: 'dapagliflozin' });
+
+    const [record] = resultsOf(result);
+    expect(record?.pharmacologicalActions).toEqual([SGLT2_INHIBITORS]);
+    expect(record?.headingsMappedTo).toEqual([mh('Benzhydryl Compounds', 'D001559')]);
+    expect(noticeOf(result)).toBe(
+      'NCBI returned no summary for 1 linked MeSH record(s); they are left out of the link lists.',
+    );
+    expect(textOf(result)).toContain(
+      'NCBI returned no summary for 1 linked MeSH record(s); they are left out of the link lists.',
+    );
+  });
+
+  describe('when the link request fails', () => {
+    /** The page's eSummary answers; the link request after it rejects with `error`. */
+    function failLinks(error: unknown) {
+      mockESummary.mockReset();
+      mockESummary
+        .mockImplementationOnce(async (params: { id: string }) => summaryFor(params.id.split(',')))
+        .mockRejectedValueOnce(error);
+    }
+
+    it('returns the records without any link field and says the links could not be resolved', async () => {
+      mockLookup(['67529054'], ['67529054']);
+      failLinks(
+        serviceUnavailable('NCBI request failed: fetch failed', { reason: 'ncbi_unreachable' }),
+      );
+
+      const result = await runToolContract(lookupMeshTool, { query: 'dapagliflozin' });
+
+      expect(result.isError).toBeFalsy();
+      expect(resultsOf(result)).toEqual([
+        {
+          entrezUid: '67529054',
+          meshId: 'C529054',
+          name: 'dapagliflozin',
+          recordType: 'supplemental-record',
+          searchTerm: '"dapagliflozin"[nm]',
+          entryTerms: expect.arrayContaining(['dapagliflozin', 'Farxiga']),
+        },
+      ]);
+      const notice =
+        "NCBI did not resolve this page's linked MeSH records (`ncbi_unreachable`), so its records are returned without pharmacological actions, mapped headings, or broader and narrower headings. Retry the call to get them.";
+      expect(noticeOf(result)).toBe(notice);
+      expect(textOf(result)).toContain(notice);
+      expect(textOf(result)).not.toMatch(/Pharmacological Actions|Headings Mapped To/);
+    });
+
+    it('keeps the page-size notice and adds the link notice after it', async () => {
+      const ranked = ['68009203', ...Array.from({ length: 60 }, (_, i) => String(68100000 + i))];
+      mockLookup(['68009203'], ranked);
+      failLinks(serviceUnavailable('NCBI answered 503', { reason: 'ncbi_unreachable' }));
+
+      const result = await runToolContract(lookupMeshTool, {
+        query: 'Myocardial Infarction',
+        maxResults: 60,
+      });
+
+      const notice = noticeOf(result) ?? '';
+      expect(notice).toMatch(
+        /^`maxResults` 60 is past the per-call cap of 50, so it is served at 50\./,
+      );
+      expect(notice).toMatch(
+        / NCBI did not resolve this page's linked MeSH records \(`ncbi_unreachable`\), /,
+      );
+      expect(notice.indexOf('served at 50')).toBeLessThan(notice.indexOf('NCBI did not resolve'));
+      expect(textOf(result)).toContain("NCBI did not resolve this page's linked MeSH records");
+      expect(textOf(result)).toContain('served at 50');
+    });
+
+    it('names no reason when the failure carries none', async () => {
+      mockLookup(['68009203'], ['68009203']);
+      failLinks(serviceUnavailable('NCBI answered 503'));
+
+      const result = await runToolContract(lookupMeshTool, { query: 'Myocardial Infarction' });
+
+      expect(noticeOf(result)).toMatch(
+        /^NCBI did not resolve this page's linked MeSH records, so its records are returned without /,
+      );
+      expect(resultsOf(result)[0]).not.toHaveProperty('broaderHeadings');
+    });
+
+    it('rethrows a failure that is not an upstream one', async () => {
+      mockLookup(['68009203'], ['68009203']);
+      const defect = new TypeError('Cannot read properties of undefined');
+      failLinks(defect);
+
+      await expect(
+        lookupMeshTool.handler(
+          lookupMeshTool.input.parse({ query: 'Myocardial Infarction' }),
+          createMockContext({ errors: lookupMeshTool.errors }),
+        ),
+      ).rejects.toBe(defect);
+    });
+  });
+
+  it('renders every link list with several entries, escaping names but not search clauses', () => {
+    const link = (name: string, meshId: string, tag: string) => ({
+      name,
+      meshId,
+      searchTerm: `"${name}"[${tag}]`,
+    });
+    const text =
+      textBlocks(
+        lookupMeshTool.format!({
+          query: 'x',
+          offset: 0,
+          results: [
+            {
+              entrezUid: '68100001',
+              meshId: 'D100001',
+              name: 'Heading',
+              pharmacologicalActions: [
+                link('Agents *A*', 'D000001', 'pa'),
+                link('Agents B', 'D000002', 'pa'),
+              ],
+              headingsMappedTo: [
+                link('Mapped [1]', 'D000003', 'mh'),
+                link('Mapped 2', 'D000004', 'mh'),
+              ],
+              broaderHeadings: [link('Broad', 'D000005', 'mh'), link('Trial', 'D000006', 'pt')],
+              narrowerHeadings: [
+                link('Narrow_1', 'D000007', 'mh'),
+                link('Narrow 2', 'D000008', 'mh'),
+              ],
+            },
+          ],
+        }),
+      )[0]?.text ?? '';
+
+    expect(text).toContain(
+      [
+        '- **Entrez UID:** 68100001',
+        '- **Pharmacological Actions:**',
+        '  - Agents \\*A\\* (D000001): `"Agents *A*"[pa]`',
+        '  - Agents B (D000002): `"Agents B"[pa]`',
+        '- **Headings Mapped To:**',
+        '  - Mapped \\[1\\] (D000003): `"Mapped [1]"[mh]`',
+        '  - Mapped 2 (D000004): `"Mapped 2"[mh]`',
+        '- **Broader Headings:**',
+        '  - Broad (D000005): `"Broad"[mh]`',
+        '  - Trial (D000006): `"Trial"[pt]`',
+        '- **Narrower Headings:**',
+        '  - Narrow_1 (D000007): `"Narrow_1"[mh]`',
+        '  - Narrow 2 (D000008): `"Narrow 2"[mh]`',
+      ].join('\n'),
+    );
+    // Each link reads back as its name and UI, then its clause as one code span.
+    const read = readCommonMark(text);
+    expect(read).toContain('Agents *A* (D000001): ⟨code_inline:"Agents *A*"[pa]⟩');
+    expect(read).toContain('Mapped [1] (D000003): ⟨code_inline:"Mapped [1]"[mh]⟩');
+    expect(read).toContain('Narrow_1 (D000007): ⟨code_inline:"Narrow_1"[mh]⟩');
   });
 });
