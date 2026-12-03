@@ -180,9 +180,8 @@ const VERSION_LINK_TYPES: ReadonlySet<string> = new Set(EPMC_VERSION_LINK_TYPES)
  */
 export function epmcVersionLinks(hit: EuropePmcSearchHit): EuropePmcVersionLink[] {
   return ensureArray(hit.commentCorrectionList?.commentCorrection)
-    .filter(
-      (entry): entry is EuropePmcCommentCorrection & Pick<EuropePmcVersionLink, 'type'> =>
-        VERSION_LINK_TYPES.has(entry.type),
+    .filter((entry): entry is EuropePmcCommentCorrection & Pick<EuropePmcVersionLink, 'type'> =>
+      VERSION_LINK_TYPES.has(entry.type),
     )
     .map((entry) => {
       const reference = entry.reference ? toDisplayText(entry.reference) : '';
