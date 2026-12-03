@@ -34,6 +34,8 @@ export interface PubmedCorpusArticle {
   dataBanks?: { accessionNumbers?: string[]; name: string }[];
   doi?: string;
   grantList?: { acronym?: string; agency?: string; country?: string; grantId?: string }[];
+  indexingMethod?: string;
+  indexingStatus?: string;
   investigators?: {
     affiliationIndices?: number[];
     firstName?: string;
@@ -62,6 +64,7 @@ export interface PubmedCorpusArticle {
   }[];
   pmcId?: string;
   pmid?: string;
+  publicationStatus?: string;
   publicationTypes?: string[];
   recordType: string;
   title?: string;
@@ -544,6 +547,49 @@ function countProblems(source: string, article: PubmedCorpusArticle, text: strin
   return problems;
 }
 
+/**
+ * The record's processing state (#327): `indexingStatus` and `indexingMethod` are the
+ * `MedlineCitation` attributes verbatim and `publicationStatus` the `PubmedData`
+ * element's text, each absent where the source has none, and the `content[]` line
+ * beside the record type shows each value `structuredContent` returns and no other.
+ */
+function statusProblems(source: string, article: PubmedCorpusArticle, text: string): string[] {
+  const problems: string[] = [];
+  const citation = elements(source, 'MedlineCitation')[0]?.attrs ?? '';
+  const line = text.split('\n').find((l) => l.startsWith('**Record Type:**')) ?? '';
+  const fields: [string, string, string | undefined, string | undefined][] = [
+    [
+      'indexingStatus',
+      'Indexing Status',
+      attr(citation, 'Status') || undefined,
+      article.indexingStatus,
+    ],
+    [
+      'indexingMethod',
+      'Indexing Method',
+      attr(citation, 'IndexingMethod') || undefined,
+      article.indexingMethod,
+    ],
+    [
+      'publicationStatus',
+      'Publication Status',
+      textOf(inner(source, 'PubmedData'), 'PublicationStatus'),
+      article.publicationStatus,
+    ],
+  ];
+  for (const [field, label, wanted, got] of fields) {
+    if (wanted !== got) {
+      problems.push(
+        `${field} is ${JSON.stringify(wanted)} in the source, ${JSON.stringify(got)} returned`,
+      );
+    }
+    const shown =
+      got === undefined ? !line.includes(`**${label}:**`) : line.includes(`**${label}:** ${got}`);
+    if (!shown) problems.push(`content[] does not show ${field} as structuredContent returns it`);
+  }
+  return problems;
+}
+
 /** Every style requested, each carrying the DOI, year, first author, volume and title. */
 function citationProblems(source: string, citation: PubmedCorpusCitation): string[] {
   const problems: string[] = [];
@@ -641,6 +687,7 @@ export function checkPubmedInvariants({
   if (citation.title !== article.title) problems.push('the two tools return different titles');
 
   problems.push(...countProblems(source, article, articleSurfaces.text));
+  problems.push(...statusProblems(source, article, articleSurfaces.text));
   problems.push(...citationProblems(source, citation));
   return problems;
 }

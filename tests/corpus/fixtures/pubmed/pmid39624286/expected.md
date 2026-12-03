@@ -24,7 +24,7 @@
 - [4] Department of Mathematics and Statistics, The University of Lahore, Sargodha 40100, Pakistan.
 
 **Journal:** Heliyon, 2024 Nov 30, **10**(22), e40335, pii: e40335, ISSN 2405-8440
-**Record Type:** journal-article
+**Record Type:** journal-article · **Indexing Status:** PubMed-not-MEDLINE · **Publication Status:** epublish
 **Type:** Journal Article
 **Language:** eng
 **PMID:** 39624286

@@ -23,7 +23,7 @@
 - [4] Department of Respiratory Medicine, Luohe Central Hospital, Luohe, China.
 
 **Journal:** Medicine, (Medicine (Baltimore)), 2023 Dec 29, **102**(52), e36667, pii: e36667, eISSN 1536-5964
-**Record Type:** journal-article
+**Record Type:** journal-article · **Indexing Status:** MEDLINE · **Indexing Method:** Automated · **Publication Status:** ppublish
 **Type:** Review, Case Reports, Journal Article
 **Language:** eng
 **PMID:** 38206746

@@ -1013,6 +1013,8 @@ export class NcbiService {
   /**
    * Convert between article identifiers (DOI, PMID, PMCID) using the PMC ID Converter API.
    * Accepts up to 200 IDs in a single request. Only works for articles in PMC.
+   * Every field of a returned record is a string, `pmid` included: the exact digits
+   * the converter sent, however long. (#322)
    */
   async idConvert(
     ids: string[],
@@ -1070,9 +1072,21 @@ export class NcbiService {
       throw error;
     }
 
+    // The converter writes `pmid` as a JSON number carrying every digit of the
+    // PMID, and a plain parse rounds one past 2^53: to `1e+22`, or to a
+    // neighbouring PMID. The reviver keeps that number's source text instead.
+    // TypeScript's lib types the reviver without the `context` argument the
+    // supported runtimes pass it (JSON.parse source-text access), so the parse
+    // carries its own signature.
+    const parseWithSource = JSON.parse as (
+      text: string,
+      reviver: (key: string, value: unknown, context: { source?: string }) => unknown,
+    ) => unknown;
     let parsed: unknown;
     try {
-      parsed = JSON.parse(text);
+      parsed = parseWithSource(text, (key, value, context) =>
+        key === 'pmid' && typeof value === 'number' ? context.source : value,
+      );
     } catch (error: unknown) {
       throw serializationError(
         'Failed to parse ID Converter JSON response.',

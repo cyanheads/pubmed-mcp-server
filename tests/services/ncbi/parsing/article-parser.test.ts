@@ -34,6 +34,7 @@ import type {
 import {
   ADA_WHOLE_BOOK_XML,
   articleSetXml,
+  GENEREVIEWS_ALZHEIMER_CHAPTER_XML,
   GENEREVIEWS_CHAPTER_XML,
   JOURNAL_ARTICLE_XML,
   LACTMED_CHAPTER_XML,
@@ -65,6 +66,7 @@ import {
   TGU,
 } from './_investigator-fixtures.js';
 import { NO_PAGINATION_XML, NONE_PAGINATION_XML } from './_pagination-fixtures.js';
+import { AHEAD_OF_PRINT_XML, withStatus } from './_status-fixtures.js';
 import { AAP_INVESTIGATORS_XML, FRENCK_JR_XML, HORMUTH_2ND_XML } from './_suffix-fixtures.js';
 
 describe('extractAuthors', () => {
@@ -1713,5 +1715,185 @@ describe('chemicals, languages and vernacularTitle (#295)', () => {
       expect(record.languages).toStrictEqual(['ger']);
       expect(parseOne(GENEREVIEWS_CHAPTER_XML)).not.toHaveProperty('vernacularTitle');
     });
+  });
+});
+
+// ─── Indexing and publication status (#327) ──────────────────────────────────
+//
+// Through the production response handler, which keeps attributes under `@_`
+// and reads `PublicationStatus` as text.
+
+describe('indexingStatus, indexingMethod and publicationStatus (#327)', () => {
+  const parseRecords = (...records: string[]) =>
+    parseArticleSet(parseArticleSetXml(articleSetXml(...records)));
+  const parseOne = (xml: string, options?: Parameters<typeof parseArticleSet>[1]) => {
+    const [record] = parseArticleSet(parseArticleSetXml(articleSetXml(xml)), options);
+    if (!record) throw new Error('no record parsed');
+    return record;
+  };
+  const statusOf = (record: ReturnType<typeof parseOne>) => ({
+    indexingStatus: record.indexingStatus,
+    indexingMethod: record.indexingMethod,
+    publicationStatus: record.publicationStatus,
+  });
+
+  it('reads MEDLINE, its Manual indexing method and ppublish (PMID 31535829)', () => {
+    const record = parseOne(
+      withStatus(
+        '31535829',
+        '<MedlineCitation Status="MEDLINE" Owner="NLM" IndexingMethod="Manual">',
+        'ppublish',
+      ),
+    );
+    expect(record.pmid).toBe('31535829');
+    expect(statusOf(record)).toStrictEqual({
+      indexingStatus: 'MEDLINE',
+      indexingMethod: 'Manual',
+      publicationStatus: 'ppublish',
+    });
+  });
+
+  it('reads the Curated and Automated methods verbatim (PMIDs 39340828, 34525284)', () => {
+    const [curated, automated] = parseRecords(
+      withStatus(
+        '39340828',
+        '<MedlineCitation Status="MEDLINE" Owner="NLM" IndexingMethod="Curated">',
+        'ppublish',
+      ),
+      withStatus(
+        '34525284',
+        '<MedlineCitation Status="MEDLINE" Owner="NLM" IndexingMethod="Automated">',
+        'ppublish',
+      ),
+    );
+    expect(curated?.indexingMethod).toBe('Curated');
+    expect(automated?.indexingMethod).toBe('Automated');
+  });
+
+  it('reads Publisher and aheadofprint, with no indexingMethod key (PMID 43055705)', () => {
+    const record = parseOne(AHEAD_OF_PRINT_XML);
+    expect(record.indexingStatus).toBe('Publisher');
+    expect(record.publicationStatus).toBe('aheadofprint');
+    expect(record).not.toHaveProperty('indexingMethod');
+  });
+
+  it.each([
+    ['PubMed-not-MEDLINE', '43096737', 'ppublish'],
+    ['In-Process', '43128237', 'ppublish'],
+    ['In-Data-Review', '42591733', 'epublish'],
+  ])('has no indexingMethod key at status %s (PMID %s)', (status, pmid, publicationStatus) => {
+    const record = parseOne(
+      withStatus(pmid, `<MedlineCitation Status="${status}" Owner="NLM">`, publicationStatus),
+    );
+    expect(record).not.toHaveProperty('indexingMethod');
+    expect(statusOf(record)).toStrictEqual({
+      indexingStatus: status,
+      indexingMethod: undefined,
+      publicationStatus,
+    });
+  });
+
+  it('keeps a value outside the ones observed verbatim, as an open set', () => {
+    const record = parseOne(
+      withStatus(
+        '40000327',
+        '<MedlineCitation Status="OLDMEDLINE" Owner="NLM" IndexingMethod="Hybrid">',
+        'ppublish-later',
+      ),
+    );
+    expect(statusOf(record)).toStrictEqual({
+      indexingStatus: 'OLDMEDLINE',
+      indexingMethod: 'Hybrid',
+      publicationStatus: 'ppublish-later',
+    });
+  });
+
+  it('omits an empty attribute or element, and an absent one, never writing ""', () => {
+    const empty = parseOne(
+      withStatus('40000327', '<MedlineCitation Status="" Owner="NLM" IndexingMethod="">', ''),
+    );
+    expect(empty).not.toHaveProperty('indexingStatus');
+    expect(empty).not.toHaveProperty('indexingMethod');
+    expect(empty).not.toHaveProperty('publicationStatus');
+
+    const absent = parseOne(withStatus('40000327', '<MedlineCitation Owner="NLM">', null));
+    expect(absent).not.toHaveProperty('indexingStatus');
+    expect(absent).not.toHaveProperty('indexingMethod');
+    expect(absent).not.toHaveProperty('publicationStatus');
+  });
+
+  it('omits publicationStatus on a record with no PubmedData at all', () => {
+    const record = parseFullArticle({
+      MedlineCitation: {
+        '@_Status': 'MEDLINE',
+        PMID: { '#text': '1' },
+      } as unknown as XmlMedlineCitation,
+    });
+    expect(record.indexingStatus).toBe('MEDLINE');
+    expect(record).not.toHaveProperty('publicationStatus');
+  });
+
+  it('reads all three whatever includeMesh, includeGrants or includeInvestigators say', () => {
+    const xml = withStatus(
+      '31535829',
+      '<MedlineCitation Status="MEDLINE" Owner="NLM" IndexingMethod="Manual">',
+      'ppublish',
+    );
+    const expected = {
+      indexingStatus: 'MEDLINE',
+      indexingMethod: 'Manual',
+      publicationStatus: 'ppublish',
+    };
+    expect(statusOf(parseOne(xml, { includeMesh: false }))).toStrictEqual(expected);
+    expect(
+      statusOf(parseOne(xml, { includeGrants: true, includeInvestigators: true })),
+    ).toStrictEqual(expected);
+  });
+
+  it('reads publicationStatus from PubmedBookData on a Bookshelf record, with neither indexing field (PMID 20301340)', () => {
+    const record = parseOne(GENEREVIEWS_ALZHEIMER_CHAPTER_XML);
+    expect(record.recordType).toBe('book-chapter');
+    expect(record.publicationStatus).toBe('ppublish');
+    expect(record).not.toHaveProperty('indexingStatus');
+    expect(record).not.toHaveProperty('indexingMethod');
+  });
+
+  it("reads every Bookshelf fixture's ppublish, and omits it when PubmedBookData carries none", () => {
+    const books = parseRecords(
+      GENEREVIEWS_CHAPTER_XML,
+      STATPEARLS_CHAPTER_XML,
+      LACTMED_CHAPTER_XML,
+      ADA_WHOLE_BOOK_XML,
+      NAP_WHOLE_BOOK_XML,
+    );
+    expect(books.map((b) => [b.recordType, b.publicationStatus])).toStrictEqual([
+      ['book-chapter', 'ppublish'],
+      ['book-chapter', 'ppublish'],
+      ['book-chapter', 'ppublish'],
+      ['book', 'ppublish'],
+      ['book', 'ppublish'],
+    ]);
+    const unstated = parseOne(
+      GENEREVIEWS_ALZHEIMER_CHAPTER_XML.replace(
+        '<PublicationStatus>ppublish</PublicationStatus>',
+        '',
+      ),
+    );
+    expect(unstated).not.toHaveProperty('publicationStatus');
+  });
+
+  it("keeps each record's own values in a mixed batch", () => {
+    const records = parseRecords(
+      AHEAD_OF_PRINT_XML,
+      JOURNAL_ARTICLE_XML,
+      GENEREVIEWS_ALZHEIMER_CHAPTER_XML,
+    );
+    expect(
+      records.map((r) => [r.pmid, r.indexingStatus, r.indexingMethod, r.publicationStatus]),
+    ).toStrictEqual([
+      ['43055705', 'Publisher', undefined, 'aheadofprint'],
+      ['42474064', 'MEDLINE', 'Curated', 'ppublish'],
+      ['20301340', undefined, undefined, 'ppublish'],
+    ]);
   });
 });

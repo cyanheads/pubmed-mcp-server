@@ -52,7 +52,7 @@
 - [8] Translational Gastroenterology Unit, Experimental Medicine Division, Nuffield Department of Medicine, John Radcliffe Hospital, University of Oxford, Oxford, United Kingdom; Oxford National Institute for Health Research Biomedical Research Centre, Oxford, United Kingdom. Electronic address: barbara.braden@ndm.ox.ac.uk.
 
 **Journal:** Gastroenterology, 2021 Sep, **161**(3), 865-878.e8, pii: S0016-5085(21)03087-0, eISSN 1528-0012
-**Record Type:** journal-article
+**Record Type:** journal-article · **Indexing Status:** MEDLINE · **Indexing Method:** Manual · **Publication Status:** ppublish
 **Type:** Journal Article, Research Support, Non-U.S. Gov't, Video-Audio Media
 **Language:** eng
 **PMID:** 34116029

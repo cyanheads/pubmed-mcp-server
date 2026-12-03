@@ -6,9 +6,10 @@
  * Runs the real handler and NcbiService behind a stubbed global fetch whose ID
  * Converter answers the way the live one does: a bare-digit PMCID arrives
  * PMC-prefixed (the service canonicalizes it, #73) and is echoed that way, a
- * PMCID is echoed upper-cased, a repeated identifier is answered once, DOIs
- * that differ only in case share one echo — the spelling submitted last — and a
- * miss still carries the identifier it was asked about.
+ * PMCID is echoed upper-cased, a zero-padded PMCID is not found, a repeated
+ * identifier is answered once, DOIs that differ only in case share one echo —
+ * the spelling submitted last — and a miss still carries the identifier it was
+ * asked about.
  * @module tests/mcp-server/tools/definitions/convert-ids-per-element.test
  */
 
@@ -256,6 +257,90 @@ describe('pubmed_convert_ids DOI link and doi: forms (#299)', () => {
       ],
     ]);
   });
+});
+
+/** The tool's rewrite of the converter's "Identifier not found in PMC". */
+const NOT_IN_PMC =
+  'Not in PMC ID Converter. Article may still exist in PubMed — try pubmed_fetch_articles (PMID → DOI) or pubmed_search_articles.';
+
+const contentText = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+  textBlocks(result.content)
+    .map((b) => b.text)
+    .join('\n');
+
+/** The rendered table row whose Requested ID cell is `requestedId`. */
+const rowOf = (text: string, requestedId: string) =>
+  text.split('\n').find((line) => line.startsWith(`| ${requestedId} |`));
+
+/**
+ * The converter reads a PMC ID's prefix in any case but answers any zero-padded
+ * form as not in PMC, so every spelling of one PMC ID is sent as `PMC<digits>`.
+ */
+describe('pubmed_convert_ids zero-padded and lower-case PMC IDs (#329)', () => {
+  const sentIds = () => converterRequests().map((u) => u.searchParams.get('ids'));
+
+  it('converts each spelling of one PMC ID from a single lookup of PMC<digits>', async () => {
+    const ids = ['PMC3531190', 'pmc0003531190', '0003531190'];
+    const { result, text } = await convert(ids, 'pmcid');
+
+    expect(result.records).toEqual(
+      ids.map((requestedId) => ({
+        requestedId,
+        pmid: '23193287',
+        pmcid: 'PMC3531190',
+        doi: '10.1093/nar/gks1195',
+      })),
+    );
+    expect(result).toMatchObject({ totalConverted: 3, totalSubmitted: 3 });
+    expect(sentIds()).toEqual(['PMC3531190']);
+    expect(requestedColumn(text)).toEqual(ids);
+    expect(text).toContain('**Converted:** 3/3');
+    expect(rowOf(text, '0003531190')).toBe(
+      '| 0003531190 | 23193287 | PMC3531190 | 10.1093/nar/gks1195 | - |',
+    );
+  });
+
+  it('sends an all-zero PMC ID as PMC0 and reports it not in PMC, not as an error', async () => {
+    const result = await runToolContract(convertIdsTool, { ids: ['PMC000'], idType: 'pmcid' });
+
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual({
+      records: [{ requestedId: 'PMC000', pmcid: 'PMC0', errmsg: NOT_IN_PMC }],
+      totalConverted: 0,
+      totalSubmitted: 1,
+    });
+    expect(sentIds()).toEqual(['PMC0']);
+    expect(rowOf(contentText(result), 'PMC000')).toMatch(
+      /^\| PMC000 \| - \| PMC0 \| - \| Not in PMC ID Converter\./,
+    );
+  });
+});
+
+/**
+ * A record the converter could not convert still carries the identifier it was
+ * asked about, in that identifier's own field, beside `errmsg` — the form it
+ * was sent in, not a mapping and not the caller's spelling. (#322, #329)
+ */
+describe('pubmed_convert_ids failed records', () => {
+  it.each<[IdType, string, Record<string, string>, string]>([
+    ['pmid', '099999999999', { pmid: '99999999999' }, '| 099999999999 | 99999999999 | - | - |'],
+    ['pmcid', 'pmc099999999', { pmcid: 'PMC99999999' }, '| pmc099999999 | - | PMC99999999 | - |'],
+    ['doi', '10.9999/none', { doi: '10.9999/none' }, '| 10.9999/none | - | - | 10.9999/none |'],
+  ])(
+    'a failed %s record carries the submitted ID in its own field',
+    async (idType, sent, echoed, rowStart) => {
+      const result = await runToolContract(convertIdsTool, { ids: [sent], idType });
+
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toEqual({
+        records: [{ requestedId: sent, ...echoed, errmsg: NOT_IN_PMC }],
+        totalConverted: 0,
+        totalSubmitted: 1,
+      });
+      const row = rowOf(contentText(result), sent);
+      expect(row?.startsWith(`${rowStart} Not in PMC ID Converter.`)).toBe(true);
+    },
+  );
 });
 
 /**

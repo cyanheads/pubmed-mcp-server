@@ -99,7 +99,13 @@ import {
 import { buildDeferralNotice, fitWholeItems } from './_budget.js';
 import { conceptMeta, EDAM_DATA_RETRIEVAL, SCHEMA_SCHOLARLY_ARTICLE } from './_concepts.js';
 import { outlineShares } from './_outline-shares.js';
-import { doiInputSchema, normalizePmid, pmcidStringSchema, pmidStringSchema } from './_schemas.js';
+import {
+  doiInputSchema,
+  normalizePmcid,
+  normalizePmid,
+  pmcidStringSchema,
+  pmidStringSchema,
+} from './_schemas.js';
 import {
   escapeMarkdownBlock,
   escapeMarkdownInline,
@@ -112,22 +118,6 @@ import {
   sliceAtWordBoundary,
 } from './_text.js';
 import { hasVisibleText } from './_visible-text.js';
-
-/**
- * Canonical digits of a PMC ID {@link pmcidStringSchema} accepted: the `PMC`
- * prefix dropped in any case, and leading zeros stripped the way
- * {@link normalizePmid} strips them. PMC EFetch reads `03531190` as PMC3531190
- * and answers with that record, so every `pmcids` path keys on this form — and
- * reports it back as `PMC<digits>`. An all-zero ID keeps `0`, which EFetch
- * still answers with its empty-list envelope. (#170)
- */
-function normalizePmcId(id: string): string {
-  return normalizePmid(id.replace(/^PMC/i, ''));
-}
-
-function withPmcPrefix(id: string): string {
-  return id.startsWith('PMC') ? id : `PMC${id}`;
-}
 
 /**
  * The `sections` filter's matching rule for one heading: a lower-cased term
@@ -2362,29 +2352,27 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
     // recovered, or reported unavailable with that chain, rather than the later
     // id taking the PMCID over and leaving the earlier one with an empty chain.
     const routeToPmc = (inputId: string, pmcid: string) => {
-      const normalized = normalizePmcId(pmcid);
-      const prefixed = withPmcPrefix(normalized);
+      const prefixed = normalizePmcid(pmcid);
       const owner = pmcidToInputId.get(prefixed);
       if (owner === undefined) {
-        pmcIds.push(normalized);
+        pmcIds.push(prefixed);
         pmcidToInputId.set(prefixed, inputId);
         return;
       }
       if (owner !== inputId) joinChain(inputId, owner);
     };
     const noteRecordDoi = (pmcid: string, doi: string | undefined) => {
-      const prefixed = withPmcPrefix(normalizePmcId(pmcid));
+      const prefixed = normalizePmcid(pmcid);
       if (doi && !doiByPmcRecord.has(prefixed)) doiByPmcRecord.set(prefixed, doi);
     };
 
     // `PMC123`, `pmc123`, `123` and `PMC0123` name one record; it runs the
     // chain once, keyed and reported in `PMC<digits>` form. (#170)
     for (const id of fetched.pmcids) {
-      const normalized = normalizePmcId(id);
-      const key = withPmcPrefix(normalized);
+      const key = normalizePmcid(id);
       if (!chainByInput.has(key)) chainByInput.set(key, []);
       addCallerId(key, { id: key, idType: 'pmcid' });
-      routeToPmc(key, normalized);
+      routeToPmc(key, key);
     }
 
     // The ID Converter parses `00000001` as PMID 1 yet reports it "not found
@@ -2479,12 +2467,12 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
 
     const seenPmids = new Set<string>();
     for (const r of pmidLookup.records) {
-      if (r.pmid === undefined) continue;
-      const pmid = String(r.pmid);
+      const { pmid } = r;
+      if (pmid === undefined) continue;
       seenPmids.add(pmid);
       if (r.pmcid) {
-        noteRecordDoi(String(r.pmcid), r.doi);
-        routeToPmc(pmid, String(r.pmcid));
+        noteRecordDoi(r.pmcid, r.doi);
+        routeToPmc(pmid, r.pmcid);
       } else {
         chainByInput.get(pmid)?.push({
           tier: 'pmc',
@@ -2505,12 +2493,12 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
     for (const r of doiLookup.records) {
       // Match on the echoed `requested-id`, not `r.doi`: the record's own DOI
       // can be cased differently from anything the caller sent.
-      const doi = chainKeyByDoi.get(String(r['requested-id']).toLowerCase());
+      const doi = chainKeyByDoi.get(r['requested-id'].toLowerCase());
       if (doi === undefined) continue;
       seenDois.add(doi);
       if (r.pmcid) {
-        noteRecordDoi(String(r.pmcid), doi);
-        routeToPmc(doi, String(r.pmcid));
+        noteRecordDoi(r.pmcid, doi);
+        routeToPmc(doi, r.pmcid);
       } else {
         chainByInput.get(doi)?.push({
           tier: 'pmc',
@@ -2549,20 +2537,21 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
 
     /** Record `entry` on every id sent to PMC EFetch and route them all on. */
     const passOverPmc = (entry: z.infer<typeof TriedTierSchema>) => {
-      const allPrefixed = pmcIds.map(withPmcPrefix);
-      for (const prefixed of allPrefixed) {
+      for (const prefixed of pmcIds) {
         const inputId = pmcidToInputId.get(prefixed) ?? prefixed;
         chainByInput.get(inputId)?.push({ ...entry });
       }
-      routePmcMissesToFallback(allPrefixed);
+      routePmcMissesToFallback(pmcIds);
     };
 
     if (pmcIds.length > 0 && !hasTimeLeft(deadline, ctx.signal)) {
       passOverPmc(outOfTime('pmc'));
     } else if (pmcIds.length > 0) {
       try {
+        // PMC EFetch is sent each PMC ID's digits; an all-zero ID's `0` gets
+        // its empty-list envelope back. (#170)
         const xmlData = await getNcbiService().eFetch<JatsNodeList>(
-          { db: 'pmc', id: pmcIds.join(','), retmode: 'xml' },
+          { db: 'pmc', id: pmcIds.map((id) => id.slice('PMC'.length)).join(','), retmode: 'xml' },
           {
             retmode: 'xml',
             useOrderedParser: true,
@@ -2623,9 +2612,7 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
         for (const prefixed of returnedPmcIds) {
           recoveredIds.add(pmcidToInputId.get(prefixed) ?? prefixed);
         }
-        const missing = pmcIds
-          .map((id) => withPmcPrefix(id))
-          .filter((id) => !returnedPmcIds.has(id));
+        const missing = pmcIds.filter((id) => !returnedPmcIds.has(id));
         for (const prefixed of missing) {
           const inputId = pmcidToInputId.get(prefixed) ?? prefixed;
           if (bodylessPmcIds.has(prefixed)) {
@@ -2763,7 +2750,7 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
         });
         for (const r of records) {
           if (r.pmcid && r.doi) {
-            found.set(withPmcPrefix(normalizePmcId(String(r.pmcid))), String(r.doi));
+            found.set(normalizePmcid(r.pmcid), r.doi);
           }
         }
       } catch (error: unknown) {
@@ -3218,7 +3205,7 @@ function requestedIds(fields: IdFields): RequestedId[] {
 function requestKey(idType: IdType, id: string): string {
   switch (idType) {
     case 'pmcid':
-      return `pmcid:${normalizePmcId(id)}`;
+      return `pmcid:${normalizePmcid(id)}`;
     case 'pmid':
       return `pmid:${normalizePmid(id)}`;
     case 'doi':
@@ -3247,7 +3234,7 @@ function splitAtFetchLimit(fields: IdFields): {
       fetched[`${idType}s`].push(id);
     } else if (!listed.has(key)) {
       listed.add(key);
-      overLimit.push({ id: idType === 'pmcid' ? withPmcPrefix(normalizePmcId(id)) : id, idType });
+      overLimit.push({ id: idType === 'pmcid' ? normalizePmcid(id) : id, idType });
     }
   }
   return { fetched, overLimit };
@@ -3452,7 +3439,7 @@ async function runEpmcStage(
     const record = `${search.hit.source}:${search.hit.id}`;
     const pmcid = search.hit.pmcid ?? (search.hit.source === 'PMC' ? search.hit.id : undefined);
     const servedOwner =
-      pmcid === undefined ? undefined : args.servedByPmc.get(withPmcPrefix(normalizePmcId(pmcid)));
+      pmcid === undefined ? undefined : args.servedByPmc.get(normalizePmcid(pmcid));
     const owner = servedOwner ?? ownerByRecord.get(record);
     if (owner === undefined) {
       ownerByRecord.set(record, c.id);

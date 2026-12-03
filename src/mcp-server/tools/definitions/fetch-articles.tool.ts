@@ -1,9 +1,10 @@
 /**
  * @fileoverview PubMed fetch tool. Fetches full article metadata by PubMed IDs,
  * including abstracts, authors, journal info, languages and the original-language
- * title, MeSH terms and substances, databank accessions, and linked retraction and
- * correction notices. A zero-padded PMID is fetched and matched as the PMID it
- * spells; `ids` is accepted as an alias for `pmids`, and `idType` only as `"pmid"`.
+ * title, MeSH terms and substances, MEDLINE indexing and publication status, databank
+ * accessions, and linked retraction and correction notices. A zero-padded PMID is
+ * fetched and matched as the PMID it spells; `ids` is accepted as an alias for
+ * `pmids`, and `idType` only as `"pmid"`.
  * @module src/mcp-server/tools/definitions/fetch-articles.tool
  */
 
@@ -352,6 +353,24 @@ const FetchedArticleSchema = z
         'Which kind of PubMed record this is, set from the XML element it arrived in: `journal-article` for an ordinary article, `book-chapter` for an NCBI Bookshelf chapter, `book` for a whole Bookshelf book. Read this to tell the three apart — `publicationTypes` cannot, because PubMed labels a Bookshelf record "Review" or "Study Guide". `journalInfo` is present only on `journal-article`; `book` only on the other two.',
       ),
     pmid: z.string().optional().describe('PubMed ID'),
+    indexingStatus: z
+      .string()
+      .optional()
+      .describe(
+        "NLM's processing status of the citation, verbatim from `MedlineCitation/@Status`. `MEDLINE`: indexed with MeSH terms. `In-Process` and `In-Data-Review`: still being processed, with MeSH terms to come if the article is within MEDLINE's scope. `Publisher`: as the publisher supplied it, not yet reviewed by NLM. `PubMed-not-MEDLINE`: will not receive MEDLINE indexing. A record at any of these but `MEDLINE` has no `meshTerms` yet or never will, so a search on MeSH terms alone (`[mh]`) misses it. The set is open: treat an unfamiliar value as opaque. Absent on `book-chapter` and `book` records, which have no MEDLINE citation.",
+      ),
+    indexingMethod: z
+      .string()
+      .optional()
+      .describe(
+        'How NLM assigned the MeSH terms, verbatim from `MedlineCitation/@IndexingMethod`: `Manual` (by a person), `Curated` (by algorithm, then reviewed by a person), or `Automated` (by algorithm). The set is open. Absent on a record NLM has not indexed, where NCBI omits it — never empty or defaulted — and on `book-chapter` and `book` records.',
+      ),
+    publicationStatus: z
+      .string()
+      .optional()
+      .describe(
+        'Publication status of the article, verbatim from `PubmedData/PublicationStatus` (`PubmedBookData/PublicationStatus` on a `book-chapter` or `book` record). `aheadofprint` marks an article that appeared on the web before its final or print publication, so its volume, issue and pages may be absent or provisional; a published article reads `ppublish` or `epublish`. The set is open: treat an unfamiliar value as opaque. Absent when NCBI supplies none.',
+      ),
     title: z
       .string()
       .optional()
@@ -498,7 +517,7 @@ export const FETCH_ARTICLES_MAX_PMIDS = 200;
 
 export const fetchArticlesTool = tool('pubmed_fetch_articles', {
   description:
-    'Fetch full article metadata by PubMed IDs. Returns detailed article information including abstract, authors, journal, language and original-language title, MeSH terms and indexed substances, linked retraction, erratum, and comment notices, and databank accessions such as trial registration IDs; grants and the members of a collective author are opt-in (`includeGrants`, `includeInvestigators`). Set `maxResponseCharacters` to bound the whole response: articles past the ceiling are deferred whole and listed in `deferred.ids` for a follow-up call.',
+    'Fetch full article metadata by PubMed IDs. Returns detailed article information including abstract, authors, journal, language and original-language title, MeSH terms and indexed substances, MEDLINE indexing status and method, publication status (ahead of print or published), linked retraction, erratum, and comment notices, and databank accessions such as trial registration IDs; grants and the members of a collective author are opt-in (`includeGrants`, `includeInvestigators`). Set `maxResponseCharacters` to bound the whole response: articles past the ceiling are deferred whole and listed in `deferred.ids` for a follow-up call.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   _meta: conceptMeta([SCHEMA_SCHOLARLY_ARTICLE, EDAM_DATA_RETRIEVAL, EDAM_PUBMED_ID]),
   sourceUrl:
@@ -820,7 +839,21 @@ export const fetchArticlesTool = tool('pubmed_fetch_articles', {
         if (bookLines.length > 0) lines.push('', ...bookLines);
       }
 
-      lines.push(`**Record Type:** ${a.recordType}`);
+      // The record's processing state shares its line: each upstream value is
+      // its own segment, present only when NCBI supplied it. (#327)
+      const recordState = [`**Record Type:** ${a.recordType}`];
+      if (a.indexingStatus) {
+        recordState.push(`**Indexing Status:** ${escapeMarkdownInParagraph(a.indexingStatus)}`);
+      }
+      if (a.indexingMethod) {
+        recordState.push(`**Indexing Method:** ${escapeMarkdownInParagraph(a.indexingMethod)}`);
+      }
+      if (a.publicationStatus) {
+        recordState.push(
+          `**Publication Status:** ${escapeMarkdownInParagraph(a.publicationStatus)}`,
+        );
+      }
+      lines.push(recordState.join(' · '));
       if (a.publicationTypes?.length) {
         lines.push(`**Type:** ${escapeMarkdownInParagraph(a.publicationTypes.join(', '))}`);
       }

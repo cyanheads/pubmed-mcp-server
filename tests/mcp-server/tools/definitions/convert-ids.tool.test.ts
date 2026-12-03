@@ -47,11 +47,11 @@ describe('convertIdsTool', () => {
     ).not.toThrow();
   });
 
-  it('maps successful conversion records with string coercion', async () => {
+  it('maps successful conversion records', async () => {
     mockIdConvert.mockResolvedValue([
       {
         'requested-id': '23193287',
-        pmid: 23193287,
+        pmid: '23193287',
         pmcid: 'PMC3531190',
         doi: '10.1093/nar/gks1195',
       },
@@ -71,6 +71,30 @@ describe('convertIdsTool', () => {
     ]);
     expect(result.totalConverted).toBe(1);
     expect(result.totalSubmitted).toBe(1);
+  });
+
+  it('reports a PMID past 2^53 as the digits the service returns, on both surfaces (#322)', async () => {
+    const pmids = ['10000000000000000000000', '9007199254740993'];
+    mockIdConvert.mockResolvedValue(
+      pmids.map((pmid) => ({
+        pmid,
+        'requested-id': pmid,
+        status: 'error',
+        errmsg: 'Identifier not found in PMC',
+      })),
+    );
+
+    const result = await runToolContract(convertIdsTool, { ids: pmids, idType: 'pmid' });
+
+    expect(result.isError).toBeFalsy();
+    const { records } = result.structuredContent as {
+      records: { requestedId: string; pmid?: string }[];
+    };
+    expect(records.map((r) => [r.requestedId, r.pmid])).toEqual(pmids.map((p) => [p, p]));
+    const text = textBlocks(result.content as ContentBlock[])
+      .map((b) => b.text)
+      .join('\n');
+    for (const pmid of pmids) expect(text).toContain(`| ${pmid} | ${pmid} | - | - |`);
   });
 
   it('counts error records as not converted', async () => {
@@ -261,16 +285,23 @@ describe('convertIdsTool', () => {
   });
 
   describe('per-element identifier validation (issue #120)', () => {
-    /** Every id that is one identifier, in a form its idType accepts. */
-    const ACCEPTED: ReadonlyArray<[idType: 'pmid' | 'pmcid' | 'doi', id: string]> = [
-      ['pmid', '39060015'],
-      ['pmcid', 'PMC7096777'],
-      ['pmcid', '7096777'],
-      ['doi', '10.1093/nar/gks1195'],
+    /**
+     * Every id that is one identifier, in a form its idType accepts, beside the
+     * form it is sent upstream in — a PMC ID as `PMC<digits>` (#329).
+     */
+    const ACCEPTED: ReadonlyArray<[idType: 'pmid' | 'pmcid' | 'doi', id: string, sent: string]> = [
+      ['pmid', '39060015', '39060015'],
+      ['pmcid', 'PMC7096777', 'PMC7096777'],
+      ['pmcid', '7096777', 'PMC7096777'],
+      ['doi', '10.1093/nar/gks1195', '10.1093/nar/gks1195'],
       // The DOI Handbook's own worked example — parens, slashes, colons,
       // angle brackets and a semicolon are all legal DOI characters upstream
       // parses as one identifier.
-      ['doi', '10.1002/(SICI)1097-0258(19980815/30)17:15/16<1661::AID-SIM968>3.0.CO;2-2'],
+      [
+        'doi',
+        '10.1002/(SICI)1097-0258(19980815/30)17:15/16<1661::AID-SIM968>3.0.CO;2-2',
+        '10.1002/(SICI)1097-0258(19980815/30)17:15/16<1661::AID-SIM968>3.0.CO;2-2',
+      ],
     ];
 
     /** Elements that pack several identifiers into one array slot. */
@@ -325,23 +356,23 @@ describe('convertIdsTool', () => {
     });
 
     it.each(ACCEPTED)(
-      'passes a well-formed %s element through to the service',
-      async (idType, id) => {
+      'passes a well-formed %s element %s through to the service as %s',
+      async (idType, id, sent) => {
         mockIdConvert.mockClear();
-        mockIdConvert.mockResolvedValue([{ 'requested-id': id, pmid: '1' }]);
+        mockIdConvert.mockResolvedValue([{ 'requested-id': sent, pmid: '1' }]);
 
         const ctx = createMockContext({ errors: convertIdsTool.errors });
         const input = convertIdsTool.input.parse({ ids: [id], idType });
         const result = await convertIdsTool.handler(input, ctx);
 
-        expect(mockIdConvert).toHaveBeenCalledWith([id], idType, expect.anything());
+        expect(mockIdConvert).toHaveBeenCalledWith([sent], idType, expect.anything());
         expect(result.totalSubmitted).toBe(1);
         // The converter's echo of the element is matched back to it
         expect(result.totalConverted).toBe(1);
       },
     );
 
-    it('still submits a mixed PMC-prefixed and bare-digit PMCID batch (#73)', async () => {
+    it('submits a mixed PMC-prefixed and bare-digit PMCID batch as PMC<digits> (#73, #329)', async () => {
       mockIdConvert.mockClear();
       mockIdConvert.mockResolvedValue([
         { 'requested-id': 'PMC3531190', pmcid: 'PMC3531190', pmid: '23193287' },
@@ -356,7 +387,7 @@ describe('convertIdsTool', () => {
       const result = await convertIdsTool.handler(input, ctx);
 
       expect(mockIdConvert).toHaveBeenCalledWith(
-        ['PMC3531190', '7925010'],
+        ['PMC3531190', 'PMC7925010'],
         'pmcid',
         expect.anything(),
       );

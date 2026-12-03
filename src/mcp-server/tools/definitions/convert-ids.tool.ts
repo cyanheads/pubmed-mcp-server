@@ -2,8 +2,8 @@
  * @fileoverview Article ID conversion tool. Converts between DOI, PMID, and PMCID
  * using the NCBI PMC ID Converter API for deterministic, batch-friendly resolution.
  * Every submitted element gets its own record, in submission order, with the
- * caller's own spelling as `requestedId`; a zero-padded PMID is converted as the
- * PMID it spells.
+ * caller's own spelling as `requestedId`; a zero-padded PMID or PMC ID is
+ * converted as the ID it spells.
  * @module src/mcp-server/tools/definitions/convert-ids.tool
  */
 
@@ -13,7 +13,13 @@ import { normalizeDoi } from '@/services/doi.js';
 import { NCBI_ID_INPUT_ERRORS, NCBI_SERVICE_ERRORS } from '@/services/error-contracts.js';
 import { getNcbiService } from '@/services/ncbi/ncbi-service.js';
 import { conceptMeta, EDAM_ACCESSION, EDAM_ID_MAPPING } from './_concepts.js';
-import { doiStringSchema, normalizePmid, pmcidStringSchema, pmidStringSchema } from './_schemas.js';
+import {
+  doiStringSchema,
+  normalizePmcid,
+  normalizePmid,
+  pmcidStringSchema,
+  pmidStringSchema,
+} from './_schemas.js';
 import { escapeMarkdownTableCell } from './_text.js';
 
 /**
@@ -49,34 +55,29 @@ const NO_RECORD_ERRMSG =
 
 /**
  * The form an element is checked and sent in: a PMID's canonical digits (#161),
- * the bare DOI a DOI link or `doi:` form names (#299), a PMCID as sent.
+ * a PMC ID as `PMC<digits>` (#329), the bare DOI a DOI link or `doi:` form
+ * names (#299).
  */
 function sentForm(id: string, idType: 'pmid' | 'pmcid' | 'doi'): string {
   switch (idType) {
     case 'pmid':
       return normalizePmid(id);
     case 'pmcid':
-      return id;
+      return normalizePmcid(id);
     case 'doi':
       return normalizeDoi(id);
   }
 }
 
 /**
- * The form the PMC ID Converter echoes an identifier in, so each element can be
- * matched to its answer: a PMID's canonical digits, a PMCID PMC-prefixed and
- * upper-cased, a DOI bare and lower-cased — DOIs are case-insensitive, and the
- * converter echoes one casing for DOIs that differ only in case.
+ * The key an element and the converter's echo of it share, so each element can
+ * be matched to its answer: the form it was sent in, a DOI lower-cased — DOIs
+ * are case-insensitive, and the converter echoes one casing for DOIs that
+ * differ only in case.
  */
 function matchKey(id: string, idType: 'pmid' | 'pmcid' | 'doi'): string {
-  switch (idType) {
-    case 'pmid':
-      return normalizePmid(id);
-    case 'pmcid':
-      return (/^\d+$/.test(id) ? `PMC${id}` : id).toUpperCase();
-    case 'doi':
-      return normalizeDoi(id).toLowerCase();
-  }
+  const sent = sentForm(id, idType);
+  return idType === 'doi' ? sent.toLowerCase() : sent;
 }
 
 export const convertIdsTool = tool('pubmed_convert_ids', {
@@ -94,7 +95,7 @@ export const convertIdsTool = tool('pubmed_convert_ids', {
       .min(1)
       .max(50)
       .describe(
-        'Article identifiers to convert — one identifier per element, all of the same type. Each element is checked against `idType` before the request: `doi` starts with "10." and carries a "/" ("10.1093/nar/gks1195"), or is a DOI link ("https://doi.org/10.1093/nar/gks1195", "http://dx.doi.org/…") or carries the "doi:" scheme ("doi:10.1093/nar/gks1195", a space after the colon allowed), each read as the bare DOI; `pmid` is digits ("23193287"); `pmcid` is digits with an optional "PMC" prefix ("PMC3531190" or "3531190"). No element may otherwise contain a comma or whitespace — a packed value like "23193287,37952131" is rejected, so split it across elements.',
+        'Article identifiers to convert — one identifier per element, all of the same type. Each element is checked against `idType` before the request: `doi` starts with "10." and carries a "/" ("10.1093/nar/gks1195"), or is a DOI link ("https://doi.org/10.1093/nar/gks1195", "http://dx.doi.org/…") or carries the "doi:" scheme ("doi:10.1093/nar/gks1195", a space after the colon allowed), each read as the bare DOI; `pmid` is digits ("23193287"); `pmcid` is digits with an optional "PMC" prefix in any case ("PMC3531190", "pmc3531190" or "3531190"). A PMID or PMC ID is read with leading zeros dropped ("0003531190" is PMC3531190). No element may otherwise contain a comma or whitespace — a packed value like "23193287,37952131" is rejected, so split it across elements.',
       ),
     idType: z
       .enum(['pmcid', 'pmid', 'doi'])
@@ -109,16 +110,23 @@ export const convertIdsTool = tool('pubmed_convert_ids', {
         z
           .object({
             requestedId: z.string().describe('The ID that was submitted'),
-            pmid: z.string().optional().describe('PubMed ID; absent if no mapping was found'),
+            pmid: z
+              .string()
+              .optional()
+              .describe(
+                'PubMed ID; absent if the article has none on record. A failed record (`errmsg` present) can carry the submitted PMID here, as sent to the converter with leading zeros dropped — an echo of the input, not a mapping.',
+              ),
             pmcid: z
               .string()
               .optional()
-              .describe('PubMed Central ID; absent if the article has no PMC copy'),
+              .describe(
+                'PubMed Central ID ("PMC" plus digits); absent if the article has no PMC copy. A failed record (`errmsg` present) can carry the submitted PMC ID here, as sent to the converter in that form with leading zeros dropped — an echo of the input, not a PMC copy.',
+              ),
             doi: z
               .string()
               .optional()
               .describe(
-                'Digital Object Identifier, cased as the PMC ID Converter reports it; absent if no DOI is on record. DOIs are case-insensitive by spec and no case normalization is applied here, so casing can differ from a Europe PMC-sourced `doi` — compare the two case-insensitively.',
+                'Digital Object Identifier, cased as the PMC ID Converter reports it; absent if no DOI is on record. DOIs are case-insensitive by spec and no case normalization is applied here, so casing can differ from a Europe PMC-sourced `doi` — compare the two case-insensitively. A failed record (`errmsg` present) can carry the submitted DOI here — an echo of the input, not a mapping.',
               ),
             errmsg: z
               .string()
@@ -153,46 +161,41 @@ export const convertIdsTool = tool('pubmed_convert_ids', {
     }
 
     // The converter parses `0023193287` as PMID 23193287 yet answers "not found
-    // in PMC" for it, so a PMID is sent in its canonical form (#161); it rejects
-    // a DOI link or `doi:` form outright, so a DOI is sent bare (#299).
-    const ids =
-      input.idType === 'pmcid'
-        ? input.ids
-        : [...new Set(input.ids.map((id) => sentForm(id, input.idType)))];
+    // in PMC" for it, and so for any zero-padded PMC ID, so a PMID or PMC ID is
+    // sent in its canonical form (#161, #329); it rejects a DOI link or `doi:`
+    // form outright, so a DOI is sent bare (#299). Each is sent once.
+    const ids = [...new Set(input.ids.map((id) => sentForm(id, input.idType)))];
     const raw = await getNcbiService().idConvert(ids, input.idType, {
       signal: ctx.signal,
       deadline,
     });
 
-    // NCBI returns pmid as a number in JSON — coerce all ID fields to strings
     const conversions = new Map<
       string,
       { pmid?: string; pmcid?: string; doi?: string; errmsg?: string }
     >();
     for (const r of raw) {
-      const requested = String(r['requested-id']);
-      let errmsg: string | undefined;
-      if (r.errmsg !== undefined) {
-        const original = String(r.errmsg);
-        if (PMC_NOT_FOUND_RE.test(original)) {
-          ctx.log.debug('Rewriting PMC-not-found errmsg', { requestedId: requested, original });
-          errmsg = PMC_NOT_FOUND_REWRITE;
-        } else {
-          errmsg = original;
-        }
+      const requested = r['requested-id'];
+      let { errmsg } = r;
+      if (errmsg !== undefined && PMC_NOT_FOUND_RE.test(errmsg)) {
+        ctx.log.debug('Rewriting PMC-not-found errmsg', {
+          requestedId: requested,
+          original: errmsg,
+        });
+        errmsg = PMC_NOT_FOUND_REWRITE;
       }
       conversions.set(matchKey(requested, input.idType), {
-        ...(r.pmid !== undefined && { pmid: String(r.pmid) }),
-        ...(r.pmcid !== undefined && { pmcid: String(r.pmcid) }),
-        ...(r.doi !== undefined && { doi: String(r.doi) }),
+        ...(r.pmid !== undefined && { pmid: r.pmid }),
+        ...(r.pmcid !== undefined && { pmcid: r.pmcid }),
+        ...(r.doi !== undefined && { doi: r.doi }),
         ...(errmsg !== undefined && { errmsg }),
       });
     }
 
-    // The converter answers a repeated identifier once and echoes the form it
-    // was sent in — PMC-prefixed, upper-cased, or with another element's DOI
-    // casing — so each element is matched to its answer by that key and
-    // reported under its own spelling. (#165)
+    // Elements that name one identifier share one answer, which echoes the form
+    // it was sent in — or another element's DOI casing — so each element is
+    // matched to its answer by that key and reported under its own spelling.
+    // (#165)
     const records = input.ids.map((requestedId) => ({
       requestedId,
       ...(conversions.get(matchKey(requestedId, input.idType)) ?? { errmsg: NO_RECORD_ERRMSG }),

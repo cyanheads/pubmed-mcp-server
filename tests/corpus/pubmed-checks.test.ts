@@ -164,8 +164,43 @@ describe('PubMed corpus invariants', () => {
         ),
       'investigator 0 affiliations is ["Kennedy Institute, Oxford."] in the source, [] returned',
     ],
+    [
+      'a different indexing method',
+      (s: string) => s.replace('IndexingMethod="Manual"', 'IndexingMethod="Curated"'),
+      'indexingMethod is "Curated" in the source, "Manual" returned',
+    ],
+    [
+      'an indexing method the source does not carry',
+      (s: string) => s.replace(' IndexingMethod="Manual"', ''),
+      'indexingMethod is undefined in the source, "Manual" returned',
+    ],
+    [
+      'a different publication status',
+      (s: string) =>
+        s.replace(
+          '<PublicationStatus>ppublish</PublicationStatus>',
+          '<PublicationStatus>aheadofprint</PublicationStatus>',
+        ),
+      'publicationStatus is "aheadofprint" in the source, "ppublish" returned',
+    ],
   ])('flag %s', (_case, mutate, problem) => {
     expect(checkPubmedInvariants({ ...input, source: mutate(input.source) })).toContain(problem);
+  });
+
+  it('flag a status content[] drops beside the record type', () => {
+    const text = input.articleSurfaces.text.replace(' · **Indexing Method:** Manual', '');
+    expect(text).not.toBe(input.articleSurfaces.text);
+    expect(
+      checkPubmedInvariants({ ...input, articleSurfaces: { ...input.articleSurfaces, text } }),
+    ).toContain('content[] does not show indexingMethod as structuredContent returns it');
+  });
+
+  it('flag a status content[] shows that structuredContent lacks', () => {
+    const { publicationStatus, ...article } = input.article;
+    expect(publicationStatus).toBe('ppublish');
+    expect(checkPubmedInvariants({ ...input, article })).toContain(
+      'content[] does not show publicationStatus as structuredContent returns it',
+    );
   });
 
   it('flag a tag and an entity left in the output', () => {

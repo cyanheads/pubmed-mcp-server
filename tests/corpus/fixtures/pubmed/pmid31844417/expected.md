@@ -23,7 +23,7 @@
 - [4] 5Department of Hematology, The First Hospital of Hunan University of Chinese Medicine, 95 Shaoshan Middle Road, Changsha City, 410007 Hunan Province China.
 
 **Journal:** Cellular & molecular biology letters, (Cell Mol Biol Lett), 2019, **24**, 66, pii: 66, eISSN 1689-1392
-**Record Type:** journal-article
+**Record Type:** journal-article · **Indexing Status:** MEDLINE · **Indexing Method:** Manual · **Publication Status:** epublish
 **Type:** Journal Article, Retracted Publication
 **Language:** eng
 **PMID:** 31844417

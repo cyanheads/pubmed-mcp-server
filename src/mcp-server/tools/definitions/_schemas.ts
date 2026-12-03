@@ -1,7 +1,8 @@
 /**
  * @fileoverview Shared Zod schemas reused across tool definitions, plus the
- * normalizer for the PMID form {@link pmidStringSchema} accepts. The DOI schemas
- * are built on the DOI rules in `src/services/doi.ts`.
+ * normalizers for the PMID and PMC ID forms {@link pmidStringSchema} and
+ * {@link pmcidStringSchema} accept. The DOI schemas are built on the DOI rules
+ * in `src/services/doi.ts`.
  * @module src/mcp-server/tools/definitions/_schemas
  */
 
@@ -45,6 +46,18 @@ export const pmcidStringSchema = z
     /^(?:PMC)?\d+$/i,
     'PMC ID must be digits, optionally prefixed with "PMC" (e.g. "PMC9575052" or "9575052"). Remove any whitespace or commas — provide each PMC ID separately.',
   );
+
+/**
+ * Canonical form of a PMC ID {@link pmcidStringSchema} accepted: `PMC` and the
+ * digits with leading zeros stripped the way {@link normalizePmid} strips them,
+ * `PMC0` for an all-zero ID. The PMC ID Converter answers any zero-padded form
+ * (`PMC0003531190`, `0003531190`) as not in PMC, while PMC EFetch reads one as
+ * the PMC ID it spells, so a handler sends, keys and reports a PMC ID in this
+ * form. (#170, #329)
+ */
+export function normalizePmcid(pmcid: string): string {
+  return `PMC${normalizePmid(pmcid.replace(/^PMC/i, ''))}`;
+}
 
 /**
  * The DOI pattern, with a `test` that decides the strings its source matches by

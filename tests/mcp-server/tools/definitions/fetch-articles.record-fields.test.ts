@@ -3,9 +3,10 @@
  * through the contract boundary on both surfaces: a collective author's own affiliation
  * (#212) and its investigators (#216), journal fields the record does not carry (#213), a
  * grant with no `GrantID` (#214), databank accessions (#257), the linking ISSN (#253),
- * text NCBI double-encodes (#255), and substances, languages, and the original-language
- * title (#295). The EFetch body runs through the production
- * response handler and article parser; only the NCBI service call is replaced.
+ * text NCBI double-encodes (#255), substances, languages, and the original-language
+ * title (#295), and the record's indexing and publication status (#327). The EFetch body
+ * runs through the production response handler and article parser; only the NCBI service
+ * call is replaced.
  * @module tests/mcp-server/tools/definitions/fetch-articles.record-fields.test
  */
 
@@ -15,6 +16,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readCommonMark } from '../../../_helpers.js';
 import {
   articleSetXml,
+  GENEREVIEWS_ALZHEIMER_CHAPTER_XML,
   GENEREVIEWS_CHAPTER_XML,
   parseArticleSetXml,
 } from '../../../services/ncbi/parsing/_book-fixtures.js';
@@ -25,6 +27,7 @@ import {
   R_AND_D_AFFILIATION_XML,
   R_AND_D_KEYWORD_XML,
 } from '../../../services/ncbi/parsing/_entity-fixtures.js';
+import { AHEAD_OF_PRINT_XML, withStatus } from '../../../services/ncbi/parsing/_status-fixtures.js';
 
 const mockEFetch = vi.fn();
 vi.mock('@/services/ncbi/ncbi-service.js', () => ({
@@ -687,5 +690,248 @@ describe('substances, languages and the original-language title (#295)', () => {
     expect(read).toContain('# 2,4-D [D000002]');
     // The record's own headings are h2, h3 and h4, and its only links its URLs.
     expect(read).not.toMatch(/⟨em⟩|⟨a href=y⟩|⟨heading_open h1⟩/);
+  });
+});
+
+describe("the record's indexing and publication status (#327)", () => {
+  interface StatusOut extends ArticleOut {
+    indexingMethod?: string;
+    indexingStatus?: string;
+    pmid?: string;
+    publicationStatus?: string;
+  }
+
+  /** PMID 31535829's own status values on a journal record. */
+  const DAPA_HF = withStatus(
+    '31535829',
+    '<MedlineCitation Status="MEDLINE" Owner="NLM" IndexingMethod="Manual">',
+    'ppublish',
+  );
+  /** PMID 43096737's own status values: not indexed for MEDLINE, so no IndexingMethod. */
+  const NOT_MEDLINE = withStatus(
+    '43096737',
+    '<MedlineCitation Status="PubMed-not-MEDLINE" Owner="NLM">',
+    'ppublish',
+  );
+
+  const statusOf = (article: StatusOut) => ({
+    indexingStatus: article.indexingStatus,
+    indexingMethod: article.indexingMethod,
+    publicationStatus: article.publicationStatus,
+  });
+  const recordTypeLines = (text: string) =>
+    text.split('\n').filter((line) => line.startsWith('**Record Type:**'));
+
+  it('returns MEDLINE, Manual and ppublish for PMID 31535829 on both surfaces', async () => {
+    stage(DAPA_HF);
+    const { article, text } = await fetchArticles('31535829');
+    expect(statusOf(article)).toStrictEqual({
+      indexingStatus: 'MEDLINE',
+      indexingMethod: 'Manual',
+      publicationStatus: 'ppublish',
+    });
+    expect(recordTypeLines(text)).toStrictEqual([
+      '**Record Type:** journal-article · **Indexing Status:** MEDLINE · **Indexing Method:** Manual · **Publication Status:** ppublish',
+    ]);
+  });
+
+  it('returns Publisher and aheadofprint for PMID 43055705, with no indexingMethod on either surface', async () => {
+    stage(AHEAD_OF_PRINT_XML);
+    const { article, text } = await fetchArticles('43055705');
+    const out = article as StatusOut;
+    expect(out.indexingStatus).toBe('Publisher');
+    expect(out.publicationStatus).toBe('aheadofprint');
+    expect(out).not.toHaveProperty('indexingMethod');
+    expect(recordTypeLines(text)).toStrictEqual([
+      '**Record Type:** journal-article · **Indexing Status:** Publisher · **Publication Status:** aheadofprint',
+    ]);
+    expect(text).not.toContain('Indexing Method');
+  });
+
+  it('returns PubMed-not-MEDLINE for PMID 43096737 with no indexingMethod, never an empty one', async () => {
+    stage(NOT_MEDLINE);
+    const { article, text } = await fetchArticles('43096737');
+    expect(article).not.toHaveProperty('indexingMethod');
+    expect(statusOf(article)).toStrictEqual({
+      indexingStatus: 'PubMed-not-MEDLINE',
+      indexingMethod: undefined,
+      publicationStatus: 'ppublish',
+    });
+    expect(recordTypeLines(text)).toStrictEqual([
+      '**Record Type:** journal-article · **Indexing Status:** PubMed-not-MEDLINE · **Publication Status:** ppublish',
+    ]);
+  });
+
+  it('returns ppublish and neither indexing field for the Bookshelf chapter PMID 20301340', async () => {
+    stage(GENEREVIEWS_ALZHEIMER_CHAPTER_XML);
+    const { article, text } = await fetchArticles('20301340');
+    expect((article as StatusOut).publicationStatus).toBe('ppublish');
+    expect(article).not.toHaveProperty('indexingStatus');
+    expect(article).not.toHaveProperty('indexingMethod');
+    expect(recordTypeLines(text)).toStrictEqual([
+      '**Record Type:** book-chapter · **Publication Status:** ppublish',
+    ]);
+    expect(text).not.toContain('Indexing');
+  });
+
+  it("renders each record's own values, and a record carrying none unchanged, in one response", async () => {
+    const BARE = withStatus('40000327', '<MedlineCitation Owner="NLM">', null);
+    stage(DAPA_HF, AHEAD_OF_PRINT_XML, BARE, GENEREVIEWS_ALZHEIMER_CHAPTER_XML);
+    const result = await runToolContract(fetchArticlesTool, {
+      pmids: ['31535829', '43055705', '40000327', '20301340'],
+    });
+    const { articles } = result.structuredContent as { articles: StatusOut[] };
+    expect(
+      articles.map((a) => [a.pmid, a.indexingStatus, a.indexingMethod, a.publicationStatus]),
+    ).toStrictEqual([
+      ['31535829', 'MEDLINE', 'Manual', 'ppublish'],
+      ['43055705', 'Publisher', undefined, 'aheadofprint'],
+      ['40000327', undefined, undefined, undefined],
+      ['20301340', undefined, undefined, 'ppublish'],
+    ]);
+    expect(articles[2]).not.toHaveProperty('indexingStatus');
+    expect(articles[2]).not.toHaveProperty('publicationStatus');
+
+    const text = result.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n');
+    expect(recordTypeLines(text)).toStrictEqual([
+      '**Record Type:** journal-article · **Indexing Status:** MEDLINE · **Indexing Method:** Manual · **Publication Status:** ppublish',
+      '**Record Type:** journal-article · **Indexing Status:** Publisher · **Publication Status:** aheadofprint',
+      '**Record Type:** journal-article',
+      '**Record Type:** book-chapter · **Publication Status:** ppublish',
+    ]);
+  });
+
+  it('renders status values that read as Markdown back as written', async () => {
+    stage(
+      withStatus(
+        '40000328',
+        '<MedlineCitation Status="*In*-Process_" Owner="NLM" IndexingMethod="[x](y)">',
+        '`aheadofprint`',
+      ),
+    );
+    const { article, text } = await fetchArticles('40000328');
+    expect(statusOf(article)).toStrictEqual({
+      indexingStatus: '*In*-Process_',
+      indexingMethod: '[x](y)',
+      publicationStatus: '`aheadofprint`',
+    });
+    expect(readCommonMark(text)).toContain(
+      '⟨strong⟩Record Type:⟨/strong⟩ journal-article · ⟨strong⟩Indexing Status:⟨/strong⟩ *In*-Process_ · ⟨strong⟩Indexing Method:⟨/strong⟩ [x](y) · ⟨strong⟩Publication Status:⟨/strong⟩ `aheadofprint`',
+    );
+  });
+
+  it('counts the three fields in the maxResponseCharacters size of their article', async () => {
+    stage(DAPA_HF);
+    const { article } = await fetchArticles('31535829');
+    const { indexingStatus, indexingMethod, publicationStatus, ...without } = article as StatusOut;
+    expect([indexingStatus, indexingMethod, publicationStatus]).toStrictEqual([
+      'MEDLINE',
+      'Manual',
+      'ppublish',
+    ]);
+
+    const result = await runToolContract(fetchArticlesTool, {
+      pmids: ['31535829'],
+      includeGrants: true,
+      maxResponseCharacters: JSON.stringify(without).length,
+    });
+    const structured = result.structuredContent as {
+      articles: unknown[];
+      deferred: { ids: string[]; nextDeferredCharacters: number };
+    };
+    expect(structured.articles).toStrictEqual([]);
+    expect(structured.deferred.ids).toStrictEqual(['31535829']);
+    expect(structured.deferred.nextDeferredCharacters).toBe(JSON.stringify(article).length);
+  });
+
+  it('leaves every pubmed_format_citations style for the ahead-of-print PMID 43055705 as it was', async () => {
+    const apa =
+      'Tadesse, A. (2026). Overview of Cardiac Cirrhosis. *JACC. Case Reports*, 111214. https://doi.org/10.1016/j.jaccas.2026.111214';
+    const mla =
+      'Tadesse, Abilo. "Overview of Cardiac Cirrhosis." *JACC. Case Reports*, 2026, p. 111214. https://doi.org/10.1016/j.jaccas.2026.111214.';
+    const bibtex = [
+      '@article{pmid43055705,',
+      '  author   = {{Tadesse}, Abilo},',
+      '  title    = {{Overview of Cardiac Cirrhosis}},',
+      '  journal  = {JACC. Case reports},',
+      '  year     = {2026},',
+      '  pages    = {111214},',
+      '  issn     = {2666-0849},',
+      '  doi      = {10.1016/j.jaccas.2026.111214},',
+      '  pmid     = {43055705},',
+      '  keywords = {{acute heart failure}, {atrial septal defect}, {echocardiography}, {mitral valve}, {right-sided catheterization}, {tricuspid valve}}',
+      '}',
+    ].join('\n');
+    const ris = [
+      'TY  - JOUR',
+      'AU  - Tadesse, Abilo',
+      'TI  - Overview of Cardiac Cirrhosis',
+      'JF  - JACC. Case reports',
+      'JO  - JACC Case Rep',
+      'PY  - 2026',
+      'SP  - 111214',
+      'SN  - 2666-0849',
+      'DO  - 10.1016/j.jaccas.2026.111214',
+      'AN  - 43055705',
+      'UR  - https://pubmed.ncbi.nlm.nih.gov/43055705/',
+      'KW  - acute heart failure',
+      'KW  - atrial septal defect',
+      'KW  - echocardiography',
+      'KW  - mitral valve',
+      'KW  - right-sided catheterization',
+      'KW  - tricuspid valve',
+      'ER  - ',
+    ].join('\n');
+    const vancouver =
+      'Tadesse A. Overview of Cardiac Cirrhosis. JACC Case Rep. 2026:111214. doi: 10.1016/j.jaccas.2026.111214';
+
+    stage(AHEAD_OF_PRINT_XML);
+    const result = await runToolContract(formatCitationsTool, {
+      pmids: ['43055705'],
+      format: ['apa', 'mla', 'bibtex', 'ris', 'vancouver'],
+    });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toStrictEqual({
+      citations: [
+        {
+          pmid: '43055705',
+          title: 'Overview of Cardiac Cirrhosis.',
+          citations: { apa, mla, bibtex, ris, vancouver },
+        },
+      ],
+      totalSubmitted: 1,
+      totalFormatted: 1,
+    });
+    expect(result.content).toStrictEqual([
+      {
+        type: 'text',
+        text: [
+          '# PubMed Citations',
+          '**Formatted:** 1/1',
+          '',
+          '## PMID 43055705',
+          '**Overview of Cardiac Cirrhosis.**',
+          '',
+          '### APA',
+          apa,
+          '',
+          '### MLA',
+          mla,
+          '',
+          '### BIBTEX',
+          '```bibtex',
+          bibtex,
+          '```',
+          '',
+          '### RIS',
+          '```ris',
+          ris,
+          '```',
+          '',
+          '### VANCOUVER',
+          vancouver,
+        ].join('\n'),
+      },
+    ]);
   });
 });

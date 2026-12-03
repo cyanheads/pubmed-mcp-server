@@ -1950,7 +1950,7 @@ describe('fetchArticlesTool investigators (issue #216)', () => {
     const { structured, text } = await call(['40000216']);
 
     expect(JSON.stringify(structured)).toBe(
-      '{"articles":[{"recordType":"journal-article","pmid":"40000216","title":"A Consortium Trial.","affiliations":["Big Data Institute, Oxford.","Translational Gastroenterology Unit, Oxford."],"authors":[{"lastName":"Ali","firstName":"Sharib","initials":"S","affiliationIndices":[0]},{"collectiveName":"TGU Investigators","affiliationIndices":[1]}],"journalInfo":{"title":"Journal of Consortia","volume":"12","publicationDate":{"year":"2024"}},"pubmedUrl":"https://pubmed.ncbi.nlm.nih.gov/40000216/","publicationTypes":["Journal Article"]}],"totalReturned":1}',
+      '{"articles":[{"recordType":"journal-article","pmid":"40000216","indexingStatus":"MEDLINE","title":"A Consortium Trial.","affiliations":["Big Data Institute, Oxford.","Translational Gastroenterology Unit, Oxford."],"authors":[{"lastName":"Ali","firstName":"Sharib","initials":"S","affiliationIndices":[0]},{"collectiveName":"TGU Investigators","affiliationIndices":[1]}],"journalInfo":{"title":"Journal of Consortia","volume":"12","publicationDate":{"year":"2024"}},"pubmedUrl":"https://pubmed.ncbi.nlm.nih.gov/40000216/","publicationTypes":["Journal Article"]}],"totalReturned":1}',
     );
     expect(text).toBe(
       [
@@ -1968,7 +1968,7 @@ describe('fetchArticlesTool investigators (issue #216)', () => {
         '- [1] Translational Gastroenterology Unit, Oxford.',
         '',
         '**Journal:** Journal of Consortia, 2024, **12**',
-        '**Record Type:** journal-article',
+        '**Record Type:** journal-article · **Indexing Status:** MEDLINE',
         '**Type:** Journal Article',
         '**PMID:** 40000216',
         '**PubMed:** <https://pubmed.ncbi.nlm.nih.gov/40000216/>',

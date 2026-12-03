@@ -23,7 +23,7 @@
 - [2] Department of Pathology, David Geffen School of Medicine, University of California, Los Angeles, Los Angeles, CA, United States.
 
 **Journal:** Frontiers in pediatrics, (Front Pediatr), 2021, **9**, 662953, pii: 662953, ISSN 2296-2360
-**Record Type:** journal-article
+**Record Type:** journal-article · **Indexing Status:** PubMed-not-MEDLINE · **Publication Status:** epublish
 **Type:** Journal Article
 **Language:** eng
 **PMID:** 34026693

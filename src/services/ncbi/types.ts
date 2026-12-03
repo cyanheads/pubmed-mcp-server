@@ -311,6 +311,12 @@ export interface XmlChemicalList {
 }
 
 export interface XmlMedlineCitation {
+  /**
+   * How NLM assigned the MeSH terms: `Manual`, `Curated` or `Automated`. Absent,
+   * not empty, on a citation NLM has not indexed (`Publisher`, `In-Process`,
+   * `In-Data-Review`, `PubMed-not-MEDLINE`). (#327)
+   */
+  '@_IndexingMethod'?: string;
   '@_Owner'?: string; // e.g., 'NLM', 'NASA', 'PIP', 'KIE', 'HSR', 'HMD', 'NOTNLM'
   '@_Status'?: string; // e.g., 'MEDLINE', 'PubMed-not-MEDLINE', 'In-Data-Review', 'In-Process', 'Publisher', 'Completed'
   Article?: XmlArticle;
@@ -633,6 +639,17 @@ export interface ParsedArticle {
   doi?: string;
   grantList?: ParsedGrant[];
   /**
+   * `MedlineCitation/@IndexingMethod` verbatim (`Manual`, `Curated`, `Automated`).
+   * Absent on a citation NLM has not indexed, where NCBI omits the attribute, and on
+   * Bookshelf records, which have no `MedlineCitation`. Never defaulted. (#327)
+   */
+  indexingMethod?: string;
+  /**
+   * `MedlineCitation/@Status` verbatim (`MEDLINE`, `PubMed-not-MEDLINE`, `Publisher`,
+   * `In-Process`, `In-Data-Review`, …), an open set. Absent on Bookshelf records. (#327)
+   */
+  indexingStatus?: string;
+  /**
    * Every `InvestigatorList` entry, lists flattened in upstream order, uncapped.
    * Set only when requested and the record carries at least one; journal
    * articles only, as a Bookshelf record's list is never read. (#216)
@@ -652,6 +669,12 @@ export interface ParsedArticle {
   meshTerms?: ParsedMeshTerm[];
   pmcId?: string;
   pmid: string;
+  /**
+   * `PubmedData/PublicationStatus` verbatim, or `PubmedBookData/PublicationStatus`
+   * on a Bookshelf record (`ppublish`, `epublish`, `aheadofprint`), an open set.
+   * Absent when NCBI supplies none. (#327)
+   */
+  publicationStatus?: string;
   publicationTypes?: string[];
   /** Discriminator — read this, never the title or `publicationTypes`. */
   recordType: ParsedRecordType;
@@ -1188,7 +1211,11 @@ export interface IdConvertRecord {
   errmsg?: string;
   /** PubMed Central ID (e.g., "PMC1234567") */
   pmcid?: string;
-  /** PubMed ID (numeric string) */
+  /**
+   * PubMed ID as its exact digits. The converter sends it as a JSON number;
+   * `NcbiService.idConvert` keeps the number's source text, so a PMID past
+   * 2^53 is never rounded.
+   */
   pmid?: string;
   /** The ID that was originally requested */
   'requested-id': string;

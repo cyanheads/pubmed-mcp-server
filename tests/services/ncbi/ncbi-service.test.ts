@@ -2453,6 +2453,85 @@ describe('NcbiService.idConvert', () => {
     });
     expect(mockApiClient.makeExternalRequest).not.toHaveBeenCalled();
   });
+
+  describe('the PMID a record carries (issue #322)', () => {
+    /**
+     * Live ID Converter bodies, verbatim. The converter writes `pmid` as a JSON
+     * number carrying every digit of the PMID; every other field is a string.
+     */
+    const PMID_BODY =
+      '{"status":"ok","response-date":"2026-12-03 06:59:07","request":{"warnings":["query param `email` is missing."],"format":"json","idtype":"pmid","ids":["23193287","9007199254740993","10000000000000000000000","99999999999"],"tool":"pubmed-mcp-server","echo":"ids=23193287%2C9007199254740993%2C10000000000000000000000%2C99999999999&idtype=pmid&format=json&tool=pubmed-mcp-server","versions":"no","showaiid":"no"},"records":[{"doi":"10.1093/nar/gks1195","pmcid":"PMC3531190","pmid":23193287,"requested-id":"23193287"},{"pmid":9007199254740993,"requested-id":"9007199254740993","status":"error","errmsg":"Identifier not found in PMC"},{"pmid":10000000000000000000000,"requested-id":"10000000000000000000000","status":"error","errmsg":"Identifier not found in PMC"},{"pmid":99999999999,"requested-id":"99999999999","status":"error","errmsg":"Identifier not found in PMC"}]}';
+    const PMCID_BODY =
+      '{"status":"ok","response-date":"2026-12-03 07:00:35","request":{"format":"json","idtype":"pmcid","ids":["PMC3531190","PMC0003531190"],"versions":"no","showaiid":"no"},"records":[{"doi":"10.1093/nar/gks1195","pmcid":"PMC3531190","pmid":23193287,"requested-id":"PMC3531190"},{"pmcid":"PMC0003531190","requested-id":"PMC0003531190","status":"error","errmsg":"Identifier not found in PMC"}]}';
+    const PMCID_MISS_BODY =
+      '{"status":"ok","response-date":"2026-12-03 07:00:53","request":{"format":"json","idtype":"pmcid","ids":["PMC10000000000000000000000","PMC99999999"],"versions":"no","showaiid":"no"},"records":[{"pmcid":"PMC10000000000000000000000","requested-id":"PMC10000000000000000000000","status":"error","errmsg":"Identifier not found in PMC"},{"pmcid":"PMC99999999","requested-id":"PMC99999999","status":"error","errmsg":"Identifier not found in PMC"}]}';
+    const DOI_BODY =
+      '{"status":"ok","response-date":"2026-12-03 07:01:11","request":{"format":"json","idtype":"doi","ids":["10.1093/nar/gks1195","10.9999/no-such-doi-322"],"versions":"no","showaiid":"no"},"records":[{"doi":"10.1093/nar/gks1195","pmcid":"PMC3531190","pmid":23193287,"requested-id":"10.1093/nar/gks1195"},{"doi":"10.9999/no-such-doi-322","requested-id":"10.9999/no-such-doi-322","status":"error","errmsg":"Identifier not found in PMC"}]}';
+
+    async function convert(body: string, ids: string[], idType: 'pmid' | 'pmcid' | 'doi') {
+      const { service, mockApiClient } = createIdConvertService();
+      (mockApiClient.makeExternalRequest as ReturnType<typeof vi.fn>).mockResolvedValue(body);
+      return await service.idConvert(ids, idType);
+    }
+
+    it('adds no PMID to a record the converter sent without one, and keeps every other field as sent', async () => {
+      expect(
+        await convert(PMCID_MISS_BODY, ['PMC10000000000000000000000', 'PMC99999999'], 'pmcid'),
+      ).toEqual([
+        {
+          pmcid: 'PMC10000000000000000000000',
+          'requested-id': 'PMC10000000000000000000000',
+          status: 'error',
+          errmsg: 'Identifier not found in PMC',
+        },
+        {
+          pmcid: 'PMC99999999',
+          'requested-id': 'PMC99999999',
+          status: 'error',
+          errmsg: 'Identifier not found in PMC',
+        },
+      ]);
+
+      const [hit, miss] = await convert(
+        DOI_BODY,
+        ['10.1093/nar/gks1195', '10.9999/no-such-doi-322'],
+        'doi',
+      );
+      expect(hit).toMatchObject({
+        doi: '10.1093/nar/gks1195',
+        pmcid: 'PMC3531190',
+        'requested-id': '10.1093/nar/gks1195',
+      });
+      expect(miss).toEqual({
+        doi: '10.9999/no-such-doi-322',
+        'requested-id': '10.9999/no-such-doi-322',
+        status: 'error',
+        errmsg: 'Identifier not found in PMC',
+      });
+    });
+
+    it('returns each PMID as the digits the converter sent, past 2^53 too', async () => {
+      const ids = ['23193287', '9007199254740993', '10000000000000000000000', '99999999999'];
+      const records = await convert(PMID_BODY, ids, 'pmid');
+
+      // A plain parse reads these as 23193287, 9007199254740992, 1e+22, 99999999999.
+      expect(records.map((r) => r.pmid)).toEqual(ids);
+      expect(records.map((r) => r['requested-id'])).toEqual(ids);
+    });
+
+    it('returns the PMID of a PMCID or DOI lookup as its digits', async () => {
+      const [pmcidHit, pmcidMiss] = await convert(
+        PMCID_BODY,
+        ['PMC3531190', 'PMC0003531190'],
+        'pmcid',
+      );
+      const [doiHit] = await convert(DOI_BODY, ['10.1093/nar/gks1195'], 'doi');
+
+      expect(pmcidHit?.pmid).toBe('23193287');
+      expect(doiHit?.pmid).toBe('23193287');
+      expect(pmcidMiss).not.toHaveProperty('pmid');
+    });
+  });
 });
 
 describe('NcbiService retry behavior', () => {

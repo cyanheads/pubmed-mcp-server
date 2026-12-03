@@ -229,21 +229,25 @@ function idConvert(url: URL): Response {
       : idType === 'pmcid'
         ? id.toUpperCase()
         : id;
-  const records = [...new Set(ids.map(echoOf))].flatMap((echo) => {
+  const records = [...new Set(ids.map(echoOf))].flatMap((echo): Record<string, unknown>[] => {
     const entry = converter.get(echo.toLowerCase());
     if (entry === null) return [];
     if (entry?.pmcid) return [{ ...entry, 'requested-id': echo }];
     return [
       {
         ...(entry ?? {}),
-        ...(idType === 'pmid' ? { pmid: Number(echo) } : { [idType]: echo }),
+        ...(idType === 'pmid' ? { pmid: asUid(echo) } : { [idType]: echo }),
         'requested-id': echo,
         status: 'error',
         errmsg: 'Identifier not found in PMC',
       },
     ];
   });
-  return Response.json({ status: 'ok', records });
+  // The live converter writes `pmid` as a JSON number carrying every digit of
+  // the PMID, past 2^53 too: the stub holds it as digits and unquotes them.
+  return new Response(
+    JSON.stringify({ status: 'ok', records }).replace(/"pmid":"(\d+)"/g, '"pmid":$1'),
+  );
 }
 
 const EMPTY_ID_LIST =
@@ -699,6 +703,38 @@ describe('pmids routing', () => {
     expect(result.articles.map((a) => [a.viaSource, a.pmcId])).toEqual([['pmc', 'PMC3531190']]);
     expect(result.unavailable).toBeUndefined();
     expect(pmcEfetchIds()).toEqual(['3531190']);
+  });
+
+  it('places the converter’s answer on a PMID past 2^53 and works that PMID alone down the chain (#322)', async () => {
+    const pmids = ['10000000000000000000000', '9007199254740993'];
+    const { result, text } = await fetchFulltext({ pmids });
+
+    expect(result.unavailable).toEqual(
+      pmids.map((id) => ({
+        id,
+        idType: 'pmid',
+        reason: 'not-found',
+        triedTiers: [
+          { tier: 'pmc', outcome: 'not-attempted', detail: 'PMID has no PMC counterpart' },
+          { tier: 'europepmc', outcome: 'miss' },
+          { tier: 'unpaywall', outcome: 'no-doi' },
+        ],
+      })),
+    );
+    for (const pmid of pmids) {
+      expect(text).toContain(
+        `- [pmid] ${pmid} — not-found\n  chain: pmc:not-attempted (PMID has no PMC counterpart) → europepmc:miss → unpaywall:no-doi`,
+      );
+    }
+    // Only the PMIDs sent reach Europe PMC and the PubMed DOI lookup, never one
+    // a rounded `pmid` names (`1e+22`, 9007199254740992).
+    const pubmedEfetchIds = requests()
+      .filter((u) => u.pathname.endsWith('/efetch.fcgi') && u.searchParams.get('db') === 'pubmed')
+      .flatMap((u) => (u.searchParams.get('id') ?? '').split(','));
+    expect(epmcQueries().toSorted()).toEqual(
+      pmids.map((pmid) => `EXT_ID:${pmid} AND SRC:MED`).toSorted(),
+    );
+    expect(pubmedEfetchIds.toSorted()).toEqual(pmids.toSorted());
   });
 });
 

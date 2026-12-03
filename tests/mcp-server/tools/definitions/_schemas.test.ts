@@ -1,8 +1,9 @@
 /**
  * @fileoverview Tests for the identifier schemas and normalizers shared by the
- * tool definitions: the PMID normalizer (#161), the DOI schema the DOI-taking
- * tools validate with, and the DOI link and `doi:` reading (`normalizeDoi`, from
- * `src/services/doi.ts`) that `doiInputSchema` applies before it (#299).
+ * tool definitions: the PMID and PMC ID normalizers (#161, #170, #329), the DOI
+ * schema the DOI-taking tools validate with, and the DOI link and `doi:` reading
+ * (`normalizeDoi`, from `src/services/doi.ts`) that `doiInputSchema` applies
+ * before it (#299).
  * @module tests/mcp-server/tools/definitions/_schemas.test
  */
 
@@ -151,6 +152,46 @@ describe('normalizePmid', () => {
         expect(schemas.normalizePmid(normalized)).toBe(normalized);
       }),
       { seed: 161 },
+    );
+  });
+});
+
+describe('normalizePmcid (#170, #329)', () => {
+  it.each([
+    ['PMC3531190', 'PMC3531190'],
+    ['pmc3531190', 'PMC3531190'],
+    ['Pmc3531190', 'PMC3531190'],
+    ['3531190', 'PMC3531190'],
+    ['PMC0003531190', 'PMC3531190'],
+    ['pmc0003531190', 'PMC3531190'],
+    ['0003531190', 'PMC3531190'],
+    ['PMC0', 'PMC0'],
+    ['PMC000', 'PMC0'],
+    ['pmc000', 'PMC0'],
+    ['000', 'PMC0'],
+    ['0', 'PMC0'],
+    ['PMC10', 'PMC10'],
+    ['PMC0100', 'PMC100'],
+    ['PMC10000000000000000000000', 'PMC10000000000000000000000'],
+  ])('normalizes %s to %s', (input, expected) => {
+    expect(schemas.normalizePmcid(input)).toBe(expected);
+  });
+
+  it('returns PMC and the canonical decimal form of the number any accepted PMC ID spells', () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom('', 'PMC', 'pmc', 'Pmc', 'pMc'),
+        fc.stringMatching(/^\d{1,30}$/),
+        (prefix, digits) => {
+          const pmcid = `${prefix}${digits}`;
+          expect(schemas.pmcidStringSchema.safeParse(pmcid).success).toBe(true);
+          const normalized = schemas.normalizePmcid(pmcid);
+          expect(normalized).toBe(`PMC${BigInt(digits).toString()}`);
+          expect(schemas.pmcidStringSchema.safeParse(normalized).success).toBe(true);
+          expect(schemas.normalizePmcid(normalized)).toBe(normalized);
+        },
+      ),
+      { seed: 329 },
     );
   });
 });

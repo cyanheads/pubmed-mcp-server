@@ -634,10 +634,18 @@ export function parseFullArticle(
   const dataBanks = extractDataBanks(article?.DataBankList);
   const languages = extractLanguages(article?.Language);
   const vernacularTitle = getDecodedText(article?.VernacularTitle) || undefined;
+  // Verbatim, and absent when NCBI omits them: `IndexingMethod` is missing
+  // altogether on a citation NLM has not indexed, never empty. (#327)
+  const indexingStatus = getOptionalAttribute(medlineCitation, 'Status');
+  const indexingMethod = getOptionalAttribute(medlineCitation, 'IndexingMethod');
+  const publicationStatus = getOptionalText(xmlArticle.PubmedData?.PublicationStatus);
 
   return {
     recordType: 'journal-article',
     pmid: extractPmid(medlineCitation) ?? '',
+    ...(indexingStatus !== undefined && { indexingStatus }),
+    ...(indexingMethod !== undefined && { indexingMethod }),
+    ...(publicationStatus !== undefined && { publicationStatus }),
     title: getDecodedText(article?.ArticleTitle),
     ...(vernacularTitle !== undefined && { vernacularTitle }),
     ...(languages.length > 0 && { languages }),
@@ -804,12 +812,15 @@ export function parseFullBookArticle(xmlBookArticle: XmlPubmedBookArticle): Pars
   const doi =
     findArticleId(bookDocument?.ArticleIdList, 'doi') ??
     findArticleId(xmlBookArticle.PubmedBookData?.ArticleIdList, 'doi');
+  // A Bookshelf record has no `MedlineCitation`, so no indexing status or method. (#327)
+  const publicationStatus = getOptionalText(xmlBookArticle.PubmedBookData?.PublicationStatus);
 
   const title = chapterTitle ?? book.title;
 
   return {
     recordType: chapterTitle ? 'book-chapter' : 'book',
     pmid: getText(bookDocument?.PMID),
+    ...(publicationStatus !== undefined && { publicationStatus }),
     ...(title !== undefined && { title }),
     ...(vernacularTitle !== undefined && { vernacularTitle }),
     ...(languages.length > 0 && { languages }),

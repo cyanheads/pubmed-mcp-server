@@ -28,7 +28,7 @@
 - [5] Department of Internal Medicine, Division of Nephrology, University Medical Center Groningen, Groningen, 9700 RB, the Netherlands.
 
 **Journal:** Amino acids, (Amino Acids), 2024 Jun 13, **56**(1), 42, pii: 42, eISSN 1438-2199
-**Record Type:** journal-article
+**Record Type:** journal-article · **Indexing Status:** MEDLINE · **Indexing Method:** Curated · **Publication Status:** epublish
 **Type:** Journal Article, Comparative Study
 **Language:** eng
 **PMID:** 38869518
