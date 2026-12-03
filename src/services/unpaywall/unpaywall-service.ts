@@ -77,7 +77,10 @@ export class UnpaywallService {
     // `response.status === 404` / `=== 422` checks the API actually returns
     // arrive as `McpError(NotFound)` / `McpError(ValidationError)` here, not as
     // a response object. Translate those into the documented `no-oa` outcomes
-    // before falling back to the service-unavailable wrap.
+    // before falling back to the service-unavailable wrap. The 422 is matched by
+    // its status: `fetchWithTimeout` also throws `ValidationError` for a redirect
+    // chain it refuses (a loop, a hop off HTTP), a failed lookup that says nothing
+    // about the DOI.
     let response: Response;
     try {
       response = await fetchWithTimeout(url, request.timeoutMs, ctx, {
@@ -90,7 +93,7 @@ export class UnpaywallService {
         if (error.code === JsonRpcErrorCode.NotFound) {
           return { kind: 'no-oa', reason: 'DOI unknown to Unpaywall' };
         }
-        if (error.code === JsonRpcErrorCode.ValidationError) {
+        if (error.code === JsonRpcErrorCode.ValidationError && error.data?.status === 422) {
           return { kind: 'no-oa', reason: 'Invalid DOI format' };
         }
       }

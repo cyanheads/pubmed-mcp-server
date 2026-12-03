@@ -345,18 +345,34 @@ async function openAlexProvider(
 }
 
 /**
+ * Codes a later call can clear: the framework's transient set. Its `defaultIsTransient`
+ * is not used, since it also refuses a pacer shed and a caller-side deadline, which
+ * its own retry loop must not repeat but a later call can.
+ */
+const RETRYABLE_CODES = new Set<JsonRpcErrorCode>([
+  JsonRpcErrorCode.ServiceUnavailable,
+  JsonRpcErrorCode.Timeout,
+  JsonRpcErrorCode.RateLimited,
+]);
+
+/**
  * Record a coverage-fallback failure with its declared reason. A provider off by
  * configuration never recovers on retry; one the deadline never reached is reached
- * by a new call, which starts a deadline of its own; a failure with no declared
- * reason is treated as transient, matching how the fully-failed chain reports one,
- * unless the error itself says a retry cannot succeed (`data.retryable: false`).
+ * by a new call, which starts a deadline of its own. A failure with no declared
+ * reason is retryable when its code is one a later call can clear and the error
+ * does not say otherwise (`data.retryable: false`); any other code — a redirect
+ * chain `fetchWithTimeout` refused, a rejected request — would only repeat. A
+ * failure that is not an `McpError` is treated as transient.
  */
 function coverageFailureFrom(provider: 'europepmc' | 'openalex', err: unknown): CoverageFailure {
   const { reason } = attemptFrom(provider, err);
   if (reason === PROVIDER_DISABLED) return { provider, reason, retryable: false };
   if (reason === NOT_REACHED) return { provider, reason, retryable: true };
   const retryable =
-    RETRYABLE_BY_REASON.get(reason) ?? !(err instanceof McpError && err.data?.retryable === false);
+    RETRYABLE_BY_REASON.get(reason) ??
+    (err instanceof McpError
+      ? err.data?.retryable !== false && RETRYABLE_CODES.has(err.code)
+      : true);
   return { provider, reason, retryable };
 }
 

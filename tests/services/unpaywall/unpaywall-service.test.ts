@@ -152,7 +152,9 @@ describe('UnpaywallService.resolve', () => {
 
   it('returns `no-oa` when Unpaywall returns 422 for an invalid DOI format', async () => {
     mockFetchWithTimeout.mockRejectedValue(
-      new McpError(JsonRpcErrorCode.ValidationError, 'Fetch failed for ...; Status: 422'),
+      new McpError(JsonRpcErrorCode.ValidationError, 'Fetch failed for ...; Status: 422', {
+        status: 422,
+      }),
     );
     const service = new UnpaywallService('oa@example.com', 20000);
 
@@ -208,6 +210,63 @@ describe('UnpaywallService.resolve', () => {
         reason: 'unpaywall_unreachable',
         doi: '10.1000/example',
       },
+    });
+  });
+});
+
+/**
+ * `resolve` over the framework's own `fetchWithTimeout` and a stubbed `fetch`, so the
+ * errors it classifies are the ones the framework actually throws. A 422 is Unpaywall
+ * refusing the DOI; a `ValidationError` from the redirect chain itself (a loop, or a
+ * hop to a non-HTTP target) is a failed lookup, not an answer about the DOI.
+ */
+describe('UnpaywallService.resolve over fetchWithTimeout', () => {
+  const DOI = '10.1000/example';
+  const LOOKUP_URL = 'https://api.unpaywall.org/v2/10.1000%2Fexample?email=oa%40example.com';
+  const fetchStub = vi.fn<typeof fetch>();
+  const resolve = () => new UnpaywallService('oa@example.com', 20000).resolve(DOI);
+
+  beforeEach(() => {
+    fetchStub.mockReset();
+    mockFetchWithTimeout.mockReset();
+    mockFetchWithTimeout.mockImplementation(realFetchWithTimeout);
+    vi.stubGlobal('fetch', fetchStub);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('returns `no-oa` for an HTTP 422', async () => {
+    fetchStub.mockResolvedValue(
+      new Response('{"message":"invalid doi"}', {
+        status: 422,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+
+    await expect(resolve()).resolves.toEqual({ kind: 'no-oa', reason: 'Invalid DOI format' });
+  });
+
+  it('fails as unpaywall_unreachable, not an invalid DOI, when the lookup redirects in a loop', async () => {
+    fetchStub.mockImplementation(async () => Response.redirect(LOOKUP_URL, 302));
+
+    await expect(resolve()).rejects.toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      data: { reason: 'unpaywall_unreachable', doi: DOI },
+      cause: { code: JsonRpcErrorCode.ValidationError, data: { reason: 'too_many_redirects' } },
+    });
+  });
+
+  it('fails as unpaywall_unreachable, not an invalid DOI, when the lookup redirects off HTTP', async () => {
+    fetchStub.mockResolvedValue(
+      new Response(null, { status: 302, headers: { location: 'ftp://api.unpaywall.org/v2/x' } }),
+    );
+
+    await expect(resolve()).rejects.toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      data: { reason: 'unpaywall_unreachable', doi: DOI },
+      cause: { code: JsonRpcErrorCode.ValidationError, data: { reason: 'invalid_url' } },
     });
   });
 });

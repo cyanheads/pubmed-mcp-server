@@ -1562,6 +1562,93 @@ describe('findRelatedTool', () => {
       expect(String(enrichment.notice)).not.toContain('Retry after a brief delay');
     });
 
+    /**
+     * A reason-less failure that a later call can clear stays retryable even where the
+     * framework's own retry loop would not repeat it: a pacer shed asks the caller to
+     * wait and call again, and a caller-side deadline leaves a later call its own.
+     */
+    it.each([
+      [
+        'a shed request queue',
+        new McpError(JsonRpcErrorCode.RateLimited, 'queue full', {
+          reason: 'pacer_shed',
+          retryAfter: 2,
+        }),
+        'pacer_shed',
+      ],
+      [
+        'a caller-side deadline',
+        new McpError(JsonRpcErrorCode.Timeout, 'caller deadline', {
+          errorSource: 'FetchSignalTimeout',
+        }),
+        'timed_out',
+      ],
+    ])('keeps %s retryable', async (_label, failure, reason) => {
+      mockEpmcReferences.mockResolvedValue({
+        pmids: [],
+        totalCount: 0,
+        hitCount: 0,
+        droppedNoPmid: 0,
+      });
+      mockOaReferences.mockRejectedValue(failure);
+
+      const ctx = createMockContext({ errors: findRelatedTool.errors });
+      await findRelatedTool.handler(findRelatedTool.input.parse(referencesInput), ctx);
+
+      expect(getEnrichment(ctx).coverageFailures).toEqual([
+        { provider: 'openalex', reason, retryable: true },
+      ]);
+    });
+
+    /**
+     * `fetchWithTimeout` follows redirects itself and fails a chain it refuses with a
+     * code outside the transient set — a loop as `ValidationError`
+     * (`too_many_redirects`), a 3xx with no `Location` as `InvalidRequest` — which a
+     * retry would only repeat. Real Europe PMC service behind the stubbed fetch.
+     */
+    it.each([
+      [
+        'a redirect loop',
+        (input: string | URL | Request) => Response.redirect(String(input), 302),
+        'too_many_redirects',
+      ],
+      [
+        'a redirect with no Location',
+        () => new Response(null, { status: 302 }),
+        'unclassified_error',
+      ],
+    ])('reports %s on a fallback as not retryable', async (_label, answer, reason) => {
+      await useRealEuropePmcService();
+      mockOaReferences.mockResolvedValue({
+        pmids: [],
+        totalCount: 0,
+        droppedNoPmid: 0,
+        reachCapped: false,
+      });
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation((input) => Promise.resolve(answer(input)));
+
+      try {
+        const result = await runToolContract(findRelatedTool, referencesInput);
+
+        const structured = result.structuredContent as {
+          coverageFailures?: Array<{ provider: string; reason: string; retryable: boolean }>;
+          notice?: string;
+        };
+        expect(structured.coverageFailures).toEqual([
+          { provider: 'europepmc', reason, retryable: false },
+        ]);
+        expect(structured.notice).not.toContain('Retry after a brief delay');
+        const text = textBlocks(result.content as ContentBlock[])
+          .map((b) => b.text)
+          .join('\n');
+        expect(text).toContain(`Europe PMC (${reason}, not retryable)`);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
     describe('whether a retry can reach each failed fallback (issue #318)', () => {
       const epmcUnreachable = new McpError(JsonRpcErrorCode.ServiceUnavailable, 'EPMC down', {
         reason: 'europepmc_unreachable',
