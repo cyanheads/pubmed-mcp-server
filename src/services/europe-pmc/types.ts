@@ -4,7 +4,7 @@
  * publishes full text for (`epmcFullTextId`), where each result type keeps
  * the journal name (`epmcJournal`), a preprint's server (`epmcPreprintServer`),
  * and the links between a preprint and its published version
- * (`epmcVersionLinks`, over the type-filtered `epmcCommentCorrections`).
+ * (`epmcVersionLinks`).
  *
  * See https://europepmc.org/RestfulWebService for the full API. We use the
  * search endpoint (`/webservices/rest/search`, or `/webservices/rest/searchPOST`
@@ -52,8 +52,8 @@ export interface EuropePmcSearchHit {
   citedByCount?: number;
   /**
    * The record's links to related records — preprint and published versions,
-   * errata, retractions, comments. `core` results only. Read through
-   * {@link epmcCommentCorrections}.
+   * errata, retractions, comments. `core` results only. The preprint links are
+   * read through {@link epmcVersionLinks}.
    */
   commentCorrectionList?: {
     commentCorrection?: EuropePmcCommentCorrection[] | EuropePmcCommentCorrection;
@@ -150,35 +150,40 @@ export interface EuropePmcCommentCorrection {
   type: string;
 }
 
-/** A `commentCorrectionList` entry as the tools return it. */
-export interface EuropePmcRecordLink<T extends string = string> {
+/** The `commentCorrectionList` entry types that link a preprint and its published version. */
+export const EPMC_VERSION_LINK_TYPES = ['Preprint of', 'Preprint in'] as const;
+
+/** A `versionLinks` entry as the tools return it. */
+export interface EuropePmcVersionLink {
   /** The linked record's Europe PMC id — with `source`, a `pubmed_europepmc_fetch` address. */
   epmcId: string;
   note?: string;
   reference?: string;
   source: string;
-  type: T;
+  type: (typeof EPMC_VERSION_LINK_TYPES)[number];
 }
 
-/** The `commentCorrectionList` entry types that link a preprint and its published version. */
-export const EPMC_VERSION_LINK_TYPES = ['Preprint of', 'Preprint in'] as const;
+const VERSION_LINK_TYPES: ReadonlySet<string> = new Set(EPMC_VERSION_LINK_TYPES);
 
 /**
- * A hit's `commentCorrectionList` entries of the named types, in Europe PMC's
- * order, as {@link EuropePmcRecordLink}s with `reference` and `note` as display
- * text: Europe PMC breaks and indents a long `reference`
- * (`"…communications. \n    2026 Nov;844:154897"`), and the break collapses to
- * one space. Every captured list was an array, one-entry lists included; a bare
- * entry object would read as one entry, the way `resultList.result` is read.
- * Empty for a `lite` result, which carries no list.
+ * The links between a preprint and its published version — the `Preprint of`
+ * and `Preprint in` entries of a hit's `commentCorrectionList`, in Europe PMC's
+ * order: `Preprint of` on a preprint, naming its published record; `Preprint in`
+ * on a published record, naming a preprint of it. Not symmetric — a published
+ * record's `Preprint in` names one preprint record even when several preprint
+ * versions link to it. `reference` and `note` are display text: Europe PMC
+ * breaks and indents a long `reference` (`"…communications. \n    2026
+ * Nov;844:154897"`), and the break collapses to one space. Every captured list
+ * was an array, one-entry lists included; a bare entry object would read as one
+ * entry, the way `resultList.result` is read. Empty for a `lite` result, which
+ * carries no list. (#328)
  */
-export function epmcCommentCorrections<const T extends string>(
-  hit: EuropePmcSearchHit,
-  types: readonly T[],
-): EuropePmcRecordLink<T>[] {
-  const wanted: ReadonlySet<string> = new Set(types);
+export function epmcVersionLinks(hit: EuropePmcSearchHit): EuropePmcVersionLink[] {
   return ensureArray(hit.commentCorrectionList?.commentCorrection)
-    .filter((entry): entry is EuropePmcCommentCorrection & { type: T } => wanted.has(entry.type))
+    .filter(
+      (entry): entry is EuropePmcCommentCorrection & Pick<EuropePmcVersionLink, 'type'> =>
+        VERSION_LINK_TYPES.has(entry.type),
+    )
     .map((entry) => {
       const reference = entry.reference ? toDisplayText(entry.reference) : '';
       const note = entry.note ? toDisplayText(entry.note) : '';
@@ -190,19 +195,6 @@ export function epmcCommentCorrections<const T extends string>(
         ...(note && { note }),
       };
     });
-}
-
-/**
- * The links between a preprint and its published version: `Preprint of` on a
- * preprint, naming its published record; `Preprint in` on a published record,
- * naming a preprint of it. Not symmetric — a published record's `Preprint in`
- * names one preprint record even when several preprint versions link to it.
- * (#328)
- */
-export function epmcVersionLinks(
-  hit: EuropePmcSearchHit,
-): EuropePmcRecordLink<(typeof EPMC_VERSION_LINK_TYPES)[number]>[] {
-  return epmcCommentCorrections(hit, EPMC_VERSION_LINK_TYPES);
 }
 
 /** Wrapper for the `resultList` block in a search response. */

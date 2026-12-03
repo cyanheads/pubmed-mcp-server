@@ -3,8 +3,7 @@
  * full-text availability, `epmcFullTextId()`, which the Europe PMC tier of
  * `pubmed_fetch_fulltext` also uses, the journal name, `epmcJournal()`, a
  * preprint's server, `epmcPreprintServer()`, and its links to its published
- * version, `epmcVersionLinks()` over `epmcCommentCorrections()`. The tools' own
- * suites prove only their wiring.
+ * version, `epmcVersionLinks()`. The tools' own suites prove only their wiring.
  * @module tests/services/europe-pmc/types.test
  */
 
@@ -12,7 +11,6 @@ import { describe, expect, it } from 'vitest';
 
 import {
   type EuropePmcSearchHit,
-  epmcCommentCorrections,
   epmcFullTextId,
   epmcJournal,
   epmcPreprintServer,
@@ -297,34 +295,5 @@ describe('epmcVersionLinks', () => {
         note: 'CrossRef Pre-print loader',
       },
     ]);
-  });
-});
-
-describe('epmcCommentCorrections', () => {
-  it('selects the entry types its caller names, in Europe PMC order, as the same link shape', () => {
-    expect(
-      epmcCommentCorrections(MED42000234_CORE as EuropePmcSearchHit, ['Retraction in']),
-    ).toEqual([
-      {
-        type: 'Retraction in',
-        source: 'MED',
-        epmcId: '42315454',
-        reference:
-          'Psychiatry Res Neuroimaging. 2026 Oct;362:112268. doi: 10.1016/j.pscychresns.2026.112268.',
-      },
-      {
-        type: 'Retraction in',
-        source: 'MED',
-        epmcId: '42527287',
-        reference:
-          'Psychiatry Res Neuroimaging. 2026 Dec;363:112287. doi: 10.1016/j.pscychresns.2026.112287.',
-      },
-    ]);
-  });
-
-  it('returns nothing when no entry carries a named type', () => {
-    expect(
-      epmcCommentCorrections(PPR1367458_CORE as EuropePmcSearchHit, ['Retraction in']),
-    ).toEqual([]);
   });
 });
