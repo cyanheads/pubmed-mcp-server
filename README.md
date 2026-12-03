@@ -13,7 +13,7 @@
 
 <div align="center">
 
-[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/pubmed-mcp-server/releases/latest/download/pubmed-mcp-server.mcpb) [![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=pubmed-mcp-server&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBjeWFuaGVhZHMvcHVibWVkLW1jcC1zZXJ2ZXIiXX0=) [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=for-the-badge&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22pubmed-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fpubmed-mcp-server%22%5D%7D)
+[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/pubmed-mcp-server/releases/latest/download/pubmed-mcp-server.mcpb) [![Install in Codex](https://img.shields.io/badge/Install_in-Codex-000000?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU%2BT3BlbkFJPC90aXRsZT48cGF0aCBmaWxsPSJ3aGl0ZSIgZD0iTTIyLjI4MTkgOS44MjExYTUuOTg0NyA1Ljk4NDcgMCAwIDAtLjUxNTctNC45MTA4IDYuMDQ2MiA2LjA0NjIgMCAwIDAtNi41MDk4LTIuOUE2LjA2NTEgNi4wNjUxIDAgMCAwIDQuOTgwNyA0LjE4MThhNS45ODQ3IDUuOTg0NyAwIDAgMC0zLjk5NzcgMi45IDYuMDQ2MiA2LjA0NjIgMCAwIDAgLjc0MjcgNy4wOTY2IDUuOTggNS45OCAwIDAgMCAuNTExIDQuOTEwNyA2LjA1MSA2LjA1MSAwIDAgMCA2LjUxNDYgMi45MDAxQTUuOTg0NyA1Ljk4NDcgMCAwIDAgMTMuMjU5OSAyNGE2LjA1NTcgNi4wNTU3IDAgMCAwIDUuNzcxOC00LjIwNTggNS45ODk0IDUuOTg5NCAwIDAgMCAzLjk5NzctMi45MDAxIDYuMDU1NyA2LjA1NTcgMCAwIDAtLjc0NzUtNy4wNzI5em0tOS4wMjIgMTIuNjA4MWE0LjQ3NTUgNC40NzU1IDAgMCAxLTIuODc2NC0xLjA0MDhsLjE0MTktLjA4MDQgNC43NzgzLTIuNzU4MmEuNzk0OC43OTQ4IDAgMCAwIC4zOTI3LS42ODEzdi02LjczNjlsMi4wMiAxLjE2ODZhLjA3MS4wNzEgMCAwIDEgLjAzOC4wNTJ2NS41ODI2YTQuNTA0IDQuNTA0IDAgMCAxLTQuNDk0NSA0LjQ5NDR6bS05LjY2MDctNC4xMjU0YTQuNDcwOCA0LjQ3MDggMCAwIDEtLjUzNDYtMy4wMTM3bC4xNDIuMDg1MiA0Ljc4MyAyLjc1ODJhLjc3MTIuNzcxMiAwIDAgMCAuNzgwNiAwbDUuODQyOC0zLjM2ODV2Mi4zMzI0YS4wODA0LjA4MDQgMCAwIDEtLjAzMzIuMDYxNUw5Ljc0IDE5Ljk1MDJhNC40OTkyIDQuNDk5MiAwIDAgMS02LjE0MDgtMS42NDY0ek0yLjM0MDggNy44OTU2YTQuNDg1IDQuNDg1IDAgMCAxIDIuMzY1NS0xLjk3MjhWMTEuNmEuNzY2NC43NjY0IDAgMCAwIC4zODc5LjY3NjVsNS44MTQ0IDMuMzU0My0yLjAyMDEgMS4xNjg1YS4wNzU3LjA3NTcgMCAwIDEtLjA3MSAwbC00LjgzMDMtMi43ODY1QTQuNTA0IDQuNTA0IDAgMCAxIDIuMzQwOCA3Ljg3MnptMTYuNTk2MyAzLjg1NThMMTMuMTAzOCA4LjM2NCAxNS4xMTkyIDcuMmEuMDc1Ny4wNzU3IDAgMCAxIC4wNzEgMGw0LjgzMDMgMi43OTEzYTQuNDk0NCA0LjQ5NDQgMCAwIDEtLjY3NjUgOC4xMDQydi01LjY3NzJhLjc5Ljc5IDAgMCAwLS40MDctLjY2N3ptMi4wMTA3LTMuMDIzMWwtLjE0Mi0uMDg1Mi00Ljc3MzUtMi43ODE4YS43NzU5Ljc3NTkgMCAwIDAtLjc4NTQgMEw5LjQwOSA5LjIyOTdWNi44OTc0YS4wNjYyLjA2NjIgMCAwIDEgLjAyODQtLjA2MTVsNC44MzAzLTIuNzg2NmE0LjQ5OTIgNC40OTkyIDAgMCAxIDYuNjgwMiA0LjY2ek04LjMwNjUgMTIuODYzbC0yLjAyLTEuMTYzOGEuMDgwNC4wODA0IDAgMCAxLS4wMzgtLjA1NjdWNi4wNzQyYTQuNDk5MiA0LjQ5OTIgMCAwIDEgNy4zNzU3LTMuNDUzN2wtLjE0Mi4wODA1TDguNzA0IDUuNDU5YS43OTQ4Ljc5NDggMCAwIDAtLjM5MjcuNjgxM3ptMS4wOTc2LTIuMzY1NGwyLjYwMi0xLjQ5OTggMi42MDY5IDEuNDk5OHYyLjk5OTRsLTIuNTk3NCAxLjQ5OTctMi42MDY3LTEuNDk5N1oiLz48L3N2Zz4%3D)](https://developers.openai.com/codex/mcp) [![Install in GitHub Copilot](https://img.shields.io/badge/Install_in-GitHub_Copilot-000000?style=for-the-badge&logo=githubcopilot&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22pubmed-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fpubmed-mcp-server%22%5D%7D)
 
 [![Framework](https://img.shields.io/badge/Built%20on-@cyanheads/mcp--ts--core-67E8F9?style=flat-square)](https://www.npmjs.com/package/@cyanheads/mcp-ts-core)
 
@@ -36,7 +36,7 @@ Biomedical literature from PubMed, PubMed Central, and Europe PMC. Search it, fe
 | Tool | Description |
 |:---|:---|
 | `pubmed_search_articles` | Search PubMed with full query syntax, structured filters, date ranges, and optional summaries |
-| `pubmed_fetch_articles` | Fetch article metadata by PMID: abstract, authors, journal, language and original-language title, MeSH terms and indexed substances, databank accessions such as trial registration IDs, grants, a collective author's investigators on request, linked retraction and correction notices |
+| `pubmed_fetch_articles` | Fetch article metadata by PMID: abstract, authors, journal, language and original-language title, MEDLINE indexing and publication status, MeSH terms and indexed substances, databank accessions such as trial registration IDs, grants, a collective author's investigators on request, linked retraction and correction notices |
 | `pubmed_fetch_fulltext` | Fetch full text by PMID, PMCID, or DOI, falling back from PMC to Europe PMC to Unpaywall |
 | `pubmed_europepmc_search` | Search Europe PMC for preprints, patents, Agricola, and open-access records PubMed doesn't carry |
 | `pubmed_europepmc_fetch` | Fetch complete Europe PMC records, including the untruncated abstract, as `records: [{ source, epmcId }]` |
@@ -70,6 +70,7 @@ Biomedical literature from PubMed, PubMed Central, and Europe PMC. Search it, fe
 - Reports `totalCount`, the `effectiveQuery` PubMed ran, and the `appliedFilters`
 - Each summary carries `languages` (NLM three-letter codes, e.g. `["ger"]`), so a result set can be screened by language without fetching the records; a record in another language has NLM's English translation as its `title` once NLM has indexed it, and its original-language title until then
 - Rejects blank filter values, impossible dates, and reversed date ranges before PubMed is called
+- `notice` flags a field tag PubMed ignored, a clause that matched nothing (with advice by field), and a quoted phrase PubMed searched as separate words (with the `[tiab:~0]` search that finds the words together); an empty result points to `pubmed_spell_check` first
 
 ---
 
@@ -79,7 +80,7 @@ Biomedical literature from PubMed, PubMed Central, and Europe PMC. Search it, fe
 - Abstract, authors, journal, DOI, publication types, `languages`, linked retraction/erratum/comment notices, and links; a record in another language carries its original-language title as `vernacularTitle`, with `title` NLM's English translation; MeSH terms and `chemicals` (the record's indexed substances, each with its MeSH UI and, where NLM assigns one, its registry number) on by default via `includeMesh`, grants via `includeGrants`, and the members of a collective author (its `InvestigatorList`, thousands on some consortium trials) via `includeInvestigators`
 - A retracted, corrected, or questioned article opens with the same notice block as `pubmed_format_citations`, directly under its title
 - `dataBanks` lists the record's trial registrations and data deposits (ClinicalTrials.gov NCT IDs, GenBank and PDB accessions, Dryad DOIs) verbatim; search `pubmed_search_articles` for `<accession>[si]` to find other records citing one; search `"<name>"[nm]` to find other records listing a substance (a `C` UI is a supplementary concept, which no `[mh]` clause matches)
-- `recordType` separates journal articles from Bookshelf chapters and books; opt-in `maxResponseCharacters` defers overflow to `deferred.ids`
+- `recordType` separates journal articles from Bookshelf chapters and books; `indexingStatus` is NLM's `MedlineCitation/@Status` (`MEDLINE`, `PubMed-not-MEDLINE`, `Publisher`, `In-Process`, `In-Data-Review`; an open set), `indexingMethod` is `Manual`, `Curated`, or `Automated` and absent on a record NLM has not indexed, and `publicationStatus` is `ppublish`, `epublish`, or `aheadofprint`, read from `PubmedBookData` on Bookshelf records; all three render beside **Record Type** in `content[]`; opt-in `maxResponseCharacters` defers overflow to `deferred.ids`
 
 ---
 
@@ -99,14 +100,14 @@ Biomedical literature from PubMed, PubMed Central, and Europe PMC. Search it, fe
 - Adds preprints (`PPR`), patents (`PAT`), and Agricola (`AGR`) to `MED` and `PMC`; defaults to `MED`, `PMC`, `PPR`
 - Cursor pagination via `cursorMark` / `nextCursorMark`, up to 100 per page; a larger page size is served at the cap with a notice naming where to continue. Abstracts arrive as 400-character snippets
 - Optional `sort` of comma-separated `<field> asc|desc` keys; `relevance` is the default order, and a sort Europe PMC cannot use fails as `europepmc_invalid_input`
-- Hits carry `license` and `hasFullTextXml`
+- Hits carry `license` and `hasFullTextXml`; a preprint hit names its `preprintServer` (both result types), and `core` hits carry `versionLinks` between a preprint and its published version (`Preprint of` / `Preprint in`, each a `source` + `epmcId` pair for `pubmed_europepmc_fetch`)
 - Not registered when `EUROPEPMC_ENABLED=false`
 
 ---
 
 ### `pubmed_europepmc_fetch` <sub>tool</sub>
 
-- Up to 25 records per call as `records: [{ source, epmcId }]`, each pair copied from a search hit, with the full abstract, `license`, and `hasFullTextXml`; unresolved ids land in `notFound`; opt-in `maxResponseCharacters` defers overflow to `deferred.records`
+- Up to 25 records per call as `records: [{ source, epmcId }]`, each pair copied from a search hit, with the full abstract, `license`, `hasFullTextXml`, `preprintServer`, and `versionLinks`; unresolved ids land in `notFound`; opt-in `maxResponseCharacters` defers overflow to `deferred.records`
 - Not registered when `EUROPEPMC_ENABLED=false`
 
 ---
@@ -150,7 +151,7 @@ Biomedical literature from PubMed, PubMed Central, and Europe PMC. Search it, fe
 
 - MeSH records of every type (descriptors, supplementary concepts, qualifiers, pharmacological actions) by name or free-text term, with the exact heading match pinned first: the record the query names, a descriptor before a qualifier or pharmacological-action record of the same name, or the heading an entry term maps to; up to 50 per page, continued via `nextOffset`. A larger page size is served at the cap with a notice naming where to continue
 - Records carry their MeSH unique ID (`meshId`, e.g. `D000072657`) beside the Entrez UID, their `recordType`, and a `searchTerm`, the PubMed clause that searches them (`"Name"[mh]`, `[nm]` for a supplementary concept, `[pa]`, `[pt]`, `[sh]`); a drug-class heading returns its descriptor and its pharmacological-action record as two records under one name and ID, told apart by `recordType`
-- `includeDetails` (default on) adds tree numbers, scope notes, entry terms, `yearIntroduced`, and `previousIndexing`; the exact heading match on a query's first page also gets its allowable `subheadings`
+- `includeDetails` (default on) adds tree numbers, scope notes, entry terms, `yearIntroduced`, `previousIndexing`, `pharmacologicalActions` (the drug classes, searched as `[pa]`), and, on a supplementary concept, `headingsMappedTo` (the headings NLM indexes its articles under); the exact heading match on a query's first page also gets its allowable `subheadings`, `broaderHeadings`, and `narrowerHeadings`. Each link is `{ name, meshId, searchTerm }`. Links to records the page doesn't already hold cost one more request; if it fails, records return without links and `notice` says so
 
 ---
 
@@ -164,7 +165,7 @@ Biomedical literature from PubMed, PubMed Central, and Europe PMC. Search it, fe
 ### `pubmed_convert_ids` <sub>tool</sub>
 
 - Up to 50 ids per call, all of one declared `idType` (`doi`, `pmid`, `pmcid`); only PMC-indexed articles resolve. A DOI may be a resolver link or carry the `doi:` scheme; `requestedId` keeps the spelling sent
-- One success or error row per id, in order, so a partial batch never fails
+- One success or error row per id, in order, so a partial batch never fails; a PMID or PMC ID may be zero-padded, and a PMC ID's prefix lower-case
 
 ---
 
@@ -190,7 +191,7 @@ PubMed-specific:
 - Shared NCBI request queue: paced request starts, capped concurrency, a cooldown that holds every caller after an NCBI 429, one deadline covering queue wait and retries, and fail-fast for an endpoint whose retries were just spent on an outage: once a call fails on every attempt, after all its retries or at least as many attempts as half of `NCBI_TOTAL_DEADLINE_MS` always fits (5 at defaults), later calls to it make one attempt each until one succeeds
 - One deadline per tool call, 50 s: every upstream request a call makes runs under the smaller of its provider's own deadline and the time the call has left, so a tool that sends several requests or falls back between providers settles inside it, ahead of the 60 s at which MCP clients give up by default
 - XML parsing built for PubMed's inconsistent records: structured abstracts, missing fields, varying date formats
-- Forgiving identifiers: a zero-padded PMID resolves as the PMID it spells in every tool that takes one; `pubmed_fetch_fulltext` also matches DOIs case-insensitively and PMC IDs with or without the `PMC` prefix; `pubmed_convert_ids` and `pubmed_fetch_fulltext` read a DOI link or `doi:` form as the bare DOI
+- Forgiving identifiers: a zero-padded PMID resolves as the PMID it spells in every tool that takes one, and a zero-padded or lower-case PMC ID as the PMC ID it spells in `pubmed_convert_ids` and `pubmed_fetch_fulltext`; `pubmed_fetch_fulltext` also matches DOIs case-insensitively and PMC IDs with or without the `PMC` prefix; `pubmed_convert_ids` and `pubmed_fetch_fulltext` read a DOI link or `doi:` form as the bare DOI
 - Hand-rolled citation formatters (APA, MLA, BibTeX, RIS, Vancouver) with no dependencies
 
 Agent-friendly output:
@@ -252,11 +253,18 @@ An [NCBI API key](https://www.ncbi.nlm.nih.gov/account/settings/) in `NCBI_API_K
 | `MCP_SESSION_MODE` | HTTP session mode: `stateless`, `stateful`, or `auto`. | `stateless` |
 | `MCP_AUTH_MODE` | Authentication: `none`, `jwt`, or `oauth`. | `none` |
 | `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.). | `info` |
-| `LOGS_DIR` | Directory for log files (Node.js only). | `<app-root>/logs` |
+| `LOGS_DIR` | Directory for log files (Node.js only). A relative path resolves against the application root, which for an installed server is the server package's own directory. | `<app-root>/logs` |
 | `STORAGE_PROVIDER_TYPE` | Storage backend: `in-memory`, `filesystem`, `supabase`, `cloudflare-kv/r2/d1`. | `in-memory` |
 | `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
+| `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 
 See [`.env.example`](./.env.example) for every server setting and the common framework overrides.
+
+### Usage reports
+
+Usage reports (telemetry) are **off by default**. Nothing is sent unless you set `MCP_USAGE_REPORTING=true`, and `DO_NOT_TRACK` is respected: any value other than `0`, `false`, `no`, or `off` keeps reports off.
+
+When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/reports` once a day and at shutdown: tool-call counts, failure types, latency, the server and runtime versions, OS, and CPU architecture. It identifies the install only by a keyed hash of a random ID and never includes argument values, results, error messages, environment values, or hostnames. Set `MCP_USAGE_REPORTING_ENDPOINT` to use your own receiver. [Full report format](https://github.com/cyanheads/mcp-ts-core/blob/main/framework-skills/api-telemetry/SKILL.md#usage-reports).
 
 ## Running the server
 
