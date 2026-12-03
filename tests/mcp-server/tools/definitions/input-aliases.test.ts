@@ -223,6 +223,53 @@ describe('styles → format (#254)', () => {
   });
 });
 
+describe('style and formats → format (#324)', () => {
+  it.each([
+    ['style', 'vancouver', ['vancouver']],
+    ['style', ['apa', 'ris'], ['apa', 'ris']],
+    ['formats', ['vancouver', 'apa'], ['vancouver', 'apa']],
+    ['formats', 'mla', ['mla']],
+  ] as const)(
+    'pubmed_format_citations resolves `%s`: %j as `format`',
+    async (alias, value, keys) => {
+      const aliased = await callRaw(formatCitationsTool, { pmids: [PMID], [alias]: value });
+      const canonical = await callRaw(formatCitationsTool, { pmids: [PMID], format: value });
+
+      expect(aliased.isError).toBeFalsy();
+      expect(mockEFetch).toHaveBeenCalledTimes(2);
+      const structured = aliased.structuredContent as {
+        citations: { citations: Record<string, string> }[];
+      };
+      expect(Object.keys(structured.citations[0]?.citations ?? {})).toEqual(keys);
+      for (const key of keys) expect(textOf(aliased)).toContain(`### ${key.toUpperCase()}`);
+      expect(aliased.structuredContent).toEqual(canonical.structuredContent);
+      expect(aliased.content).toEqual(canonical.content);
+    },
+  );
+
+  it.each([
+    ['style', 'harvard'],
+    ['formats', ['harvard']],
+  ] as const)(
+    'gives an invalid value under `%s` the accepted-values message `format` gives it',
+    async (alias, value) => {
+      const aliased = await callRaw(formatCitationsTool, { pmids: [PMID], [alias]: value });
+      const canonical = await callRaw(formatCitationsTool, { pmids: [PMID], format: value });
+      const firstLine = (result: typeof aliased) => textOf(result).split('\n')[0];
+
+      expect(aliased.isError).toBe(true);
+      expect(canonical.isError).toBe(true);
+      expect(firstLine(aliased)).toBe(firstLine(canonical));
+      expect(readCommonMark(firstLine(aliased) ?? '')).toContain(
+        'format: Invalid option: expected one of "apa"|"mla"|"bibtex"|"ris"|"vancouver"',
+      );
+      expect(textOf(aliased)).toContain(`Validated ${alias} as format.`);
+      expect(textOf(aliased)).not.toContain(`Unrecognized key: "${alias}"`);
+      expect(mockEFetch).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe('limit → maxResults', () => {
   it('pubmed_search_articles resolves `limit` as `maxResults`', async () => {
     mockESearch.mockResolvedValue({ count: 40, idList: ['1', '2', '3'], retmax: 3, retstart: 0 });
@@ -341,6 +388,14 @@ describe('each alias is load-bearing', () => {
     ['pubmed_fetch_fulltext', fetchFulltextTool, { doi: '10.1093/nar/gks1195' }, 'doi'],
     // #254
     ['pubmed_format_citations', formatCitationsTool, { pmids: [PMID], styles: ['apa'] }, 'styles'],
+    // #324
+    ['pubmed_format_citations', formatCitationsTool, { pmids: [PMID], style: 'apa' }, 'style'],
+    [
+      'pubmed_format_citations',
+      formatCitationsTool,
+      { pmids: [PMID], formats: ['apa'] },
+      'formats',
+    ],
     // #258
     [
       'pubmed_fetch_fulltext',
@@ -708,6 +763,21 @@ describe('an alias sent with its target is still rejected (#190)', () => {
       formatCitationsTool,
       { pmids: [PMID], format: 'apa', styles: ['bibtex'] },
       'styles',
+      'format',
+    ],
+    // #324
+    [
+      'pubmed_format_citations',
+      formatCitationsTool,
+      { pmids: [PMID], format: 'apa', style: 'bibtex' },
+      'style',
+      'format',
+    ],
+    [
+      'pubmed_format_citations',
+      formatCitationsTool,
+      { pmids: [PMID], format: 'apa', formats: ['bibtex'] },
+      'formats',
       'format',
     ],
     // #258

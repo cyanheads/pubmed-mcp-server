@@ -2,7 +2,7 @@
  * @fileoverview PubMed citation tool — generates formatted citations (APA, MLA,
  * BibTeX, RIS, Vancouver) for one or more PubMed articles. A zero-padded PMID
  * is fetched and matched as the PMID it spells; `ids` is accepted as an alias
- * for `pmids`, and `styles` for `format`.
+ * for `pmids`, and `styles`, `style`, and `formats` for `format`.
  * @module src/mcp-server/tools/definitions/format-citations.tool
  */
 
@@ -73,8 +73,10 @@ export const formatCitationsTool = tool('pubmed_format_citations', {
   errors: [...NCBI_SERVICE_ERRORS] as const,
 
   // Never advertised; rewritten to the canonical key before the schema parses.
-  // `styles` is the word the `format` descriptions use. (#156, #254)
-  inputAliases: { ids: 'pmids', styles: 'format' },
+  // `styles` is the word the `format` descriptions use; `style` and `formats`
+  // are the other spellings callers send. `format` takes a string or an array,
+  // so each maps one-to-one with no type change. (#156, #254, #324)
+  inputAliases: { ids: 'pmids', styles: 'format', style: 'format', formats: 'format' },
 
   input: z.object({
     pmids: z.array(pmidStringSchema).min(1).max(50).describe('PubMed IDs to cite'),
