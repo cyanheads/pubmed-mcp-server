@@ -1,6 +1,6 @@
 # pubmed-mcp-server - Directory Structure
 
-Generated on: 2026-11-21 20:43:38
+Generated on: 2026-12-03 12:45:27
 
 ```text
 pubmed-mcp-server/
@@ -175,6 +175,7 @@ pubmed-mcp-server/
 │   │       └── definitions/
 │   │           ├── _budget.ts
 │   │           ├── _concepts.ts
+│   │           ├── _europepmc-record.ts
 │   │           ├── _notices.ts
 │   │           ├── _outline-shares.ts
 │   │           ├── _page-size.ts
@@ -371,6 +372,7 @@ pubmed-mcp-server/
 │   │           ├── lookup-citation-esummary.test.ts
 │   │           ├── lookup-citation-truncation.test.ts
 │   │           ├── lookup-citation.tool.test.ts
+│   │           ├── lookup-mesh-link-failures.test.ts
 │   │           ├── lookup-mesh.tool.test.ts
 │   │           ├── pubmed-europepmc-fetch.tool.test.ts
 │   │           ├── pubmed-europepmc-search.tool.test.ts
@@ -383,6 +385,7 @@ pubmed-mcp-server/
 │   │           └── zero-padded-pmid.test.ts
 │   ├── services/
 │   │   ├── europe-pmc/
+│   │   │   ├── _preprint-fixtures.ts
 │   │   │   ├── europe-pmc-abstract.test.ts
 │   │   │   ├── europe-pmc-service.test.ts
 │   │   │   └── types.test.ts
@@ -402,6 +405,7 @@ pubmed-mcp-server/
 │   │   │   │   ├── _investigator-fixtures.ts
 │   │   │   │   ├── _language-fixtures.ts
 │   │   │   │   ├── _pagination-fixtures.ts
+│   │   │   │   ├── _status-fixtures.ts
 │   │   │   │   ├── _suffix-fixtures.ts
 │   │   │   │   ├── article-parser.test.ts
 │   │   │   │   ├── esummary-parser.test.ts
