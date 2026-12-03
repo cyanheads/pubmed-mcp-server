@@ -369,13 +369,15 @@ function unmatchedClauseNotices(clauses: string[], language: string | undefined)
 }
 
 /**
- * The terms an ESearch `QueryTranslation` quotes, lowercased — each run of text
- * between a double quote and the one that closes it, so `terms.has(term)`
- * answers whether `"term"` appears in it — and the words those terms hold.
- * ESearch writes a word it mapped alone as a term of its own
- * (`"dapagliflozin"[All Fields]`), but a word it mapped as part of a longer unit
- * only inside that unit's terms (`"b cell"[All Fields]`, `"vitamin d"[MeSH
- * Terms]`). One pass, linear in `queryTranslation`.
+ * The terms an ESearch `QueryTranslation` quotes, lowercased and trimmed — each
+ * run of text between a double quote and the one that closes it, so
+ * `terms.has(term)` answers whether `"term"` appears in it — and the words those
+ * terms hold. ESearch keeps a phrase it could not search padded as typed
+ * (`" zzqxw yyqzv"`) but lists it trimmed in `QuotedPhraseNotFound`, so the
+ * terms are trimmed to match. ESearch writes a word it mapped alone as a term of
+ * its own (`"dapagliflozin"[All Fields]`), but a word it mapped as part of a
+ * longer unit only inside that unit's terms (`"b cell"[All Fields]`, `"vitamin
+ * d"[MeSH Terms]`). One pass, linear in `queryTranslation`.
  */
 function quotedTerms(queryTranslation: string): {
   terms: ReadonlySet<string>;
@@ -388,7 +390,7 @@ function quotedTerms(queryTranslation: string): {
     .split('"')
     .forEach((run, index) => {
       if (index % 2 === 0) return;
-      terms.add(run);
+      terms.add(run.trim());
       for (const word of run.split(' ')) if (word !== '') words.add(word);
     });
   return { terms, words };

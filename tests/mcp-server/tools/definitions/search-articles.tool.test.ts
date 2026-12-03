@@ -1975,6 +1975,12 @@ describe('searchArticlesTool', () => {
         PHRASE_OR_HEART_XML,
         '`"zzqxw yyqzv"`',
       ],
+      [
+        'padded inside its quotes, kept padded in the translation and reported trimmed',
+        '" zzqxw yyqzv "',
+        phraseXml(0, '" zzqxw yyqzv "', ['"zzqxw yyqzv"']),
+        '`"zzqxw yyqzv"`',
+      ],
     ])(
       'keeps "contributed no results" for an untagged phrase %s',
       async (_label, query, xml, quoted) => {
@@ -4400,6 +4406,14 @@ describe('partitionQuotedPhrases — which phrases ESearch searched as words (is
       ['"Zzqxw Yyqzv"'],
       '"zzqxw yyqzv" AND heart',
       { searchedAsWords: [], matchedNothing: ['"Zzqxw Yyqzv"'] },
+    ],
+    [
+      // ESearch keeps `" zzqxw yyqzv"` padded in the translation and lists it
+      // trimmed in QuotedPhraseNotFound, as captured.
+      'a phrase kept whole inside padding its report trims',
+      ['"zzqxw yyqzv"'],
+      '" zzqxw yyqzv" AND heart',
+      { searchedAsWords: [], matchedNothing: ['"zzqxw yyqzv"'] },
     ],
     [
       'a phrase dropped with none of its words in the translation',
