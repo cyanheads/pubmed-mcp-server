@@ -9,16 +9,17 @@
  */
 
 import { pmcArticleUrl } from '../pmc-article-url.js';
-import type {
-  ParsedPmcArticle,
-  ParsedPmcAsset,
-  ParsedPmcAssetType,
-  ParsedPmcAuthor,
-  ParsedPmcJournal,
-  ParsedPmcReference,
-  ParsedPmcSection,
-  ParsedPmcTable,
-  ParsedPmcTableUnextractableReason,
+import {
+  type ParsedPmcArticle,
+  type ParsedPmcAsset,
+  type ParsedPmcAssetType,
+  type ParsedPmcAuthor,
+  type ParsedPmcJournal,
+  type ParsedPmcReference,
+  type ParsedPmcSection,
+  type ParsedPmcTable,
+  type ParsedPmcTableUnextractableReason,
+  PMC_NOTICE_TYPES,
 } from '../types.js';
 import {
   attrOf,
@@ -521,7 +522,9 @@ function flushRun(flow: Flow): void {
  * wherever it sits — an inline formula or directly in a `<p>` — an
  * `<alternatives>` re-enters this walk with its single chosen child, which keeps
  * a `<disp-formula>` found there at block position, and an `<institution-id>`
- * in a funding statement contributes nothing. (#135, #207, #208)
+ * in a funding statement contributes nothing. (#135, #207, #208) A citation
+ * element ({@link CITATION_TAGS}) reads as the reference list renders it (see
+ * {@link renderCitation}). (#340)
  *
  * The run is a {@link TextAssembler}, so prose follows the separator rules every
  * other text field does: a `<break/>`, an inline `<fn>` or a `<label>` beside its
@@ -547,6 +550,12 @@ function walkFlow(nodes: JatsNodeList, flow: Flow, blockTags: ReadonlySet<string
     if (tag === 'tex-math' || isMathTag(tag)) {
       flow.run.open(tag);
       flow.run.text(tag === 'tex-math' ? rawTextContent(node) : linearMath(node));
+      flow.run.close(tag);
+      continue;
+    }
+    if (CITATION_TAGS.has(tag)) {
+      flow.run.open(tag);
+      flow.run.text(renderCitation(node));
       flow.run.close(tag);
       continue;
     }
@@ -1060,6 +1069,29 @@ function extractBackSections(back: JatsNode | undefined): ParsedPmcSection[] {
 }
 
 /**
+ * True for a `<notes>` a publisher places in `<front>`, after `<article-meta>`:
+ * PLOS's Data Availability statement, an ASM publisher's note, a Frontiers
+ * research-topic line, a Wiley self-citation. Europe PMC's own
+ * `notes-type="article-notes"` wrapper, which holds the history dates and
+ * keywords it adds to a converted deposit, is not article content and is not
+ * one. (#340)
+ */
+function isPublisherFrontNote(node: JatsNode): boolean {
+  return tagNameOf(node) === 'notes' && attrOf(node, 'notes-type') !== 'article-notes';
+}
+
+/**
+ * Extract a section from each publisher `<notes>` in `<front>` (see
+ * {@link isPublisherFrontNote}), read as a back-matter `<notes>` is: titled by
+ * its `<title>`, else `Notes`, the back-matter elements inside it subsections.
+ * The parser returns them after the `<back>` sections, so every filter, slice and
+ * budget downstream treats them as back matter. (#340)
+ */
+function extractFrontNotes(front: JatsNode | undefined): ParsedPmcSection[] {
+  return front ? extractSections(childrenOf(front).filter(isPublisherFrontNote), true) : [];
+}
+
+/**
  * Read the children of `<body>` — or, with `back`, of `<back>` — into sections,
  * in document order. {@link extractBodySections} states the rules; back matter
  * adds its own section elements and skips `<back>`'s label and title.
@@ -1382,14 +1414,15 @@ export function extractPmcTables(root: JatsNode | undefined): ParsedPmcTable[] {
  * positional cue, and an element inside no section at all gets none. A
  * recognized element is not descended into — it parses its own subtree.
  *
- * A section here is whatever {@link extractBodySections} and
- * {@link extractBackSections} report as one, under the title they report: a
- * `<sec>` — and inside `<back>`, each back-matter element read as one — by
- * {@link secTitle}, and a titled block sitting directly in `<body>` or `<back>`
- * by its own title — so a figure in a titled body-level box names the box, and
- * a `sections` filter on the box keeps it. A `<sec>` inside a `<boxed-text>` is
- * no section: the box flattens it into its text (see {@link renderBoxedText}),
- * so what sits in it names the section the box belongs to. (#169, #206)
+ * A section here is whatever {@link extractBodySections},
+ * {@link extractBackSections} and {@link extractFrontNotes} report as one, under
+ * the title they report: a `<sec>` — and inside `<back>` or a publisher's front
+ * `<notes>`, each back-matter element read as one — by {@link secTitle}, and a
+ * titled block sitting directly in `<body>` or `<back>` by its own title — so a
+ * figure in a titled body-level box names the box, and a `sections` filter on
+ * the box keeps it. A `<sec>` inside a `<boxed-text>` is no section: the box
+ * flattens it into its text (see {@link renderBoxedText}), so what sits in it
+ * names the section the box belongs to. (#169, #206, #340)
  *
  * Shared by the table and asset walks so the section-title rule has one
  * definition and cannot drift between them.
@@ -1412,9 +1445,10 @@ function collectSectioned<T>(
       out.push(collected);
       continue;
     }
+    const frontNote = parentTag === 'front' && isPublisherFrontNote(child);
     const own = inBox
       ? undefined
-      : tag === 'sec' || (inBack && BACK_SECTION_TAGS.has(tag))
+      : tag === 'sec' || frontNote || (inBack && BACK_SECTION_TAGS.has(tag))
         ? secTitle(child)
         : atTopLevel
           ? ownBlockTitle(child)
@@ -1425,7 +1459,7 @@ function collectSectioned<T>(
       out,
       take,
       inBox || tag === 'boxed-text',
-      inBack || tag === 'back',
+      inBack || tag === 'back' || frontNote,
     );
   }
 }
@@ -1908,6 +1942,35 @@ function renderMixedCitation(node: JatsNode): string {
   return renderCitationRun(node, false).text.replace(/\s+/g, ' ').trim();
 }
 
+/** The elements a citation is deposited in, in a `<ref>` or set in prose. */
+const CITATION_TAGS: ReadonlySet<string> = new Set([
+  'mixed-citation',
+  'element-citation',
+  'citation-alternatives',
+]);
+
+/**
+ * Render a citation: a `<mixed-citation>` or `<element-citation>` by its own
+ * renderer, and a container of them — a `<citation-alternatives>` or a `<ref>` —
+ * by the mixed form it holds, else the structured one. One rule for a reference
+ * and for a citation set in prose, such as the self-citation Wiley deposits in a
+ * front `<notes>`: read as flow text, its adjacent `<pub-id>`s fused into one
+ * number (`PMC1280606341675504`) and an `<element-citation>`'s fields into one
+ * token. (#69, #115, #340)
+ */
+function renderCitation(node: JatsNode): string {
+  switch (tagNameOf(node)) {
+    case 'mixed-citation':
+      return renderMixedCitation(node);
+    case 'element-citation':
+      return renderElementCitation(node);
+    default: {
+      const form = findOne(node, 'mixed-citation') ?? findOne(node, 'element-citation');
+      return form ? renderCitation(form) : '';
+    }
+  }
+}
+
 /**
  * A `<ref>`'s `<label>`, without the one pair of square brackets some deposits
  * print it in: `[19]` is reference 19, and the tool already writes each
@@ -1951,16 +2014,7 @@ export function extractReferences(root: JatsNode | undefined): ParsedPmcReferenc
       // construct carrying both a structured <element-citation> and a readable
       // <mixed-citation>). findOne matches direct children only, so resolve that
       // container first; refs with a direct citation node fall through to `ref`.
-      const container = findOne(ref, 'citation-alternatives') ?? ref;
-      const mixedCitation = findOne(container, 'mixed-citation');
-      const elementCitation = findOne(container, 'element-citation');
-
-      let citation = '';
-      if (mixedCitation) {
-        citation = renderMixedCitation(mixedCitation);
-      } else if (elementCitation) {
-        citation = renderElementCitation(elementCitation);
-      }
+      const citation = renderCitation(findOne(ref, 'citation-alternatives') ?? ref);
       if (!citation) continue;
 
       if (id) seenIds.add(id);
@@ -2006,8 +2060,9 @@ export function parsePmcArticle(articleNode: JatsNode): ParsedPmcArticle {
   const abstract = extractAbstract(articleMeta);
   const keywords = extractKeywords(articleMeta);
   const licenses = extractLicenses(articleMeta);
+  const notices = extractNotices(articleMeta);
   const sections = extractBodySections(body);
-  const backSections = extractBackSections(back);
+  const backSections = [...extractBackSections(back), ...extractFrontNotes(front)];
   const references = extractReferences(articleNode);
   const tables = extractPmcTables(articleNode);
   const assets = extractPmcAssets(articleNode);
@@ -2027,6 +2082,7 @@ export function parsePmcArticle(articleNode: JatsNode): ParsedPmcArticle {
     ...(abstract && { abstract }),
     ...(keywords.length > 0 && { keywords }),
     ...(licenses.length > 0 && { licenses }),
+    ...(notices.length > 0 && { notices }),
     sections,
     ...(backSections.length > 0 && { backSections }),
     ...(references.length > 0 && { references }),
@@ -2067,6 +2123,77 @@ function extractLicenses(
     licenses.push({ ...(text && { text }), ...(urls.length > 0 && { urls }) });
   }
   return licenses;
+}
+
+/** One notice link the article's JATS carries. */
+type ParsedPmcNotice = NonNullable<ParsedPmcArticle['notices']>[number];
+
+const NOTICE_TYPES: ReadonlySet<string> = new Set(PMC_NOTICE_TYPES);
+
+/** True for a `related-article-type` that links the article to a notice about it. */
+function isNoticeType(type: string | undefined): type is ParsedPmcNotice['type'] {
+  return type !== undefined && NOTICE_TYPES.has(type);
+}
+
+/**
+ * The notice field a `<pub-id pub-id-type>`, a `<related-article>`'s
+ * `ext-link-type`, or a nested `<ext-link ext-link-type>` names an id for. PMC
+ * links by `pmc`, `pubmed` and `doi`, types its `<pub-id>`s `pmcid`, `pmid`
+ * and `doi`, and Europe PMC's prose form nests an `ext-link-type="pmcid"`
+ * link. (#337)
+ */
+const NOTICE_ID_FIELDS: ReadonlyMap<string, 'doi' | 'pmcId' | 'pmid'> = new Map([
+  ['doi', 'doi'],
+  ['pmc', 'pmcId'],
+  ['pmcid', 'pmcId'],
+  ['pmid', 'pmid'],
+  ['pubmed', 'pmid'],
+]);
+
+/**
+ * The notices the article's JATS links it to: each `<related-article>` that is
+ * a direct child of `<article-meta>` and whose `related-article-type` is one of
+ * {@link PMC_NOTICE_TYPES}, in document order, its type as deposited. A link
+ * under `<ref-list>`, `<body>`, `<back>` or a `<sub-article>` concerns a cited
+ * reference or a reply and never contributes. `title` is the link's
+ * `<article-title>`; each id comes from the first of the `<pub-id>` of its type,
+ * the link's own `xlink:href` by its `ext-link-type`, and a nested `<ext-link>`
+ * by its `ext-link-type` — Europe PMC rewrites the link on a converted deposit
+ * as prose carrying only that nested link. A value none of them carries is left
+ * absent. (#337)
+ */
+function extractNotices(articleMeta: JatsNode | undefined): ParsedPmcNotice[] {
+  const notices: ParsedPmcNotice[] = [];
+  for (const link of findAll(articleMeta, 'related-article')) {
+    const type = attrOf(link, 'related-article-type');
+    if (!isNoticeType(type)) continue;
+    const ids: Partial<Record<'doi' | 'pmcId' | 'pmid', string>> = {};
+    const candidates: [string | undefined, string | undefined][] = [
+      ...findAll(link, 'pub-id').map((id): [string | undefined, string] => [
+        attrOf(id, 'pub-id-type'),
+        textContent(id),
+      ]),
+      [attrOf(link, 'ext-link-type'), attrOf(link, 'xlink:href')],
+      ...findAll(link, 'ext-link').map((nested): [string | undefined, string | undefined] => [
+        attrOf(nested, 'ext-link-type'),
+        attrOf(nested, 'xlink:href'),
+      ]),
+    ];
+    for (const [kind, raw] of candidates) {
+      const field = NOTICE_ID_FIELDS.get(kind ?? '');
+      const value = raw?.trim();
+      if (field && value) ids[field] ??= value;
+    }
+    const title = textContent(findOne(link, 'article-title')) || undefined;
+    notices.push({
+      type,
+      ...(title && { title }),
+      ...(ids.doi && { doi: ids.doi }),
+      ...(ids.pmcId && { pmcId: ids.pmcId }),
+      ...(ids.pmid && { pmid: ids.pmid }),
+    });
+  }
+  return notices;
 }
 
 /** Collect authors across every `<contrib-group>` under `<article-meta>`. */

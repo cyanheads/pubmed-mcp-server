@@ -1,5 +1,5 @@
 {
-  "why": "Regression fixture for #207: Elsevier (Heliyon) mathematics article whose 152 formulas — 115 <inline-formula>s and 37 <disp-formula>s — are MathML alone, with no <tex-math>, beside <statement> lemmas and labelled lists. Each formula reads in a TeX-style linear form, keeping its limits (∑_{j=1}^{N}), scripts (M^{T}L^{−1}M), spacing (<0 and L<0) and matrix rows and cells ((L & M \\\\ M^{T} & N)) instead of the run of its leaves. The Funding and Declaration sections' <funding-source><institution-wrap>s name each funder without its <institution-id> Crossref Funder DOI (#208). A line break between a formula and the punctuation after it (`</inline-formula>\\n<italic>.</italic>`) reads as nothing: `and L<0.` (#225).",
+  "why": "Regression fixture for #207: Elsevier (Heliyon) mathematics article whose 152 formulas — 115 <inline-formula>s and 37 <disp-formula>s — are MathML alone, with no <tex-math>, beside <statement> lemmas and labelled lists. Each formula reads in a TeX-style linear form, keeping its limits (∑_{j=1}^{N}), scripts (M^{T}L^{−1}M), spacing (<0 and L<0) and matrix rows and cells ((L & M \\\\ M^{T} & N)) instead of the run of its leaves. The Funding and Declaration sections' <funding-source><institution-wrap>s name each funder without its <institution-id> Crossref Funder DOI (#208). A line break between a formula and the punctuation after it (`</inline-formula>\\n<italic>.</italic>`) reads as nothing: `and L<0.` (#225). Its article-meta <related-article related-article-type=\"correction-forward\"> leads the article as a notice under `**Notices:**`, with the corrigendum's title, PMC ID, PMID, and DOI (#337).",
   "title": "Securing consensus in fractional-order multi-agent systems: Algebraic approaches against Byzantine attacks",
   "authors": 7,
   "affiliations": 5,
@@ -27,10 +27,20 @@
     "(L & M \\\\ M^{T} & N)<0.",
     "Which also hold the (N−M^{T}L^{−1}M)<0 and L<0",
     "and L<0.",
-    "M=(−4.4 & 0 & 1.2 \\\\ 0 & −4.3 & 0 \\\\ 0.9 & 0 & −4.6)"
+    "M=(−4.4 & 0 & 1.2 \\\\ 0 & −4.3 & 0 \\\\ 0.9 & 0 & −4.6)",
+    "**Source:** PMC (structured JATS)\n\n**Notices:**\n- **correction-forward:** Corrigendum to “Securing consensus in fractional-order multi-agent systems: Algebraic approaches against Byzantine attacks” [Heliyon Volume 10, Issue 22, November 2024, Article e40335] — PMCID PMC12435033 — PMID 41216527 — DOI 10.1016/j.heliyon.2025.e43572\n\n**Authors (7):**"
   ],
-  "notContains": ["501100001809", "501100014881", "∑j=1Nlij", "(LMMTN)", "−4.401.20"],
+  "notContains": [
+    "501100001809",
+    "501100014881",
+    "∑j=1Nlij",
+    "(LMMTN)",
+    "−4.401.20",
+    "**Retracted:**"
+  ],
   "structuredContains": [
+    "PMC12435033",
+    "10.1016/j.heliyon.2025.e43572",
     "It is evident that ∑_{j=1}^{N}l_{ij}=0 for i=1,2,...,N.",
     "(L & M \\\\ M^{T} & N)<0.",
     "Which also hold the (N−M^{T}L^{−1}M)<0 and L<0",

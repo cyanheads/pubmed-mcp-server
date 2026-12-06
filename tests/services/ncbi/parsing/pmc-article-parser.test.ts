@@ -4128,6 +4128,211 @@ describe('back matter as sections (#206)', () => {
   });
 });
 
+describe('front-matter notes read as back matter (#340)', () => {
+  const XLINK = 'xmlns:xlink="http://www.w3.org/1999/xlink"';
+  const BODY = '<sec><title>Results</title><p>Body text.</p></sec>';
+  const ACK = '<ack><title>Acknowledgments</title><p>We thank the lab.</p></ack>';
+  const REFS =
+    '<ref-list><ref id="R1"><mixed-citation>Alpha A. A study. 2020.</mixed-citation></ref></ref-list>';
+  /** PMC13037964's PLOS Data Availability statement, as deposited. */
+  const PLOS_NOTE = `<notes><title>Data Availability</title><p>The data underlying the results presented in the study are available from the Gene Expression Omnibus repository (<ext-link ${XLINK} xlink:href="https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE298690" ext-link-type="uri">https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE298690)</ext-link>.</p></notes>`;
+  const PLOS_TEXT =
+    'The data underlying the results presented in the study are available from the Gene Expression Omnibus repository (https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE298690).';
+  /** Europe PMC's own wrapper on a converted deposit: history dates and keywords, never article content. */
+  const EPMC_ARTICLE_NOTES =
+    '<notes notes-type="article-notes"><sec id="historyarticle-meta1" sec-type="history" disp-level="2"><p>Received 2019 Nov 5; Accepted 2019 Dec 18; Collection date 2019.</p></sec>' +
+    '<sec id="kwd-group1" sec-type="kwd-group" disp-level="2"><p><bold>Keywords:</bold> macrophage, <italic>Leishmania</italic></p></sec></notes>';
+
+  /** Parse an `<article>` whose `<front>` carries `front` after its `<article-meta>`, with `body` and `back` when given. */
+  const parseArticle = ({
+    front = '',
+    body,
+    back,
+  }: {
+    front?: string;
+    body?: string | undefined;
+    back?: string | undefined;
+  }) =>
+    parsePmcArticle(
+      jatsArticle(
+        '<article><front><journal-meta><journal-title-group><journal-title>J</journal-title></journal-title-group></journal-meta>' +
+          `<article-meta><article-id pub-id-type="pmcid">PMC1</article-id></article-meta>${front}</front>` +
+          (body === undefined ? '' : `<body>${body}</body>`) +
+          (back === undefined ? '' : `<back>${back}</back>`) +
+          '</article>',
+      ),
+    );
+
+  it('leaves an article whose <front> carries no <notes> as it read before', () => {
+    const parsed = parseArticle({ body: BODY, back: ACK + REFS });
+    expect(parsed.sections).toEqual([{ title: 'Results', text: 'Body text.' }]);
+    expect(parsed.backSections).toEqual([{ title: 'Acknowledgments', text: 'We thank the lab.' }]);
+    expect('backSections' in parseArticle({ body: BODY, back: REFS })).toBe(false);
+  });
+
+  it('returns a titled front <notes> after every <back> section (PMC13037964)', () => {
+    const parsed = parseArticle({ front: PLOS_NOTE, body: BODY, back: ACK + REFS });
+    expect(parsed.sections).toEqual([{ title: 'Results', text: 'Body text.' }]);
+    expect(parsed.backSections).toEqual([
+      { title: 'Acknowledgments', text: 'We thank the lab.' },
+      { title: 'Data Availability', text: PLOS_TEXT },
+    ]);
+  });
+
+  it('titles an untitled front <notes> Notes, whatever its notes-type (PMC13758936, PMC8963249)', () => {
+    const parsed = parseArticle({
+      front:
+        `<notes notes-type="frontiers-research-topic"><p>Editorial on the Research Topic <ext-link ${XLINK} xlink:href="https://www.frontiersin.org/research-topics/69010/" ext-link-type="uri">Plant virus evolution</ext-link> </p></notes>` +
+        '<notes notes-type="status-note"><p>New search for studies and content updated (no change to conclusions)</p></notes>',
+      body: BODY,
+    });
+    expect(parsed.backSections).toEqual([
+      { title: 'Notes', text: 'Editorial on the Research Topic Plant virus evolution' },
+      {
+        title: 'Notes',
+        text: 'New search for studies and content updated (no change to conclusions)',
+      },
+    ]);
+  });
+
+  it('keeps a front note and the copy the deposit repeats in <back>, the back copy first (PMC10186863)', () => {
+    const note = 'This article is a corrected and republished version of an earlier article.';
+    const parsed = parseArticle({
+      front: `<notes notes-type="publisher-note"><title>PUBLISHER’S NOTE</title><p>${note}</p></notes>`,
+      body: BODY,
+      back: `${ACK}<notes notes-type="publishers-note-dup"><p>${note}</p></notes>${REFS}`,
+    });
+    expect(parsed.backSections).toEqual([
+      { title: 'Acknowledgments', text: 'We thank the lab.' },
+      { title: 'Notes', text: note },
+      { title: 'PUBLISHER’S NOTE', text: note },
+    ]);
+  });
+
+  it('nests the back-matter elements a front <notes> holds as subsections, at every depth', () => {
+    const parsed = parseArticle({
+      front:
+        // PMC13385198's Wiley shape: a self-citation paragraph, then a footnote group.
+        '<notes><p content-type="self-citation">See the companion trial.</p>' +
+        '<fn-group><fn id="fn1"><p><bold>Academic Editor:</bold> Jane Doe</p></fn></fn-group></notes>' +
+        '<notes><title>Declarations</title><notes><title>Ethics</title><p>Approved.</p>' +
+        '<notes><title>Funding disclosure</title><p>Grant.</p></notes></notes></notes>',
+      body: BODY,
+    });
+    expect(parsed.backSections).toEqual([
+      {
+        title: 'Notes',
+        text: 'See the companion trial.',
+        subsections: [{ title: 'Footnotes', text: 'Academic Editor: Jane Doe' }],
+      },
+      {
+        title: 'Declarations',
+        text: '',
+        subsections: [
+          {
+            title: 'Ethics',
+            text: 'Approved.',
+            subsections: [{ title: 'Funding disclosure', text: 'Grant.' }],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('skips Europe PMC’s article-notes wrapper, alone or beside a publisher note (PMC7005219)', () => {
+    const alone = parseArticle({ front: EPMC_ARTICLE_NOTES, body: BODY });
+    expect('backSections' in alone).toBe(false);
+    expect(alone.sections).toEqual([{ title: 'Results', text: 'Body text.' }]);
+
+    const beside = parseArticle({ front: EPMC_ARTICLE_NOTES + PLOS_NOTE, body: BODY });
+    expect(beside.backSections).toEqual([{ title: 'Data Availability', text: PLOS_TEXT }]);
+    expect(JSON.stringify(beside)).not.toContain('Received 2019');
+  });
+
+  it('leaves the body of a record with a front note and no <body> empty (PMC8963249)', () => {
+    const parsed = parseArticle({
+      front: '<notes notes-type="status-note"><p>New search for studies.</p></notes>',
+    });
+    expect(parsed.sections).toEqual([]);
+    expect(parsed.backSections).toEqual([{ title: 'Notes', text: 'New search for studies.' }]);
+  });
+
+  it('reads a front note’s self-citation as the reference list reads it (pmc12806063)', () => {
+    // Pretty-printed as Wiley deposits it: zero characters between the last two <pub-id>s.
+    const parsed = parseArticle({
+      front:
+        '<notes><p content-type="self-citation">\n<mixed-citation publication-type="self-citation" id="qub292-cit-0021">\n' +
+        '<string-name name-style="western">\n<surname>Li</surname>\n<given-names>LM</given-names>\n</string-name>. ' +
+        '<article-title>Commentary to “The human intelligence evolved from proximal cis‐regulatory saltations”</article-title>. ' +
+        '<source>Quantitative Biology</source>. <year>2025</year>;<elocation-id>e92</elocation-id>. <pub-id pub-id-type="doi">10.1002/qub2.92</pub-id>\n' +
+        '<pub-id pub-id-type="pmcid">PMC12806063</pub-id><pub-id pub-id-type="pmid">41675504</pub-id></mixed-citation>\n</p></notes>',
+      body: BODY,
+    });
+    expect(parsed.backSections).toEqual([
+      {
+        title: 'Notes',
+        text: 'Li LM. Commentary to “The human intelligence evolved from proximal cis‐regulatory saltations”. Quantitative Biology. 2025;e92. DOI 10.1002/qub2.92 PMCID PMC12806063 PMID 41675504',
+      },
+    ]);
+  });
+
+  it('names a front note as the section of a table or asset inside it', () => {
+    const parsed = parseArticle({
+      front:
+        `<notes><title>Data Availability</title><p>Files:<supplementary-material id="S1"><label>File S1</label><media ${XLINK} xlink:href="s1.csv"/></supplementary-material></p>` +
+        '<table-wrap id="TN"><label>Table N1</label><table><tbody><tr><td>n</td></tr></tbody></table></table-wrap></notes>',
+      body: BODY,
+    });
+    expect(parsed.backSections).toEqual([
+      { title: 'Data Availability', text: 'Files:\n\n[Supplementary: File S1]' },
+    ]);
+    expect(parsed.assets?.map((a) => [a.id, a.sectionTitle])).toEqual([
+      ['S1', 'Data Availability'],
+    ]);
+    expect(parsed.tables?.map((tb) => [tb.id, tb.sectionTitle])).toEqual([
+      ['TN', 'Data Availability'],
+    ]);
+  });
+});
+
+describe('a citation set in prose reads as the reference list reads it (#340)', () => {
+  const NAMES =
+    '<person-group person-group-type="author"><name><surname>Doman</surname><given-names>JL</given-names></name>' +
+    '<name><surname>Raguram</surname><given-names>A</given-names></name></person-group>';
+  const MIXED = `<mixed-citation>${NAMES}. Cell. 2023;186:1.<pub-id pub-id-type="pmid">37657419</pub-id><pub-id pub-id-type="doi">10.1016/j.cell.2023.07.039</pub-id></mixed-citation>`;
+  const ELEMENT =
+    '<element-citation publication-type="journal"><person-group><name><surname>Doman</surname><given-names>J.L.</given-names></name></person-group>' +
+    '<source>Cell</source><year>2023</year><volume>186</volume><fpage>56</fpage><lpage>71</lpage><pub-id pub-id-type="pmid">37657419</pub-id></element-citation>';
+
+  /** The text of the one body section holding `paragraph`. */
+  const textOf = (paragraph: string) =>
+    parsePmcArticle(jatsArticle(articleXml('', `<sec><title>Results</title>${paragraph}</sec>`)))
+      .sections[0]?.text;
+
+  it('separates the names and the typed identifiers of a <mixed-citation>, punctuation after it kept', () => {
+    expect(textOf(`<p>As shown by ${MIXED}, editors improved.</p>`)).toBe(
+      'As shown by Doman JL, Raguram A. Cell. 2023;186:1. PMID 37657419 DOI 10.1016/j.cell.2023.07.039, editors improved.',
+    );
+  });
+
+  it('delimits the fields of an <element-citation>', () => {
+    expect(textOf(`<p>See ${ELEMENT}.</p>`)).toBe(
+      'See Doman J.L. Cell 2023 186 56–71 PMID 37657419.',
+    );
+  });
+
+  it('reads one form of a <citation-alternatives>, the mixed citation before the structured one', () => {
+    expect(
+      textOf(`<p>See <citation-alternatives>${ELEMENT}${MIXED}</citation-alternatives>.</p>`),
+    ).toBe(
+      'See Doman JL, Raguram A. Cell. 2023;186:1. PMID 37657419 DOI 10.1016/j.cell.2023.07.039.',
+    );
+    expect(textOf(`<p>See <citation-alternatives>${ELEMENT}</citation-alternatives>.</p>`)).toBe(
+      'See Doman J.L. Cell 2023 186 56–71 PMID 37657419.',
+    );
+  });
+});
+
 describe('footnotes the section walk reads in body text (#229)', () => {
   /** Parse an `<article>` whose `<body>` (and optional `<back>`) carry the given XML. */
   const parseArticle = (body: string, back?: string) =>
@@ -4984,5 +5189,202 @@ describe('article-meta license statements (#269)', () => {
       ),
     );
     expect(parsed).not.toHaveProperty('licenses');
+  });
+});
+
+describe('article-meta notice links (#337)', () => {
+  const XLINK = 'xmlns:xlink="http://www.w3.org/1999/xlink"';
+  const BODY = '<sec><title>Results</title><p>Body text.</p></sec>';
+
+  /** A `<related-article>` as PMC deposits it: typed, linked by `ext-link-type`, with its title, citation and `<pub-id>`s. */
+  const related = (type: string, href: string, inner: string, linkType = 'pmc') =>
+    `<related-article ${XLINK} related-article-type="${type}" xml:lang="en" journal-id="J" journal-id-type="nlm-ta" ext-link-type="${linkType}" xlink:href="${href}">${inner}</related-article>`;
+  const pubIds = (ids: Record<string, string>) =>
+    Object.entries(ids)
+      .map(([type, value]) => `<pub-id pub-id-type="${type}">${value}</pub-id>`)
+      .join('');
+  const CITATION = '<volume>30</volume><date><year>2025</year></date><source>A Journal</source>';
+
+  /** PMC6894134's retraction link, as PMC EFetch and Europe PMC both serve it. */
+  const PMC6894134_RETRACTION = related(
+    'retraction-forward',
+    'PMC12008909',
+    '<article-title>Retraction Note: MicroRNA-582–3p negatively regulates cell proliferation and cell cycle progression in acute myeloid leukemia by targeting cyclin B2</article-title>' +
+      `${CITATION}${pubIds({ doi: '10.1186/s11658-025-00729-3', pmcid: 'PMC12008909', pmid: '40251503' })}`,
+  );
+
+  /** Europe PMC's prose rewrite of a link on a converted deposit (PMC4494595, PMC7005219). */
+  const prose = (type: string, lead: string, pmcid: string, citation: string) =>
+    `<related-article related-article-type="${type}"><bold>${lead}</bold> See <ext-link ${XLINK} ext-link-type="pmcid" xlink:href="${pmcid}">${citation}</ext-link>.</related-article>`;
+
+  /** The notices an article reads with `meta` in its `<article-meta>`. */
+  const noticesOf = (meta: string) => parsePmcArticle(jatsArticle(articleXml(meta, BODY))).notices;
+
+  it('carries no notices field for an article whose article-meta links none', () => {
+    for (const meta of [
+      '',
+      '<article-categories><subj-group><subject>Letter</subject></subj-group></article-categories>',
+    ]) {
+      expect(parsePmcArticle(jatsArticle(articleXml(meta, BODY)))).not.toHaveProperty('notices');
+    }
+  });
+
+  it('reads the type, title and every <pub-id> of a retraction link (PMC6894134)', () => {
+    expect(noticesOf(PMC6894134_RETRACTION)).toEqual([
+      {
+        type: 'retraction-forward',
+        title:
+          'Retraction Note: MicroRNA-582–3p negatively regulates cell proliferation and cell cycle progression in acute myeloid leukemia by targeting cyclin B2',
+        doi: '10.1186/s11658-025-00729-3',
+        pmcId: 'PMC12008909',
+        pmid: '40251503',
+      },
+    ]);
+  });
+
+  it('takes an id no <pub-id> carries from the link’s own xlink:href, by its ext-link-type', () => {
+    const title = '<article-title>Correction: A study</article-title>';
+    expect(
+      noticesOf(
+        // PMC13758936's shape: a `pmcid` <pub-id> only, the same id in the href.
+        related(
+          'correction-forward',
+          'PMC13832500',
+          `${title}${pubIds({ pmcid: 'PMC13832500' })}`,
+        ) +
+          related('correction-forward', '41234567', title, 'pubmed') +
+          related('expression-of-concern', '10.1000/eoc.1', title, 'doi') +
+          related(
+            'correction-forward',
+            'PMC999',
+            `${title}${pubIds({ doi: '10.1000/c.2', pmid: '42' })}`,
+          ),
+      ),
+    ).toEqual([
+      { type: 'correction-forward', title: 'Correction: A study', pmcId: 'PMC13832500' },
+      { type: 'correction-forward', title: 'Correction: A study', pmid: '41234567' },
+      { type: 'expression-of-concern', title: 'Correction: A study', doi: '10.1000/eoc.1' },
+      {
+        type: 'correction-forward',
+        title: 'Correction: A study',
+        doi: '10.1000/c.2',
+        pmcId: 'PMC999',
+        pmid: '42',
+      },
+    ]);
+  });
+
+  it('prefers a <pub-id> to the href when both name the same kind of id', () => {
+    expect(noticesOf(related('retraction-forward', 'PMC1', pubIds({ pmcid: 'PMC2' })))).toEqual([
+      { type: 'retraction-forward', pmcId: 'PMC2' },
+    ]);
+  });
+
+  it('reads Europe PMC’s prose form by its nested pmcid <ext-link>, with no title (PMC4494595, PMC7005219)', () => {
+    expect(
+      noticesOf(
+        prose(
+          'expression-of-concern',
+          'An expression of concern has been published for this article.',
+          'PMC12339168',
+          'Int J Mol Med. 2025 Jul 30;56(4):159',
+        ) +
+          prose(
+            'correction-forward',
+            'This article has been corrected.',
+            'PMC13825304',
+            'Int J Mol Med. 2026 Dec 1;59(1):23',
+          ),
+      ),
+    ).toEqual([
+      { type: 'expression-of-concern', pmcId: 'PMC12339168' },
+      { type: 'correction-forward', pmcId: 'PMC13825304' },
+    ]);
+    expect(
+      noticesOf(
+        prose(
+          'retraction-forward',
+          'This article has been retracted.',
+          'PMC11351090',
+          'Front Immunol. 2024 Aug 14;15:1474944',
+        ) +
+          `<related-article related-article-type="corrected-article">This corrects the article "<ext-link ${XLINK} ext-link-type="pmcid" xlink:href="PMC5526900">l-Arginine Uptake</ext-link>" in volume 8, 839.</related-article>`,
+      ),
+    ).toEqual([{ type: 'retraction-forward', pmcId: 'PMC11351090' }]);
+  });
+
+  it('keeps the four forward types in document order and drops every other (PMC9241835, PMC7005219)', () => {
+    const title = (text: string) => `<article-title>${text}</article-title>`;
+    expect(
+      noticesOf(
+        related('republication', 'PMC10186863', title('Retracted and Republished from: a study')) +
+          related('commentary', 'PMC9927294', title('A letter')) +
+          related('retraction-forward', 'PMC9927318', title('Retraction for Sun et al.')) +
+          related(
+            'corrected-article',
+            'PMC5526900',
+            title(
+              '<sc>l</sc>-Arginine Uptake by <italic toggle="yes">Leishmania donovani</italic>',
+            ),
+          ),
+      ),
+    ).toEqual([
+      {
+        type: 'republication',
+        title: 'Retracted and Republished from: a study',
+        pmcId: 'PMC10186863',
+      },
+      { type: 'retraction-forward', title: 'Retraction for Sun et al.', pmcId: 'PMC9927318' },
+    ]);
+  });
+
+  it('reads no link a notice carries back to its subject, nor any peer-review, commentary or version link', () => {
+    const backward = [
+      'retracted-article',
+      'corrected-article',
+      'object-of-concern',
+      'republished-article',
+      'repub-note',
+      'reviewed-article',
+      'editor-report',
+      'commentary',
+      'update',
+      'updated-article',
+      'retraction-republication',
+      'retracted-republished-article',
+    ];
+    const parsed = parsePmcArticle(
+      jatsArticle(
+        articleXml(
+          backward
+            .map((type) => related(type, 'PMC1', '<article-title>T</article-title>'))
+            .join(''),
+          BODY,
+        ),
+      ),
+    );
+    expect(parsed).not.toHaveProperty('notices');
+  });
+
+  it('reads a link only as a direct child of <article-meta> (PMC7909120)', () => {
+    const forward = related('retraction-forward', 'PMC8830871', '<article-title>T</article-title>');
+    const parsed = parsePmcArticle(
+      jatsArticle(
+        '<article><front><article-meta><article-id pub-id-type="pmcid">PMC7909120</article-id>' +
+          `<title-group><article-title>A notice</article-title></title-group>` +
+          `<abstract><p>Retracted: ${forward}</p></abstract></article-meta></front>` +
+          `<body><sec><title>Results</title><p>See ${forward}.</p>${forward}</sec></body>` +
+          `<back>${forward}<ref-list><ref id="R1"><mixed-citation>Alpha A. A study. 2020. ${forward}</mixed-citation></ref></ref-list></back>` +
+          `<sub-article article-type="reply"><front-stub>${forward}</front-stub><body><p>Reply.</p></body></sub-article>` +
+          '</article>',
+      ),
+    );
+    expect(parsed).not.toHaveProperty('notices');
+  });
+
+  it('keeps a link that names nothing but its type', () => {
+    expect(noticesOf('<related-article related-article-type="retraction-forward"/>')).toEqual([
+      { type: 'retraction-forward' },
+    ]);
   });
 });

@@ -78,13 +78,14 @@ import { parsePmcArticle } from '@/services/ncbi/parsing/pmc-article-parser.js';
 import { findAll, findOne, type JatsNodeList } from '@/services/ncbi/parsing/pmc-xml-helpers.js';
 import { europePmcTitleText, toDisplayText } from '@/services/ncbi/parsing/text-helpers.js';
 import { ensureArray } from '@/services/ncbi/parsing/xml-helpers.js';
-import type {
-  IdConvertRecord,
-  ParsedPmcArticle,
-  ParsedPmcAsset,
-  ParsedPmcTable,
-  XmlPubmedArticle,
-  XmlPubmedArticleSet,
+import {
+  type IdConvertRecord,
+  type ParsedPmcArticle,
+  type ParsedPmcAsset,
+  type ParsedPmcTable,
+  PMC_NOTICE_TYPES,
+  type XmlPubmedArticle,
+  type XmlPubmedArticleSet,
 } from '@/services/ncbi/types.js';
 import { extractHtml } from '@/services/unpaywall/html-extraction.js';
 import type {
@@ -98,6 +99,7 @@ import {
 } from '@/services/unpaywall/unpaywall-service.js';
 import { buildDeferralNotice, fitWholeItems } from './_budget.js';
 import { conceptMeta, EDAM_DATA_RETRIEVAL, SCHEMA_SCHOLARLY_ARTICLE } from './_concepts.js';
+import { noticeBanner } from './_notices.js';
 import { outlineShares } from './_outline-shares.js';
 import {
   doiInputSchema,
@@ -527,18 +529,18 @@ function findSectionFilterMiss(
  * which needs a non-empty pre-filter body: the two never overlap. Evaluated
  * against the *pre-filter* article so a `sections` filter can't be mistaken for
  * an upstream absence, and before {@link withBackMatter}, so acknowledgments and
- * a data-availability note alone are no body and the chain still moves on to the
- * next tier. (#86, #206)
+ * a data-availability note alone — in `<back>` or in `<front>` — are no body and
+ * the chain still moves on to the next tier. (#86, #206, #340)
  */
 function isBodylessArticle(parsed: ParsedPmcArticle): boolean {
   return parsed.sections.length === 0;
 }
 
 /**
- * The parsed article with its back-matter sections appended after the body
- * ones, where every filter, slice, and budget downstream treats them as ordinary
- * sections, and with no `backSections` field of its own left to reach the
- * output. (#206)
+ * The parsed article with its back-matter sections — the publisher's front
+ * `<notes>` last among them — appended after the body ones, where every filter,
+ * slice, and budget downstream treats them as ordinary sections, and with no
+ * `backSections` field of its own left to reach the output. (#206, #340)
  */
 function withBackMatter({ backSections, ...article }: ParsedPmcArticle): ParsedPmcArticle {
   return backSections ? { ...article, sections: [...article.sections, ...backSections] } : article;
@@ -841,6 +843,39 @@ const LicenseSchema = z
   })
   .describe('One license statement the article deposits');
 
+/** One notice link from the article-meta `<related-article>`s, relayed as deposited. (#337) */
+const DepositNoticeSchema = z
+  .object({
+    type: z
+      .enum(PMC_NOTICE_TYPES)
+      .describe(
+        "The link's JATS `related-article-type`, as deposited: `retraction-forward` links the article's retraction notice, `correction-forward` a correction, `expression-of-concern` an expression of concern, and `republication` the version that replaced it.",
+      ),
+    title: z
+      .string()
+      .optional()
+      .describe(
+        "Title of the linked notice or replacement. Absent when the link carries none, as Europe PMC's rewritten form of the link never does.",
+      ),
+    doi: z
+      .string()
+      .optional()
+      .describe('DOI of the linked article. Absent when the link carries none.'),
+    pmcId: z
+      .string()
+      .optional()
+      .describe(
+        'PMC ID of the linked article — pass it to `pubmed_fetch_fulltext` to read it. Absent when the link carries none.',
+      ),
+    pmid: z
+      .string()
+      .optional()
+      .describe(
+        'PMID of the linked article — pass it to `pubmed_fetch_articles` to read it. Absent when the link carries none.',
+      ),
+  })
+  .describe('A retraction, correction, expression of concern, or replacement the article links to');
+
 const PmcArticleSchema = z
   .object({
     source: z
@@ -878,12 +913,18 @@ const PmcArticleSchema = z
       .describe(
         "The reuse statements the article's JATS deposits, from NCBI PMC and Europe PMC alike: one entry per `<license>` in its article-meta `<permissions>`, in document order. Figure and table permissions are not included. Relayed as deposited, never interpreted. Absent when the article-meta carries no `<license>`.",
       ),
+    notices: z
+      .array(DepositNoticeSchema)
+      .optional()
+      .describe(
+        "The retraction, correction, expression-of-concern, and republication links the article's own JATS deposit carries in its article-meta, from NCBI PMC and Europe PMC alike, in document order. A link a notice carries back to the article it concerns, a peer-review or commentary link, and a link annotating a cited reference are not included. Absent when the deposit carries none — which does not show the article was never retracted or corrected: `pubmed_fetch_articles` reports NCBI's links for its PMID.",
+      ),
     articleType: z.string().optional().describe('Article type'),
     publicationDate: PublicationDateSchema.optional(),
     sections: z
       .array(SectionSchema)
       .describe(
-        'Article sections in source order: the body, then the back matter — acknowledgments, notes and declarations, footnotes, glossary, appendices. A back-matter element with no heading of its own is titled by its kind, such as `Footnotes` or `Appendix`.',
+        'Article sections: the body, then the back matter, each in source order — acknowledgments, notes and declarations, footnotes, glossary, appendices, and last the notes a publisher places in the front matter, such as a data availability statement. A back-matter element with no heading of its own is titled by its kind, such as `Footnotes`, `Notes`, or `Appendix`.',
       ),
     tables: z
       .array(TableSchema)
@@ -1982,7 +2023,7 @@ export function buildFulltextDescription(tiers: {
   unpaywall: boolean;
 }): string {
   const base =
-    'Fetch full-text articles from PubMed Central as structured sections — the body, then back matter such as acknowledgments, declarations, and appendices — with tables and references.';
+    'Fetch full-text articles from PubMed Central as structured sections — the body, then back matter such as acknowledgments, data availability statements, declarations, and appendices — with tables and references.';
   const epmcClause =
     'Europe PMC `fullTextXML` (structured JATS for its open-access subset, preprints included)';
   const unpaywallClause =
@@ -2119,7 +2160,7 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
         .min(1)
         .optional()
         .describe(
-          'Per-article budget for body text, in characters. Counts `source=pmc` section and subsection text — which carries the inline blocks the parser renders in place, such as lists, definition lists, block quotes, boxed text, preformatted blocks and displayed formulae — plus table label, caption, cell and footnote text and asset label, caption and `href` text; or the `source=unpaywall` `content` body. Titles, abstracts, identifiers, licenses, and references are never counted or shortened. Shortened text ends at the last word boundary inside its allowance, so it can come back a few characters under it; a section or subsection whose allowance cannot hold its first word returns no text rather than part of that word, so it is dropped in `truncate` mode and heading-only in `outline` mode, while text that is one unbroken token, such as a sequence or URL, is cut at the allowance. The counted unit is that text alone — the Markdown grid `content[]` renders around the cells (pipes, padding, the divider row, headings) is scaffolding this budget does not measure, so a table renders longer than it costs here. Body sections are served first, then tables, then assets, then back-matter sections, each spending what is left, in document order. For tables and assets, admission stops at the first entry that does not fit, and every entry from there on is dropped whole rather than cut mid-row or returned with a shortened caption, counted in `truncation.omittedTables` / `truncation.omittedAssets` and named in `truncation.articles[].omittedTableNames` / `omittedAssetNames`. Back matter takes only what remains and is shortened or dropped as body sections are; `sections` still returns it after the body. Applied after `sections`, `maxSections`, `includeReferences`, `includeTables`, and `includeAssets`, so semantic filtering is unaffected. This knob alone bounds only bodies: the response-wide ceiling it implies is this value times the number of articles returned, plus every uncounted field. Use `maxResponseCharacters` for a true whole-response ceiling. Omit for the full body.',
+          'Per-article budget for body text, in characters. Counts `source=pmc` section and subsection text — which carries the inline blocks the parser renders in place, such as lists, definition lists, block quotes, boxed text, preformatted blocks and displayed formulae — plus table label, caption, cell and footnote text and asset label, caption and `href` text; or the `source=unpaywall` `content` body. Titles, abstracts, identifiers, licenses, notices, and references are never counted or shortened. Shortened text ends at the last word boundary inside its allowance, so it can come back a few characters under it; a section or subsection whose allowance cannot hold its first word returns no text rather than part of that word, so it is dropped in `truncate` mode and heading-only in `outline` mode, while text that is one unbroken token, such as a sequence or URL, is cut at the allowance. The counted unit is that text alone — the Markdown grid `content[]` renders around the cells (pipes, padding, the divider row, headings) is scaffolding this budget does not measure, so a table renders longer than it costs here. Body sections are served first, then tables, then assets, then back-matter sections, each spending what is left, in document order. For tables and assets, admission stops at the first entry that does not fit, and every entry from there on is dropped whole rather than cut mid-row or returned with a shortened caption, counted in `truncation.omittedTables` / `truncation.omittedAssets` and named in `truncation.articles[].omittedTableNames` / `omittedAssetNames`. Back matter takes only what remains and is shortened or dropped as body sections are; `sections` still returns it after the body. Applied after `sections`, `maxSections`, `includeReferences`, `includeTables`, and `includeAssets`, so semantic filtering is unaffected. This knob alone bounds only bodies: the response-wide ceiling it implies is this value times the number of articles returned, plus every uncounted field. Use `maxResponseCharacters` for a true whole-response ceiling. Omit for the full body.',
         ),
       maxCharactersPerSection: z
         .number()
@@ -4207,6 +4248,20 @@ function markdownUrl(url: string): string {
   return /^https?:\/\/\S+$/i.test(url) ? `[${label}](<${url.replace(/[<>\\]/g, '\\$&')}>)` : label;
 }
 
+/**
+ * One deposit notice as a list item: its type, then its title and ids, which
+ * share the item's paragraph and so take the paragraph escape. (#261, #337)
+ */
+function depositNoticeLine(notice: z.infer<typeof DepositNoticeSchema>): string {
+  const parts = [
+    notice.title && escapeMarkdownInParagraph(notice.title),
+    notice.pmcId && `PMCID ${escapeMarkdownInParagraph(notice.pmcId)}`,
+    notice.pmid && `PMID ${escapeMarkdownInParagraph(notice.pmid)}`,
+    notice.doi && `DOI ${escapeMarkdownInParagraph(notice.doi)}`,
+  ].filter(Boolean);
+  return parts.length > 0 ? `- **${notice.type}:** ${parts.join(' — ')}` : `- **${notice.type}**`;
+}
+
 function formatPmcArticle(
   a: z.infer<typeof PmcArticleSchema>,
   lines: string[],
@@ -4224,6 +4279,15 @@ function formatPmcArticle(
       : 'PMC (structured JATS)';
   lines.push(`**Source:** ${sourceLabel}`);
 
+  // A retraction or correction qualifies everything below it, so it leads, ahead
+  // of name lists that grow with the record, as NCBI's links lead in
+  // `pubmed_fetch_articles`; the banner names the deposit as their source. (#337)
+  if (a.notices?.length) {
+    const retracted = a.notices.some((notice) => notice.type === 'retraction-forward');
+    lines.push('', noticeBanner(retracted, "The article's own JATS deposit"));
+    for (const notice of a.notices) lines.push(depositNoticeLine(notice));
+  }
+
   // Every upstream value below is escaped on its own — a list item's value with
   // its line start too, since it opens the item's content; the bullets, bold and
   // separators around them are this server's. (#255)
@@ -4240,9 +4304,9 @@ function formatPmcArticle(
   // The journal and identifier lines form one paragraph, so each value takes the
   // paragraph escape: a lone delimiter in two of them would otherwise pair across
   // lines, and one in the volume would close its `**…**`. The paragraph opens
-  // after a blank line when it follows the author or affiliation list, which
-  // it would otherwise continue as part of the list's last item. (#261)
-  const followsList = Boolean(a.authors?.length || a.affiliations?.length);
+  // after a blank line when it follows the notice, author or affiliation list,
+  // which it would otherwise continue as part of the list's last item. (#261)
+  const followsList = Boolean(a.notices?.length || a.authors?.length || a.affiliations?.length);
   const meta: string[] = [];
   if (a.journal) {
     const j = a.journal;

@@ -4,6 +4,9 @@
 ### Securing consensus in fractional-order multi-agent systems: Algebraic approaches against Byzantine attacks
 **Source:** PMC (structured JATS)
 
+**Notices:**
+- **correction-forward:** Corrigendum to “Securing consensus in fractional-order multi-agent systems: Algebraic approaches against Byzantine attacks” \[Heliyon Volume 10, Issue 22, November 2024, Article e40335\] — PMCID PMC12435033 — PMID 41216527 — DOI 10.1016/j.heliyon.2025.e43572
+
 **Authors (7):**
 - Yubin Zhong
 - Asad Khan

@@ -130,11 +130,45 @@ const NESTED_ARTICLE = `<article article-type="case-report"><front><article-meta
 <sec><title>Variants</title><p>${VARIANT}</p></sec></sec></sec>
 </body></article>`;
 
+/** PMC13037964's five body sections, by title and text, trimmed. */
+const PLOS_BODY: [string, string][] = [
+  ['Introduction', 'Medulloblastoma is the most common malignant brain tumor of childhood.'],
+  ['Materials and methods', 'Expression profiles were downloaded and normalized.'],
+  ['Results', 'Six hub genes separated the risk groups.'],
+  ['Discussion', 'The signature stratified survival in two cohorts.'],
+  ['Supporting information', 'S1 Table lists the primers.'],
+];
+const PLOS_ACK = 'We thank the GEO contributors.';
+const PLOS_DATA =
+  'The data underlying the results presented in the study are available from the Gene Expression Omnibus repository (GSE298690).';
+
+/**
+ * PMC13037964's shape: PLOS deposits its Data Availability statement as a
+ * `<notes>` in `<front>`, after `<article-meta>`, and its acknowledgments in
+ * `<back>` (#340).
+ */
+const PLOS_ARTICLE = `<article article-type="research-article"><front><article-meta>
+<article-id pub-id-type="pmcid">PMC13037964</article-id>
+<title-group><article-title>A six-gene signature for medulloblastoma</article-title></title-group>
+</article-meta><notes><title>Data Availability</title><p>${PLOS_DATA}</p></notes></front><body>
+${PLOS_BODY.map(([title, text]) => `<sec><title>${title}</title><p>${text}</p></sec>`).join('\n')}
+</body><back><ack><p>${PLOS_ACK}</p></ack>
+<ref-list><ref id="R1"><mixed-citation>Alpha A. A study. 2020.</mixed-citation></ref></ref-list></back></article>`;
+
+/** PMC8963249's shape: a Cochrane record with a front status note and no `<body>` (#340). */
+const BODYLESS_NOTE_ARTICLE = `<article article-type="review-article"><front><article-meta>
+<article-id pub-id-type="pmcid">PMC8963249</article-id>
+<title-group><article-title>Interventions for a condition</article-title></title-group>
+<abstract><p>Background: an update.</p></abstract>
+</article-meta><notes notes-type="status-note"><p>New search for studies and content updated (no change to conclusions)</p></notes></front></article>`;
+
 /** Saved PMC EFetch payloads by the id requested. */
 const ARTICLES: Record<string, string> = {
   '13546078': ARTICLE,
   '12696417': TITLES_ARTICLE,
   '10727567': NESTED_ARTICLE,
+  '13037964': PLOS_ARTICLE,
+  '8963249': BODYLESS_NOTE_ARTICLE,
 };
 
 let fetchSpy: ReturnType<typeof vi.spyOn>;
@@ -409,5 +443,80 @@ describe('pubmed_fetch_fulltext sections terms that matched nothing beside terms
     expect(getEnrichment(ctx).notice).toBe(
       `No section or subsection title in PMC13546078 matched the requested term (Discussion); the other term matched. ${recovery}`,
     );
+  });
+});
+
+describe('pubmed_fetch_fulltext front-matter notes as back matter (#340)', () => {
+  const plos = (extra: Record<string, unknown> = {}) =>
+    fetchFulltext({ pmcids: ['PMC13037964'], ...extra });
+  const BODY_TITLES = PLOS_BODY.map(([title]) => title);
+  const BODY_CHARACTERS = PLOS_BODY.reduce((sum, [, text]) => sum + text.length, 0);
+
+  it('returns the front Data Availability statement after Acknowledgments on both surfaces', async () => {
+    const { article, text } = await plos();
+
+    expect(article.sections.map((s) => s.title)).toEqual([
+      ...BODY_TITLES,
+      'Acknowledgments',
+      'Data Availability',
+    ]);
+    expect(article.sections.at(-1)).toEqual({ title: 'Data Availability', text: PLOS_DATA });
+    expect(article).not.toHaveProperty('backSections');
+    expect(text).toContain(
+      `#### Acknowledgments\n${PLOS_ACK}\n\n#### Data Availability\n${PLOS_DATA}`,
+    );
+  });
+
+  it('matches a sections filter on the note, reporting no miss', async () => {
+    const { article, ctx, text } = await plos({ sections: ['data availability'] });
+
+    expect(article.sections).toEqual([{ title: 'Data Availability', text: PLOS_DATA }]);
+    expect(getEnrichment(ctx).notice).toBeUndefined();
+    expect(text).toContain(`#### Data Availability\n${PLOS_DATA}`);
+  });
+
+  it('lists the note last in the outline ledger', async () => {
+    const { result, text } = await plos({ maxCharacters: 20, overflowMode: 'outline' });
+
+    expect(result.truncation?.articles[0]?.sections?.map((s) => s.title)).toEqual([
+      ...BODY_TITLES,
+      'Acknowledgments',
+      'Data Availability',
+    ]);
+    expect(text).toMatch(
+      new RegExp(
+        `^ {2}- Acknowledgments — 0 of ${PLOS_ACK.length} characters.*\\n {2}- Data Availability — 0 of ${PLOS_DATA.length} characters`,
+        'm',
+      ),
+    );
+  });
+
+  it('drops the note before any body section under maxSections', async () => {
+    const { article, result } = await plos({ maxSections: 5 });
+
+    expect(article.sections.map((s) => s.title)).toEqual(BODY_TITLES);
+    expect(result.sectionCap?.articles[0]?.omittedSections).toEqual([
+      { title: 'Acknowledgments' },
+      { title: 'Data Availability' },
+    ]);
+  });
+
+  it('spends the truncate budget on the note last, after the body and Acknowledgments', async () => {
+    const { article, result } = await plos({ maxCharacters: BODY_CHARACTERS + PLOS_ACK.length });
+
+    expect(article.sections.map((s) => s.title)).toEqual([...BODY_TITLES, 'Acknowledgments']);
+    expect(article.sections.at(-1)).toEqual({ title: 'Acknowledgments', text: PLOS_ACK });
+    expect(result.truncation?.omittedSections).toBe(1);
+    expect(result.truncation?.returnedCharacters).toBe(BODY_CHARACTERS + PLOS_ACK.length);
+  });
+
+  it('still routes a record with a front note and no <body> as no-body (PMC8963249)', async () => {
+    const result = await fetchFulltextTool.handler(
+      fetchFulltextTool.input.parse({ pmcids: ['PMC8963249'] }),
+      createMockContext({ errors: fetchFulltextTool.errors }),
+    );
+
+    expect(result.articles).toEqual([]);
+    expect(result.unavailable?.[0]).toMatchObject({ reason: 'no-body' });
   });
 });

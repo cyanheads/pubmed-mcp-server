@@ -104,6 +104,9 @@ The author would like to thank Professor Xuegong Zhang from Tsinghua University 
 #### DATA AVAILABLE STATEMENT
 All data used in the commentary are included in the main article and its supplementary materials file.
 
+#### Notes
+Li LM. Commentary to “The human intelligence evolved from proximal cis‐regulatory saltations”. Quantitative Biology. 2025;e92. DOI 10.1002/qub2.92 PMCID PMC12806063 PMID 41675504
+
 #### References (20)
 - [1 qub292-bib-0001] Li X, Shi J, Li LM. The human intelligence evolved from proximal cis‐regulatory saltations. Quant Biol. 2025;e88. DOI 10.1002/qub2.88 PMCID PMC12806144 PMID 41675509
 - [2 qub292-bib-0002] Wikipedia. Where do we come from? What are we? Where are we going? 2024, September 10.

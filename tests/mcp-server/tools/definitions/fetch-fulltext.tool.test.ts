@@ -10037,6 +10037,26 @@ describe('fetchFulltextTool back matter (issue #206)', () => {
           { title: 'Footnotes', text: 'Publisher’s note.' },
         ]);
       });
+
+      it('reads a publisher’s front <notes> and skips Europe PMC’s article-notes wrapper (#340)', async () => {
+        // PMC10186863 keeps its ASM note in <front>; converted deposits gain the wrapper.
+        serveEpmc(
+          '<article><front><article-meta><article-id pub-id-type="pmcid">PMC42</article-id></article-meta>' +
+            '<notes notes-type="article-notes"><sec sec-type="history"><p>Received 2014 Dec 10; Accepted 2015 Apr 17.</p></sec></notes>' +
+            '<notes notes-type="publisher-note"><title>PUBLISHER’S NOTE</title><p>A corrected and republished version.</p></notes>' +
+            '</front><body><sec><title>Results</title><p>Body text.</p></sec></body></article>',
+        );
+        const call = await runToolContract(fetchFulltextTool, { pmids: ['42'] });
+
+        expect(articleOf(call).sections).toEqual([
+          { title: 'Results', text: 'Body text.' },
+          { title: 'PUBLISHER’S NOTE', text: 'A corrected and republished version.' },
+        ]);
+        expect(rendered(call)).toContain(
+          '#### PUBLISHER’S NOTE\nA corrected and republished version.',
+        );
+        expect(rendered(call)).not.toContain('Received 2014');
+      });
     });
   });
 });
@@ -10433,6 +10453,105 @@ describe('fetchFulltextTool license statements (issue #269)', () => {
       fetchFulltextTool.output.parse(call.structuredContent).truncation;
     expect(truncationOf(budgeted)).toBeDefined();
     expect(truncationOf(budgeted)).toStrictEqual(truncationOf(budgetedUnlicensed));
+  });
+});
+
+describe('fetchFulltextTool deposit notices (issue #337)', () => {
+  beforeEach(() => {
+    mockEFetch.mockReset();
+    mockIdConvert.mockReset();
+    mockParsePmcArticle.mockReset();
+    mockGetUnpaywallService.mockReset();
+    mockGetEpmcService.mockReset();
+    mockGetUnpaywallService.mockReturnValue(undefined);
+    mockGetEpmcService.mockReturnValue(undefined);
+    mockParsePmcArticle.mockImplementation(realParsePmcArticle);
+  });
+
+  const XLINK = 'xmlns:xlink="http://www.w3.org/1999/xlink"';
+  const RETRACTION_TITLE = 'Retraction Note: MicroRNA-582–3p negatively *regulates* [AML]';
+  /** PMC6894134's retraction link, its title given Markdown delimiters. */
+  const RETRACTION = `<related-article ${XLINK} related-article-type="retraction-forward" ext-link-type="pmc" xlink:href="PMC12008909"><article-title>${RETRACTION_TITLE}</article-title><pub-id pub-id-type="doi">10.1186/s11658-025-00729-3</pub-id><pub-id pub-id-type="pmcid">PMC12008909</pub-id><pub-id pub-id-type="pmid">40251503</pub-id></related-article>`;
+  /** Europe PMC's prose form of an expression-of-concern link (PMC4494595). */
+  const EOC_PROSE = `<related-article related-article-type="expression-of-concern"><bold>An expression of concern has been published for this article.</bold> See <ext-link ${XLINK} ext-link-type="pmcid" xlink:href="PMC12339168">Int J Mol Med. 2025;56(4):159</ext-link>.</related-article>`;
+
+  const jats = (
+    meta: string,
+    contrib = '<contrib-group><contrib contrib-type="author"><name><surname>Wang</surname><given-names>L</given-names></name></contrib></contrib-group>',
+  ) =>
+    '<article article-type="letter"><front><article-meta><article-id pub-id-type="pmcid">PMC6894134</article-id>' +
+    `<title-group><article-title>MicroRNA-582-3p in AML</article-title></title-group>${contrib}${meta}</article-meta></front>` +
+    '<body><sec><title>Introduction</title><p>Body text.</p></sec></body></article>';
+
+  function articleNode(xml: string) {
+    const nodes = new XMLParser(ORDERED_XML_PARSER_OPTIONS).parse(xml) as Record<string, unknown>[];
+    const node = nodes.find((n) => 'article' in n);
+    if (!node) throw new Error('fixture has no <article>');
+    return node;
+  }
+  const servePmc = (xml: string) =>
+    mockEFetch.mockResolvedValue([{ 'pmc-articleset': [articleNode(xml)] }]);
+  const textOf = (call: { content: ContentBlock[] }) =>
+    textBlocks(call.content)
+      .map((b) => b.text)
+      .join('\n');
+
+  it('returns a retraction link on both surfaces, its banner ahead of the author list', async () => {
+    servePmc(jats(RETRACTION));
+    const call = await runToolContract(fetchFulltextTool, { pmcids: ['PMC6894134'] });
+
+    const article = fetchFulltextTool.output.parse(call.structuredContent).articles[0];
+    if (article?.source !== 'pmc') throw new Error('expected a pmc article');
+    expect(article.notices).toStrictEqual([
+      {
+        type: 'retraction-forward',
+        title: RETRACTION_TITLE,
+        doi: '10.1186/s11658-025-00729-3',
+        pmcId: 'PMC12008909',
+        pmid: '40251503',
+      },
+    ]);
+    const text = textOf(call);
+    expect(text).toContain(
+      "**Source:** PMC (structured JATS)\n\n**Retracted:** The article's own JATS deposit links a retraction notice to this article.\n" +
+        '- **retraction-forward:** Retraction Note: MicroRNA-582–3p negatively \\*regulates\\* \\[AML\\] — PMCID PMC12008909 — PMID 40251503 — DOI 10.1186/s11658-025-00729-3\n\n**Authors (1):**',
+    );
+    expect(readCommonMark(text)).toContain(
+      '⟨strong⟩retraction-forward:⟨/strong⟩ Retraction Note: MicroRNA-582–3p negatively *regulates* [AML] — PMCID PMC12008909',
+    );
+  });
+
+  it('opens a list with no retraction on Notices, and separates the identifier paragraph after it', async () => {
+    servePmc(jats(EOC_PROSE, ''));
+    const call = await runToolContract(fetchFulltextTool, { pmcids: ['PMC6894134'] });
+
+    const article = fetchFulltextTool.output.parse(call.structuredContent).articles[0];
+    if (article?.source !== 'pmc') throw new Error('expected a pmc article');
+    expect(article.notices).toStrictEqual([
+      { type: 'expression-of-concern', pmcId: 'PMC12339168' },
+    ]);
+    const text = textOf(call);
+    expect(text).toContain(
+      '**Notices:**\n- **expression-of-concern:** PMCID PMC12339168\n\n**Type:** letter',
+    );
+    expect(text).not.toContain('**Retracted:**');
+  });
+
+  it('leaves an article with no qualifying link byte-identical to one with no link at all', async () => {
+    servePmc(jats(''));
+    const bare = await runToolContract(fetchFulltextTool, { pmcids: ['PMC6894134'] });
+    servePmc(
+      jats(
+        `<related-article ${XLINK} related-article-type="corrected-article" ext-link-type="pmc" xlink:href="PMC1"><article-title>Original</article-title></related-article>`,
+      ),
+    );
+    const backward = await runToolContract(fetchFulltextTool, { pmcids: ['PMC6894134'] });
+
+    expect(backward.structuredContent).toStrictEqual(bare.structuredContent);
+    expect(textOf(backward)).toBe(textOf(bare));
+    expect(textOf(bare)).not.toMatch(/\*\*(Notices|Retracted):\*\*/);
+    const article = fetchFulltextTool.output.parse(bare.structuredContent).articles[0];
+    expect(article && 'notices' in article).toBe(false);
   });
 });
 
