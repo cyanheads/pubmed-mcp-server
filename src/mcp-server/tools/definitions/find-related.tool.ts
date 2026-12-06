@@ -877,8 +877,8 @@ export const findRelatedTool = tool('pubmed_find_related', {
     const primaryNotes: string[] = [];
     /**
      * Emits the call's one notice — only the last `ctx.enrich.notice` survives —
-     * with the page-size clamp, when it applied, ahead of the other sentences, then
-     * `primaryNotes`. `nextOffset` is named only when results remain past this page.
+     * in this order: the page-size clamp when it applied, then `primaryNotes`, then
+     * `sentences`. `nextOffset` is named only when results remain past this page.
      */
     const emitNotice = (sentences: string[], nextOffset?: number) => {
       const notes = [...primaryNotes, ...sentences];

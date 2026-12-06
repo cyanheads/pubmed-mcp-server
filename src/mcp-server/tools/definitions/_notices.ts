@@ -1,9 +1,10 @@
 /**
  * @fileoverview The linked-notice block a record opens with: the retraction,
  * erratum, and expression-of-concern links attached to it, under a warning when
- * one is a retraction. `pubmed_format_citations` and `pubmed_fetch_articles`
- * render NCBI's links through `noticeLines`; tools whose links come from another
- * source open their own entry list with `noticeBanner`. (#215, #237)
+ * one is a retraction. `pubmed_fetch_articles`, `pubmed_format_citations`,
+ * `pubmed_search_articles`, and `pubmed_find_related` render NCBI's links through
+ * `noticeLines`; tools whose links come from another source open their own entry
+ * list with `noticeBanner`. (#215, #237, #338)
  * @module src/mcp-server/tools/definitions/_notices
  */
 
@@ -48,7 +49,7 @@ export const NoticeLinkSchema = z
         "NCBI's note on the link, e.g. the correction an erratum makes. Absent when NCBI gives none.",
       ),
   })
-  .describe('A linked notice that qualifies the cited article');
+  .describe('A linked notice that qualifies the article');
 
 const NOTICE_TYPES: ReadonlySet<string> = new Set(CITATION_NOTICE_TYPES);
 

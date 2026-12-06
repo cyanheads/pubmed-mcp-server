@@ -1954,9 +1954,9 @@ const CITATION_TAGS: ReadonlySet<string> = new Set([
  * renderer, and a container of them — a `<citation-alternatives>` or a `<ref>` —
  * by the mixed form it holds, else the structured one. One rule for a reference
  * and for a citation set in prose, such as the self-citation Wiley deposits in a
- * front `<notes>`: read as flow text, its adjacent `<pub-id>`s fused into one
- * number (`PMC1280606341675504`) and an `<element-citation>`'s fields into one
- * token. (#69, #115, #340)
+ * front `<notes>`, which plain flow text would render with its adjacent
+ * `<pub-id>`s fused into one number (`PMC1280606341675504`) and an
+ * `<element-citation>`'s fields run into one token. (#69, #115, #340)
  */
 function renderCitation(node: JatsNode): string {
   switch (tagNameOf(node)) {
