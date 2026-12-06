@@ -268,7 +268,7 @@ src/
       types.ts                          # NCBI/PubMed domain types
       parsing/                          # XML parsers (article, esummary, PMC)
       formatting/                       # Citation formatter (APA, MLA, BibTeX, RIS, Vancouver)
-    icite/                              # NIH iCite service (citation metrics for pubmed_fetch_citation_metrics)
+    icite/                              # NIH iCite service (citation metrics for pubmed_fetch_citation_metrics; citing lists for pubmed_find_related cited_by)
   mcp-server/
     tools/definitions/                  # 12 tool definitions (*.tool.ts)
     resources/definitions/              # database-info.resource.ts

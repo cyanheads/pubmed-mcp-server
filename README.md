@@ -70,7 +70,8 @@ Biomedical literature from PubMed, PubMed Central, and Europe PMC. Search it, fe
 - Reports `totalCount`, the `effectiveQuery` PubMed ran, and the `appliedFilters`
 - Each summary carries `languages` (NLM three-letter codes, e.g. `["ger"]`), so a result set can be screened by language without fetching the records; a record in another language has NLM's English translation as its `title` once NLM has indexed it, and its original-language title until then
 - Rejects blank filter values, impossible dates, and reversed date ranges before PubMed is called
-- `notice` flags a field tag PubMed ignored, a clause that matched nothing (with advice by field), and a quoted phrase PubMed searched as separate words (with the `[tiab:~0]` search that finds the words together); an empty result points to `pubmed_spell_check` first
+- `notice` flags a field tag PubMed ignored, a clause that matched nothing (with advice by field), and a quoted phrase PubMed searched as separate words, including one it mapped to author terms (with the `[tiab:~0]` search that finds the words together); an empty result points to `pubmed_spell_check` first
+- A summary carries `notices` when NCBI links a retraction, erratum, expression of concern, or corrected or retracted-and-republished version to the article, and its text opens with a `**Retracted:**` or `**Notices:**` block under the title. Absent `notices` means NCBI links none, or that ESummary did not describe the record
 
 ---
 
@@ -87,8 +88,9 @@ Biomedical literature from PubMed, PubMed Central, and Europe PMC. Search it, fe
 ### `pubmed_fetch_fulltext` <sub>tool</sub>
 
 - `pmcids`, `pmids`, and `dois` in any mix, up to 50 distinct identifiers per call: the first 10 are fetched and the rest returned in `overLimit` for a follow-up call. A DOI may be sent bare, as a resolver link (`https://doi.org/…`), or with the `doi:` scheme; each is read as the bare DOI, which is what the response echoes. Each is tried against PMC, then Europe PMC, then Unpaywall (needs `UNPAYWALL_EMAIL`); an article several of them name is fetched and returned once, and `viaSource` names the tier that answered
-- `source: "pmc"` returns sections (the body, then back matter such as acknowledgments, declarations, and appendices), tables, and figures; `source: "unpaywall"` returns a best-effort HTML or PDF text body; each read is held to 50 MiB, and an open-access copy over that is a `fetch-failed` miss (a PDF over it falls through to the publisher landing page)
+- `source: "pmc"` returns sections (the body, then back matter such as acknowledgments, declarations, and appendices, and last the notes a publisher places in the front matter, such as a data availability statement), tables, and figures; `source: "unpaywall"` returns a best-effort HTML or PDF text body; each read is held to 50 MiB, and an open-access copy over that is a `fetch-failed` miss (a PDF over it falls through to the publisher landing page)
 - Europe PMC full text is fetched for records Europe PMC marks open access, preprints included; articles carry the `licenses` their PMC JATS states
+- An article carries `notices` for the `retraction-forward`, `correction-forward`, `expression-of-concern`, and `republication` links its own JATS deposit holds, under a banner at the top of its text. An article without `notices` may still have been retracted: `pubmed_fetch_articles` reads NCBI's links for its PMID
 - The tiers share the call's one deadline: a tier with a later one behind it gets half the time left, a tier the deadline cut names the provider's `*_deadline_exceeded` reason in its `detail`, and one it left no time for is `not-attempted`. The PMC ID Converter lookup that routes `pmids` and `dois` takes the same half share while a later tier can run; when it fails, its ids carry a `pmc` `service-error` naming the ID Converter and go on to Europe PMC and Unpaywall
 - Misses carry a typed `reason` and `triedTiers`; `sections`, `maxSections`, `maxCharacters`, `overflowMode`, and `maxResponseCharacters` bound the response, `truncation` reports what was cut, and `sectionCap` names the sections `maxSections` cut
 - A `sections` filter that matches an article only in part adds a notice naming, per article, the terms that matched no section or subsection title there and pointing at `overflowMode: "outline"` to list its headings
@@ -101,13 +103,14 @@ Biomedical literature from PubMed, PubMed Central, and Europe PMC. Search it, fe
 - Cursor pagination via `cursorMark` / `nextCursorMark`, up to 100 per page; a larger page size is served at the cap with a notice naming where to continue. Abstracts arrive as 400-character snippets
 - Optional `sort` of comma-separated `<field> asc|desc` keys; `relevance` is the default order, and a sort Europe PMC cannot use fails as `europepmc_invalid_input`
 - Hits carry `license` and `hasFullTextXml`; a preprint hit names its `preprintServer` (both result types), and `core` hits carry `versionLinks` between a preprint and its published version (`Preprint of` / `Preprint in`, each a `source` + `epmcId` pair for `pubmed_europepmc_fetch`)
+- `core` hits carry `notices`, the retraction, erratum, expression-of-concern, and corrected or retracted-and-republished links in Europe PMC's `commentCorrectionList`, under the `RefType` names `pubmed_fetch_articles` uses, each with `source`, `epmcId` (absent when Europe PMC links no record), `reference`, and `note`; comment, update, `Republished in`, and back-pointing links (`Erratum for`, `Retraction of`) are left out. The hit's text opens with a `**Retracted:**` or `**Notices:**` block, and `lite` hits never carry it
 - Not registered when `EUROPEPMC_ENABLED=false`
 
 ---
 
 ### `pubmed_europepmc_fetch` <sub>tool</sub>
 
-- Up to 25 records per call as `records: [{ source, epmcId }]`, each pair copied from a search hit, with the full abstract, `license`, `hasFullTextXml`, `preprintServer`, and `versionLinks`; unresolved ids land in `notFound`; opt-in `maxResponseCharacters` defers overflow to `deferred.records`
+- Up to 25 records per call as `records: [{ source, epmcId }]`, each pair copied from a search hit, with the full abstract, `license`, `hasFullTextXml`, `preprintServer`, `versionLinks`, and `notices` (as on `pubmed_europepmc_search` `core` hits, opening the record's text); unresolved ids land in `notFound`; opt-in `maxResponseCharacters` defers overflow to `deferred.records`
 - Not registered when `EUROPEPMC_ENABLED=false`
 
 ---
@@ -116,7 +119,7 @@ Biomedical literature from PubMed, PubMed Central, and Europe PMC. Search it, fe
 
 - Up to 1,000 PMIDs per call; the first 200 distinct are fetched and the rest returned in `overLimit`, PMIDs NIH iCite has no record for in `unavailablePmids`
 - Relative Citation Ratio (with a provisional flag), NIH percentile, citation count and rates, Approximate Potential to Translate, MeSH category shares, and clinical citation counts; `includeClinicalCitations` adds `clinicalCitationPmids`, the PMIDs of the clinical articles citing each record (uncapped, so off by default)
-- iCite does not flag retractions; check `pubmed_fetch_articles` for notices
+- iCite does not flag retractions; check `pubmed_fetch_articles` for notices (Europe PMC records carry them too)
 - Source: [NIH iCite](https://icite.od.nih.gov/)
 
 ---
@@ -125,6 +128,7 @@ Biomedical literature from PubMed, PubMed Central, and Europe PMC. Search it, fe
 
 - Up to 50 PMIDs per call, in any mix of `apa`, `mla`, `bibtex`, `ris`, and `vancouver`
 - Bookshelf records cite as edited books, each chapter dated by its own last revision or contribution date; PMIDs that can't be fetched are reported as unavailable
+- APA cites an ahead-of-print article with no volume as `*Journal*. Advance online publication.`, with no volume, issue, or pages; a title ending in `?` or `!` takes no added period in APA, MLA, and Vancouver; MLA writes a bare forename initial with its period (`Geoffrey D.`)
 - Vancouver writes page ranges in elided Citing Medicine form (`1637-1645` → `1637-45`); BibTeX `issn` and RIS `SN` carry the journal's linking ISSN, and RIS `TI` drops its trailing period
 - Retractions, errata, and expressions of concern NCBI links to an article come back as `notices` and are shown ahead of its citations; Vancouver adds a `Retraction in:` / `Erratum in:` note and APA a retraction parenthetical
 
@@ -133,8 +137,9 @@ Biomedical literature from PubMed, PubMed Central, and Europe PMC. Search it, fe
 ### `pubmed_find_related` <sub>tool</sub>
 
 - `similar`, `cited_by`, or `references`, up to 50 per page with offset pagination. A larger page size is served at the cap with a notice naming where to continue
-- Rows carry the same identifiers as search summaries: `doi`, `pmcId` and `pmcUrl` when the record has them, and a `pubmedUrl` on every row, plus `languages`
-- Falls back to Europe PMC, then OpenAlex, and names the provider that answered; fails as `all_providers_failed` if none can. The chain shares the call's one deadline: each step with another behind it (a fallback provider, then the rows' ESummary) gets half the time left, a provider the deadline left no time to ask is reported `not_reached`, and with none left for the ESummary the rows are `pmid` and `pubmedUrl` only, with a notice
+- `cited_by` merges NIH iCite's citing list with NCBI ELink's, each PMID once, newest PMID first, so its totals run past ELink's alone (32450107: 615 rather than 463; 14907713: 289,556 rather than 58,867). `source` is `icite` when iCite held a record for the article. When one of the two fails, the other serves alone and `notice` names the one that did not answer: iCite counts as not answering 5 s after ELink has, and an iCite record of no citers never stands alone for a failed ELink. `similar` and `references` use ELink alone
+- Rows carry the same identifiers as search summaries: `doi`, `pmcId` and `pmcUrl` when the record has them, and a `pubmedUrl` on every row, plus `languages` and, as search summaries do, `notices` for retractions, errata, and expressions of concern NCBI links to the article
+- When neither source has a `cited_by` list, or ELink has none for `similar` or `references`, it falls back to Europe PMC, then OpenAlex, and names the provider that answered; fails as `all_providers_failed` if none can. The chain shares the call's one deadline: each step with another behind it (a fallback provider, then the rows' ESummary) gets half the time left, a provider the deadline left no time to ask is reported `not_reached`, and with none left for the ESummary the rows are `pmid` and `pubmedUrl` only, with a notice
 
 ---
 
@@ -166,6 +171,7 @@ Biomedical literature from PubMed, PubMed Central, and Europe PMC. Search it, fe
 
 - Up to 50 ids per call, all of one declared `idType` (`doi`, `pmid`, `pmcid`); only PMC-indexed articles resolve. A DOI may be a resolver link or carry the `doi:` scheme; `requestedId` keeps the spelling sent
 - One success or error row per id, in order, so a partial batch never fails; a PMID or PMC ID may be zero-padded, and a PMC ID's prefix lower-case
+- An ID Converter answer with no records list is an error, not zero records
 
 ---
 
@@ -189,6 +195,7 @@ PubMed-specific:
 
 - NCBI E-utilities (ESearch, EFetch, ESummary, ELink, ESpell, EInfo, ECitMatch) and the PMC ID Converter, with Europe PMC, OpenAlex, and Unpaywall filling the gaps
 - Shared NCBI request queue: paced request starts, capped concurrency, a cooldown that holds every caller after an NCBI 429, one deadline covering queue wait and retries, and fail-fast for an endpoint whose retries were just spent on an outage: once a call fails on every attempt, after all its retries or at least as many attempts as half of `NCBI_TOTAL_DEADLINE_MS` always fits (5 at defaults), later calls to it make one attempt each until one succeeds
+- Upstream bodies are checked where they enter: an ID Converter, Europe PMC, or OpenAlex body missing the fields a call reads fails with that service's invalid-response error instead of reading as empty, and an OpenAlex body of the wrong shape is not retried
 - One deadline per tool call, 50 s: every upstream request a call makes runs under the smaller of its provider's own deadline and the time the call has left, so a tool that sends several requests or falls back between providers settles inside it, ahead of the 60 s at which MCP clients give up by default
 - XML parsing built for PubMed's inconsistent records: structured abstracts, missing fields, varying date formats
 - Forgiving identifiers: a zero-padded PMID resolves as the PMID it spells in every tool that takes one, and a zero-padded or lower-case PMC ID as the PMC ID it spells in `pubmed_convert_ids` and `pubmed_fetch_fulltext`; `pubmed_fetch_fulltext` also matches DOIs case-insensitively and PMC IDs with or without the `PMC` prefix; `pubmed_convert_ids` and `pubmed_fetch_fulltext` read a DOI link or `doi:` form as the bare DOI
@@ -245,7 +252,7 @@ An [NCBI API key](https://www.ncbi.nlm.nih.gov/account/settings/) in `NCBI_API_K
 | `EUROPEPMC_ENABLED` | Set `false` to disable every Europe PMC call: both Europe PMC tools go unregistered, `pubmed_fetch_fulltext` skips that tier, and `pubmed_find_related` skips that fallback. | `true` |
 | `EUROPEPMC_EMAIL` | Optional contact email sent with Europe PMC requests. | none |
 | `EUROPEPMC_REQUEST_DELAY_MS` | Minimum gap between Europe PMC request starts, in ms. | `200` |
-| `EUROPEPMC_MAX_RETRIES` | Retry attempts for failed Europe PMC, OpenAlex, and iCite requests. | `3` |
+| `EUROPEPMC_MAX_RETRIES` | Retry attempts for failed Europe PMC, OpenAlex, and iCite requests; the iCite request behind `cited_by` makes at most one. | `3` |
 | `EUROPEPMC_TIMEOUT_MS` | Per-request timeout for Europe PMC, OpenAlex, and iCite calls, in ms. | `20000` |
 | `EUROPEPMC_TOTAL_DEADLINE_MS` | Deadline for one Europe PMC or OpenAlex call across queue wait, retries, and backoff, in ms. iCite calls keep a fixed 50 s deadline. | `45000` |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
@@ -316,6 +323,7 @@ The image defaults to HTTP transport, stateless session mode, and logs to `/var/
 | `src/services/ncbi` | NCBI E-utilities service layer — API client, queue, parser, formatter. |
 | `src/services/europe-pmc` | Europe PMC service — search + `fullTextXML` JATS retrieval. Reuses the NCBI JATS parser. |
 | `src/services/unpaywall` | Unpaywall service — DOI → OA location resolution and content fetch (HTML/PDF). HTML extraction runs off-thread: a worker thread per extraction, a 10 s deadline or the time the tool call has left when that is less, two at a time per process. Each content read is held to 50 MiB. |
+| `src/services/icite` | NIH iCite service — citation metrics for `pubmed_fetch_citation_metrics` and the citing list `pubmed_find_related` merges into `cited_by`. |
 | `src/services/openalex` | OpenAlex service — last-resort provider for `pubmed_find_related`. |
 | `src/config` | Server-specific environment variable parsing and validation with Zod. |
 | `tests/` | Unit and integration tests, mirroring the `src/` structure. |
