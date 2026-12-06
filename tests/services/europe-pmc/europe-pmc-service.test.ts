@@ -3,6 +3,9 @@
  * @module tests/services/europe-pmc/europe-pmc-service.test
  */
 
+import { readFileSync } from 'node:fs';
+
+import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -3359,6 +3362,270 @@ describe('EuropePmcService.references', () => {
       pageSize: '10',
       format: 'json',
     });
+  });
+});
+
+/** A recorded Europe PMC body from `fixtures/`, verbatim. */
+function recordedBody(name: string): string {
+  return readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
+}
+
+/** A 200 answer carrying `text` as its body, unaltered. */
+function textResponse(text: string) {
+  return new Response(text, { status: 200, headers: { 'content-type': 'application/json' } });
+}
+
+/**
+ * Europe PMC bodies recorded on 2026-12-05 come through the boundary schema with
+ * every hit and record they carried, and the two error envelopes keep their
+ * classification; a body without the fields the tools read fails as
+ * `europepmc_invalid_response`, unretried, its schema failure kept on the cause.
+ * (#334)
+ */
+describe('Europe PMC response schemas (#334)', () => {
+  beforeEach(() => mockFetchWithTimeout.mockReset());
+
+  it.each([
+    ['search-core-notices.json', 5, ['42382811', '39624286', '35536057', '31844417', '9500320']],
+    ['search-core-pmc-lookup.json', 1, ['31844417']],
+    ['search-core-single-no-id-entry.json', 1, ['42085213']],
+    ['search-core-zero.json', 0, []],
+    ['search-lite.json', 35989, ['42953981', '42550576', '42085213']],
+  ])('passes every hit of the recorded search body %s through', async (name, hitCount, ids) => {
+    const text = recordedBody(name);
+    mockFetchWithTimeout.mockResolvedValue(textResponse(text));
+
+    const result = await makeService().search({ query: 'recorded', pageSize: 100 });
+
+    expect(result.hitCount).toBe(hitCount);
+    expect(result.hits.map((h) => h.id)).toEqual(ids);
+    // Every key of every hit, nested lists included, exactly as Europe PMC sent it.
+    expect(result.hits).toEqual(JSON.parse(text).resultList.result);
+  });
+
+  it('keeps the recorded errMsg envelope a europepmc_invalid_input rejection', async () => {
+    mockFetchWithTimeout.mockResolvedValue(textResponse(recordedBody('search-errmsg.json')));
+
+    await expect(makeService().search({ query: 'x' })).rejects.toMatchObject({
+      code: JsonRpcErrorCode.ValidationError,
+      data: { reason: 'europepmc_invalid_input', epmcErrCode: 404 },
+    });
+  });
+
+  it('keeps the { version }-only envelope a transient europepmc_unreachable', async () => {
+    mockFetchWithTimeout.mockResolvedValue(jsonResponse({ version: '6.9' }));
+
+    await expect(makeService().search({ query: 'x' })).rejects.toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      data: { reason: 'europepmc_unreachable', attempts: 1 },
+    });
+  });
+
+  it('reads a null hit count, echo, and result list as that envelope, never as zero hits', async () => {
+    mockFetchWithTimeout.mockResolvedValue(
+      jsonResponse({ version: '6.9', hitCount: null, request: null, resultList: null }),
+    );
+
+    await expect(makeService().search({ query: 'x' })).rejects.toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      data: { reason: 'europepmc_unreachable', attempts: 1 },
+    });
+  });
+
+  it('counts the hits of a page whose hitCount is null, and ends a walk on a null cursor', async () => {
+    mockFetchWithTimeout.mockResolvedValue(
+      jsonResponse({
+        hitCount: null,
+        nextCursorMark: null,
+        request: { queryString: null },
+        resultList: { result: [{ id: '1', source: 'MED' }] },
+      }),
+    );
+
+    const result = await makeService().search({ query: 'x', pageSize: 1 });
+
+    expect(result).toMatchObject({ hitCount: 1, hits: [{ id: '1', source: 'MED' }] });
+    expect(result.nextCursorMark).toBeUndefined();
+    // A null echo reports the query sent, as a missing one does.
+    expect(result.query).toBe('x');
+  });
+
+  it.each([
+    [
+      'citations',
+      'citations.json',
+      {
+        hitCount: 2114,
+        totalCount: 2114,
+        droppedNoPmid: 5,
+        pmids: [
+          '43033435',
+          '43021685',
+          '42970566',
+          '43009323',
+          '42986679',
+          '42932298',
+          '42885248',
+          '42858882',
+          '42943437',
+          '42647744',
+          '42816606',
+          '42808159',
+          '42946718',
+          '42944112',
+          '42882955',
+          '42910022',
+          '42796769',
+          '42766750',
+          '42763534',
+          '42864363',
+        ],
+      },
+    ],
+    [
+      'references',
+      'references.json',
+      {
+        hitCount: 12,
+        totalCount: 12,
+        droppedNoPmid: 0,
+        pmids: [
+          '22009675',
+          '9705509',
+          '22144687',
+          '22139910',
+          '8401577',
+          '11217851',
+          '23193264',
+          '9254694',
+          '20972220',
+          '22139929',
+          '21062814',
+          '18440982',
+        ],
+      },
+    ],
+    [
+      'citations',
+      'citations-empty.json',
+      { hitCount: 0, totalCount: 0, droppedNoPmid: 0, pmids: [] },
+    ],
+    [
+      'references',
+      'references-none.json',
+      { hitCount: 0, totalCount: 0, droppedNoPmid: 0, pmids: [] },
+    ],
+  ] as const)('reads the recorded %s body %s as before', async (kind, name, expected) => {
+    mockFetchWithTimeout.mockResolvedValue(textResponse(recordedBody(name)));
+
+    const result = await makeService()[kind]('23193287', 25, 1);
+
+    expect(result).toEqual(expected);
+  });
+
+  it('keeps the recorded links errMsg envelope a europepmc_invalid_input rejection', async () => {
+    mockFetchWithTimeout.mockResolvedValue(textResponse(recordedBody('citations-errmsg.json')));
+
+    await expect(makeService().citations('23193287', 1001, 1)).rejects.toMatchObject({
+      code: JsonRpcErrorCode.ValidationError,
+      data: { reason: 'europepmc_invalid_input', epmcErrCode: 404 },
+    });
+  });
+
+  it('reads a links record sent as a lone object, and one with no id, as before', async () => {
+    mockFetchWithTimeout.mockResolvedValue(
+      jsonResponse({
+        hitCount: 2,
+        referenceList: { reference: { id: '8401577', source: 'MED', pubYear: 1993 } },
+      }),
+    );
+    expect(await makeService().references('23193287', 25, 1)).toEqual({
+      hitCount: 2,
+      totalCount: 2,
+      droppedNoPmid: 0,
+      pmids: ['8401577'],
+    });
+
+    mockFetchWithTimeout.mockResolvedValue(
+      jsonResponse({
+        hitCount: 1,
+        citationList: { citation: [{ source: 'MED', title: 'no id' }] },
+      }),
+    );
+    expect(await makeService().citations('23193287', 25, 1)).toEqual({
+      hitCount: 1,
+      totalCount: 0,
+      droppedNoPmid: 1,
+      pmids: [],
+    });
+  });
+
+  it.each([
+    ['a null body', 'null'],
+    [
+      'a hit without an id',
+      JSON.stringify({ hitCount: 1, resultList: { result: [{ source: 'MED', pmid: '1' }] } }),
+    ],
+    [
+      'a hit without a source',
+      JSON.stringify({ hitCount: 1, resultList: { result: { id: '1' } } }),
+    ],
+    [
+      'a correction entry without a type',
+      JSON.stringify({
+        hitCount: 1,
+        resultList: {
+          result: [
+            {
+              id: '1',
+              source: 'MED',
+              commentCorrectionList: { commentCorrection: [{ source: 'MED', id: '2' }] },
+            },
+          ],
+        },
+      }),
+    ],
+  ])(
+    'fails a search body that is %s as europepmc_invalid_response, unretried',
+    async (_label, text) => {
+      mockFetchWithTimeout.mockResolvedValue(textResponse(text));
+
+      const err = (await makeService({ maxRetries: 2 })
+        .search({ query: 'x' })
+        .catch((e: unknown) => e)) as McpError;
+
+      expect(err).toBeInstanceOf(McpError);
+      expect(err.code).toBe(JsonRpcErrorCode.SerializationError);
+      expect(err.data?.reason).toBe('europepmc_invalid_response');
+      expect(err.message).toBe(
+        'Europe PMC returned a search response without the fields its records need.',
+      );
+      expect(err.cause).toBeInstanceOf(z.ZodError);
+      expect(mockFetchWithTimeout).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ['a null body', 'null'],
+    [
+      'a record list that is a string',
+      JSON.stringify({ hitCount: 1, citationList: { citation: 'oops' } }),
+    ],
+  ])('fails a citations body that is %s as europepmc_invalid_response', async (_label, text) => {
+    mockFetchWithTimeout.mockResolvedValue(textResponse(text));
+
+    const err = (await makeService({ maxRetries: 2 })
+      .citations('23193287', 25, 1)
+      .catch((e: unknown) => e)) as McpError;
+
+    expect(err).toBeInstanceOf(McpError);
+    expect(err.code).toBe(JsonRpcErrorCode.SerializationError);
+    expect(err.data?.reason).toBe('europepmc_invalid_response');
+    expect(err.message).toBe(
+      'Europe PMC returned a citations response without the fields its records need.',
+    );
+    expect(err.cause).toBeInstanceOf(z.ZodError);
+    expect(mockFetchWithTimeout).toHaveBeenCalledTimes(1);
   });
 });
 

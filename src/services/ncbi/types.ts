@@ -4,7 +4,11 @@
  * @module src/services/ncbi/types
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
+
 import type { CallDeadline } from '@/services/call-deadline.js';
+import type { CitationNotice } from '@/services/ncbi/formatting/citation-formatter.js';
+import { nullAsAbsent } from '@/services/null-as-absent.js';
 
 // ─── NCBI API Constants & Request Types ─────────────────────────────────────
 
@@ -756,6 +760,21 @@ export interface ESummaryDocSumOldXml {
   Item: ESummaryItem[];
 }
 
+/**
+ * One `<Reference>` of a version 2.0 `DocumentSummary`: a link NCBI attaches to
+ * the record, the ESummary form of EFetch's `CommentsCorrections`. (#338)
+ */
+export interface ESummaryReference {
+  /** `""` for an empty `<Note/>`. Kept as written: the response handler exempts it from numeric coercion. */
+  Note?: string;
+  /** Numeric text is coerced: `<PMID>0</PMID>`, NCBI's placeholder for a notice with no PMID, is the number 0. */
+  PMID?: number | string;
+  /** Kept as written: the response handler exempts it from numeric coercion. */
+  RefSource?: string;
+  /** NCBI's label, e.g. `Retraction in`, `Erratum for`, `Comment in`. */
+  RefType?: string;
+}
+
 // For the newer DocumentSummarySet structure (often from retmode=xml with version=2.0)
 export interface ESummaryDocumentSummary {
   '@_uid': string; // PMID
@@ -790,7 +809,11 @@ export interface ESummaryDocumentSummary {
   PubStatus?: string;
   PubType?: string[]; // Array of publication types
   RecordStatus?: string;
-  References?: unknown[]; // Usually empty or complex
+  /**
+   * The record's linked notices and comments. `<References/>` parses as `""`,
+   * one `<Reference>` as an object, and several as a list. (#338)
+   */
+  References?: '' | { Reference?: ESummaryReference | ESummaryReference[] };
   SO?: string; // Source Abbreviation
   SortTitle?: string;
   Source?: string;
@@ -855,6 +878,14 @@ export interface ParsedBriefSummary {
    * an empty list. (#309)
    */
   languages?: string[];
+  /**
+   * The ESummary `References` links that qualify the record — it was
+   * retracted, corrected, or questioned — in NCBI's order, under the `RefType`
+   * EFetch gives each (`RetractionIn`, `ErratumIn`, …). A `PMID` of `0` and an
+   * empty `Note` read as absent. Read from a version 2.0 `DocumentSummary`
+   * only; absent when no link qualifies, never an empty list. (#338)
+   */
+  notices?: CitationNotice[];
   pmcId?: string;
   pmid: string;
   /**
@@ -996,6 +1027,20 @@ export interface EFetchArticleSet {
 // otherwise. The ordered shape is exposed as `JatsNode` / `JatsNodeList`; no
 // structural types live here for it.
 
+/**
+ * The JATS `related-article-type` values that link an article to a notice about
+ * it or to its replacement — its retraction, correction, expression of concern,
+ * or republished version. The links a notice carries back to its subject
+ * (`retracted-article`, `corrected-article`, `object-of-concern`,
+ * `republished-article`) are not among them. (#337)
+ */
+export const PMC_NOTICE_TYPES = [
+  'retraction-forward',
+  'correction-forward',
+  'expression-of-concern',
+  'republication',
+] as const;
+
 /** Parsed full-text article from PMC. */
 export interface ParsedPmcArticle {
   abstract?: string;
@@ -1006,9 +1051,11 @@ export interface ParsedPmcArticle {
   authors?: ParsedPmcAuthor[];
   /**
    * Back-matter sections — every `<back>` child but `<ref-list>`, in source
-   * order. Kept apart from `sections` so a record with back matter and no body
+   * order, then each `<notes>` a publisher places in `<front>` after
+   * `<article-meta>`, read the same way (Europe PMC's `article-notes` wrapper
+   * aside). Kept apart from `sections` so a record with back matter and no body
    * still reads as bodyless; the tool appends them after the body. Absent when
-   * `<back>` carries none. (#206)
+   * there are none. (#206, #340)
    */
   backSections?: ParsedPmcSection[];
   doi?: string;
@@ -1022,6 +1069,21 @@ export interface ParsedPmcArticle {
    * (#269)
    */
   licenses?: { text?: string; urls?: string[] }[];
+  /**
+   * The notices the article's JATS links it to: one entry per `<related-article>`
+   * directly under `<article-meta>` whose type is one of
+   * {@link PMC_NOTICE_TYPES}, in document order. Each id comes from the
+   * `<pub-id>` of its type, else the link's own `xlink:href` by its
+   * `ext-link-type`, else a nested `<ext-link>` (Europe PMC's prose form); a value
+   * none carries is absent. Absent when the article-meta links none. (#337)
+   */
+  notices?: {
+    type: (typeof PMC_NOTICE_TYPES)[number];
+    title?: string;
+    doi?: string;
+    pmcId?: string;
+    pmid?: string;
+  }[];
   pmcId: string;
   pmcUrl: string;
   pmid?: string;
@@ -1203,30 +1265,39 @@ export interface ECitMatchResult {
 
 // ─── PMC ID Converter Types ──────────────────────────────────────────────────
 
-/** Single record from the PMC ID Converter API response. */
-export interface IdConvertRecord {
-  /** Digital Object Identifier */
-  doi?: string;
-  /** Error message if conversion failed for this ID */
-  errmsg?: string;
-  /** PubMed Central ID (e.g., "PMC1234567") */
-  pmcid?: string;
+/**
+ * One record of a PMC ID Converter answer. Every record carries the
+ * `requested-id` it answers, matched or not; an unmatched one adds `status:
+ * "error"` and an `errmsg`. Other keys pass through unread.
+ */
+const IdConvertRecordSchema = z.looseObject({
+  /** The ID that was originally requested, echoed in the form it was sent */
+  'requested-id': z.string(),
   /**
    * PubMed ID as its exact digits. The converter sends it as a JSON number;
-   * `NcbiService.idConvert` keeps the number's source text, so a PMID past
-   * 2^53 is never rounded.
+   * `NcbiService.idConvert` parses the body keeping the number's source text,
+   * so a PMID past 2^53 reaches this schema as a string and is never rounded.
    */
-  pmid?: string;
-  /** The ID that was originally requested */
-  'requested-id': string;
+  pmid: nullAsAbsent(z.string()),
+  /** PubMed Central ID (e.g., "PMC1234567") */
+  pmcid: nullAsAbsent(z.string()),
+  /** Digital Object Identifier */
+  doi: nullAsAbsent(z.string()),
+  /** Error message if conversion failed for this ID */
+  errmsg: nullAsAbsent(z.string()),
   /** Record-level status: present only on error records */
-  status?: string;
-}
+  status: nullAsAbsent(z.string()),
+});
 
-/** JSON response from the PMC ID Converter API. */
-export interface IdConvertResponse {
-  records: IdConvertRecord[];
-  request: Record<string, unknown>;
-  'response-date': string;
-  status: string;
-}
+/** Single record from the PMC ID Converter API response. */
+export type IdConvertRecord = z.infer<typeof IdConvertRecordSchema>;
+
+/**
+ * A PMC ID Converter JSON answer, parsed once at the service boundary: a
+ * `records` list is required, so a `null` body or one without it fails instead
+ * of reading as "no record" for every requested id. `status`, `request`, and
+ * `response-date` are not read.
+ */
+export const IdConvertResponseSchema = z.looseObject({
+  records: z.array(IdConvertRecordSchema),
+});

@@ -1,6 +1,7 @@
 /**
- * @fileoverview Types for the OpenAlex API. Covers the work lookup (PMID resolve),
- * related/referenced works resolution, and cited-by filter endpoints.
+ * @fileoverview Types for the OpenAlex API, and the schemas its bodies are parsed
+ * with. Covers the work lookup (PMID resolve), related/referenced works
+ * resolution, and cited-by filter endpoints.
  *
  * See https://docs.openalex.org/api-entities/works for the full API.
  * We use three endpoints:
@@ -10,6 +11,10 @@
  *
  * @module src/services/openalex/types
  */
+
+import { z } from '@cyanheads/mcp-ts-core';
+
+import { nullAsAbsent } from '@/services/null-as-absent.js';
 
 /** Base URL for the OpenAlex public API. */
 export const OPENALEX_API_BASE = 'https://api.openalex.org';
@@ -38,43 +43,45 @@ export const OPENALEX_MAX_FILTER_VALUES = 100;
 export const OPENALEX_MAX_UPSTREAM_REQUESTS = 10;
 
 /**
- * Identifier block on an OpenAlex Work. Only `openalex` (the OA ID) is always
- * present; `pmid` is absent for non-PubMed records. We only care about PMIDs —
- * any record without one is dropped.
+ * The work a PMID resolves to (`select=id,related_works,referenced_works`),
+ * parsed once at the service boundary. Declares only what the service reads;
+ * every other key passes through. A sparse work carries empty lists in the
+ * recorded bodies; a `null` list reads as absent, like an empty one.
  */
-export interface OpenAlexWorkIds {
-  doi?: string;
-  mag?: string;
-  openalex?: string;
-  pmid?: string;
-  [key: string]: string | undefined;
-}
+export const OpenAlexWorkSchema = z.looseObject({
+  /** OpenAlex canonical ID, e.g. "https://openalex.org/W2960163646". */
+  id: z.string(),
+  /** IDs of related works (content-based similarity). */
+  related_works: nullAsAbsent(z.array(z.string())),
+  /** IDs of referenced works (this work's reference list). */
+  referenced_works: nullAsAbsent(z.array(z.string())),
+});
+
+/** The work a PMID resolves to. */
+export type OpenAlexWork = z.infer<typeof OpenAlexWorkSchema>;
 
 /**
- * Minimal Work record — only fields the service actually uses. We use
- * `select=id,ids` on batch calls to keep responses small.
+ * One row of a /works list (`select=id,ids`). `ids.pmid` is a PubMed URL,
+ * absent for a record PubMed does not index (11 of 100 sampled cited-by rows) —
+ * such a row is dropped and counted.
  */
-export interface OpenAlexWork {
-  /** OpenAlex canonical ID, e.g. "https://openalex.org/W2960163646". */
-  id: string;
-  ids?: OpenAlexWorkIds;
-  /** IDs of referenced works (this work's reference list). Only present when requested. */
-  referenced_works?: string[];
-  /** IDs of related works (content-based similarity). Only present when requested. */
-  related_works?: string[];
-}
+const OpenAlexListedWorkSchema = z.looseObject({
+  id: z.string(),
+  ids: nullAsAbsent(z.looseObject({ pmid: nullAsAbsent(z.string()) })),
+});
 
-/** Top-level response shape from the /works collection endpoint. */
-export interface OpenAlexWorksResponse {
-  meta?: {
-    count?: number;
-    page?: number;
-    per_page?: number;
-    next_cursor?: string;
-  };
-  results?: OpenAlexWork[];
-  [key: string]: unknown;
-}
+/** One row of a /works list. */
+export type OpenAlexListedWork = z.infer<typeof OpenAlexListedWorkSchema>;
+
+/**
+ * A /works collection body, parsed once at the service boundary: optional
+ * `results` rows and OpenAlex's own total in `meta.count`, the only `meta`
+ * field read.
+ */
+export const OpenAlexWorksResponseSchema = z.looseObject({
+  results: nullAsAbsent(z.array(OpenAlexListedWorkSchema)),
+  meta: nullAsAbsent(z.looseObject({ count: nullAsAbsent(z.number()) })),
+});
 
 /**
  * Resolved PMID list returned by service methods. `pmids` is indexed in

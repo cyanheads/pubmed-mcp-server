@@ -4,6 +4,9 @@
  * @module tests/services/openalex/openalex-service.test
  */
 
+import { readFileSync } from 'node:fs';
+
+import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -742,6 +745,207 @@ describe('a body read failure keeps the request URL out of its message', () => {
  * shortens it when that leaves less time. The real `fetchWithTimeout` runs over a
  * stubbed `fetch` under the fake clock. (#310)
  */
+/** A recorded OpenAlex body from `fixtures/` (its `meta.notice` trimmed). */
+function recordedBody(name: string): string {
+  return readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
+}
+
+/**
+ * OpenAlex bodies recorded on 2026-12-05 come through the boundary schemas with
+ * every work and row they carried; a body without the fields the service reads
+ * fails as `openalex_invalid_response`, once — a wrong shape is not retried,
+ * while a body that is not JSON still is. (#334)
+ */
+describe('OpenAlex response schemas (#334)', () => {
+  beforeEach(() => mockFetchWithTimeout.mockReset());
+
+  const client = () => new OpenAlexApiClient({ timeoutMs: 20000 });
+  const textResponse = (text: string) => new Response(text, { status: 200 });
+
+  it.each(['work.json', 'work-sparse.json'])('reads the recorded work %s as sent', async (name) => {
+    const text = recordedBody(name);
+    mockFetchWithTimeout.mockResolvedValue(textResponse(text));
+
+    expect(await client().getWorkByPmid('31295471')).toEqual(JSON.parse(text));
+  });
+
+  it.each([
+    ['cited-by.json', 100, 89],
+    ['cited-by-empty.json', 0, 0],
+  ])('reads the recorded cited-by page %s as sent', async (name, rows, withPmid) => {
+    const text = recordedBody(name);
+    mockFetchWithTimeout.mockResolvedValue(textResponse(text));
+
+    const { works, totalCount } = await client().getCitedBy('W1234', 100, 1);
+
+    expect(works).toEqual(JSON.parse(text).results);
+    expect(works).toHaveLength(rows);
+    expect(works.filter((w) => w.ids?.pmid !== undefined)).toHaveLength(withPmid);
+    expect(totalCount).toBe(JSON.parse(text).meta.count);
+  });
+
+  it('reads the recorded ID-resolution batch as sent', async () => {
+    const text = recordedBody('resolve.json');
+    mockFetchWithTimeout.mockResolvedValue(textResponse(text));
+
+    const works = await client().resolveOaIdsToPmids(['W1']);
+
+    expect(works).toEqual(JSON.parse(text).results);
+    expect(works).toHaveLength(22);
+  });
+
+  it.each([
+    ['getWorkByPmid', 'a work without an id', '{"related_works":[],"referenced_works":[]}'],
+    ['getWorkByPmid', 'a null work body', 'null'],
+    [
+      'getWorkByPmid',
+      'a related_works value that is not a list',
+      '{"id":"W1","related_works":"W2"}',
+    ],
+    ['getCitedBy', 'a null list body', 'null'],
+    ['getCitedBy', 'a row without an id', '{"meta":{"count":1},"results":[{"ids":{}}]}'],
+    ['resolveOaIdsToPmids', 'a row without an id', '{"results":[{"ids":{"pmid":"x"}}]}'],
+    ['resolveOaIdsToPmids', 'a count that is not a number', '{"meta":{"count":"1"},"results":[]}'],
+  ] as const)('%s fails %s as openalex_invalid_response', async (call, _label, text) => {
+    mockFetchWithTimeout.mockResolvedValue(textResponse(text));
+    const calls = {
+      getWorkByPmid: () => client().getWorkByPmid('31295471'),
+      getCitedBy: () => client().getCitedBy('W1234', 5, 1),
+      resolveOaIdsToPmids: () => client().resolveOaIdsToPmids(['W500']),
+    };
+
+    const err = (await calls[call]().catch((e: unknown) => e)) as McpError;
+
+    expect(err).toBeInstanceOf(McpError);
+    expect(err.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(err.data?.reason).toBe('openalex_invalid_response');
+    expect(err.message).toBe('OpenAlex returned JSON without the fields its works need.');
+    expect(err.cause).toBeInstanceOf(z.ZodError);
+  });
+
+  it.each([
+    ['getWorkByPmid', 'a null id', '{"id":null,"related_works":[]}'],
+    ['getCitedBy', 'a row with a null id', '{"meta":{"count":1},"results":[{"id":null}]}'],
+  ] as const)('%s still fails %s as openalex_invalid_response', async (call, _label, text) => {
+    mockFetchWithTimeout.mockResolvedValue(textResponse(text));
+    const read =
+      call === 'getWorkByPmid'
+        ? client().getWorkByPmid('31295471')
+        : client().getCitedBy('W1234', 5, 1);
+
+    await expect(read).rejects.toMatchObject({ data: { reason: 'openalex_invalid_response' } });
+  });
+
+  /**
+   * A `null` in place of any optional field reads as that field absent: one
+   * `null` never fails a whole lookup or list, and none reaches a caller. (#334)
+   */
+  const NULL_WORK = {
+    id: 'https://openalex.org/W1',
+    related_works: ['https://openalex.org/W2'],
+    referenced_works: ['https://openalex.org/W3'],
+  };
+
+  it.each(['related_works', 'referenced_works'] as const)(
+    'reads a null %s on a work as absent',
+    async (field) => {
+      mockFetchWithTimeout.mockResolvedValue(jsonResponse({ ...NULL_WORK, [field]: null }));
+      const { [field]: _dropped, ...expected } = NULL_WORK;
+
+      const work = await client().getWorkByPmid('31295471');
+
+      expect(work).toEqual(expected);
+      expect(work?.[field]).toBeUndefined();
+    },
+  );
+
+  const ROW = makeWork('W2', '2');
+
+  it.each([
+    ['meta', { meta: null, results: [ROW] }, { works: [ROW], totalCount: 0 }],
+    ['meta.count', { meta: { count: null }, results: [ROW] }, { works: [ROW], totalCount: 0 }],
+    ['results', { meta: { count: 1 }, results: null }, { works: [], totalCount: 1 }],
+    [
+      'ids of a row',
+      { meta: { count: 1 }, results: [{ id: ROW.id, ids: null }] },
+      { works: [{ id: ROW.id }], totalCount: 1 },
+    ],
+    [
+      'ids.pmid of a row',
+      { meta: { count: 1 }, results: [{ id: ROW.id, ids: { openalex: ROW.id, pmid: null } }] },
+      { works: [{ id: ROW.id, ids: { openalex: ROW.id } }], totalCount: 1 },
+    ],
+  ])('reads a null %s in a works list as absent', async (_label, body, expected) => {
+    mockFetchWithTimeout.mockResolvedValue(jsonResponse(body));
+
+    expect(await client().getCitedBy('W1', 100, 1)).toEqual(expected);
+  });
+
+  it('counts a cited-by row whose ids.pmid is null as one without a PMID', async () => {
+    mockFetchWithTimeout.mockResolvedValueOnce(jsonResponse(NULL_WORK)).mockResolvedValueOnce(
+      jsonResponse({
+        meta: { count: 2 },
+        results: [ROW, { id: 'https://openalex.org/W3', ids: { pmid: null } }],
+      }),
+    );
+
+    expect(await makeService().citedBy('1', 10)).toEqual({
+      pmids: ['2'],
+      totalCount: 1,
+      droppedNoPmid: 1,
+      reachCapped: false,
+    });
+  });
+
+  it('reads a work whose related_works is null as one with no related works', async () => {
+    mockFetchWithTimeout.mockResolvedValueOnce(jsonResponse({ ...NULL_WORK, related_works: null }));
+
+    expect(await makeService().similar('1', 10)).toEqual({
+      pmids: [],
+      totalCount: 0,
+      droppedNoPmid: 0,
+      reachCapped: false,
+    });
+    expect(mockFetchWithTimeout).toHaveBeenCalledTimes(1);
+  });
+
+  it('makes one request for a work of the wrong shape, retries configured', async () => {
+    mockFetchWithTimeout.mockImplementation(() =>
+      Promise.resolve(textResponse('{"related_works":[]}')),
+    );
+
+    const err = (await new OpenAlexService(client(), 2, 45_000)
+      .similar('31295471', 10)
+      .catch((e: unknown) => e)) as McpError;
+
+    expect(err).toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      message: 'OpenAlex returned JSON without the fields its works need.',
+      data: { reason: 'openalex_invalid_response' },
+    });
+    expect(mockFetchWithTimeout).toHaveBeenCalledTimes(1);
+  });
+
+  it('still retries a body that is not JSON', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      mockFetchWithTimeout.mockImplementation(() => Promise.resolve(textResponse('<html>')));
+
+      const { error } = await settleTimed(
+        new OpenAlexService(client(), 1, 45_000).similar('31295471', 10),
+      );
+
+      expect(error).toMatchObject({
+        message: 'OpenAlex returned a non-JSON body. (failed after 2 attempts)',
+        data: { reason: 'openalex_invalid_response', attempts: 2 },
+      });
+      expect(mockFetchWithTimeout).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('OpenAlex total deadline (#310)', () => {
   /** `EUROPEPMC_TOTAL_DEADLINE_MS`'s default, which OpenAlex borrows. */
   const TOTAL_DEADLINE_MS = 45_000;

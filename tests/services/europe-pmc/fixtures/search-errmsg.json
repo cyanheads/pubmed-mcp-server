@@ -1,0 +1,4 @@
+{
+  "errCode": 404,
+  "errMsg": "No search criteria provided. Please provide a search criteria which is less than 1500 characters."
+}

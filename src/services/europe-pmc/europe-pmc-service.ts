@@ -40,6 +40,7 @@
  * @module src/services/europe-pmc/europe-pmc-service
  */
 
+import type { z } from '@cyanheads/mcp-ts-core';
 import {
   JsonRpcErrorCode,
   McpError,
@@ -57,7 +58,6 @@ import {
 } from '@cyanheads/mcp-ts-core/utils';
 // biome-ignore lint/suspicious/noDeprecatedImports: staying on in-tree XMLValidator — see ncbi/response-handler.ts
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
-
 import { getServerConfig } from '@/config/server-config.js';
 import { type CallDeadline, upstreamBound } from '@/services/call-deadline.js';
 import { ORDERED_XML_PARSER_OPTIONS } from '@/services/ncbi/parsing/ordered-xml-parser-options.js';
@@ -70,14 +70,14 @@ import {
   EUROPEPMC_DEFAULT_PAGE_SIZE,
   type EuropePmcFullTextResult,
   type EuropePmcLinksResponse,
+  EuropePmcLinksResponseSchema,
   type EuropePmcRecordRef,
   type EuropePmcRelatedRecord,
   type EuropePmcRelatedResult,
   type EuropePmcSearchHit,
   type EuropePmcSearchParams,
-  type EuropePmcSearchResponse,
+  EuropePmcSearchResponseSchema,
   type EuropePmcSearchResult,
-  type EuropePmcSource,
 } from './types.js';
 
 /** Ceiling on one backoff sleep, so a high retry count cannot grow it without bound. */
@@ -177,6 +177,23 @@ function toServiceError(error: unknown, label: string, loop: LoopOutcome): unkno
       ...(last.data?.retryAfter !== undefined && { retryAfter: last.data.retryAfter }),
     },
     { cause: last },
+  );
+}
+
+/**
+ * A JSON `body` from the `kind` endpoint, read through its boundary `schema`.
+ * A body without the fields the tools read — a hit with no `id`, a `null`
+ * body — fails as `europepmc_invalid_response`, a SerializationError the retry
+ * loop never repeats; the schema failure rides on the cause, server-side, and
+ * is never quoted to the caller. (#334)
+ */
+function parseBody<S extends z.ZodType>(schema: S, body: unknown, kind: string): z.infer<S> {
+  const parsed = schema.safeParse(body);
+  if (parsed.success) return parsed.data;
+  throw serializationError(
+    `Europe PMC returned a ${kind} response without the fields its records need.`,
+    { reason: 'europepmc_invalid_response' },
+    { cause: parsed.error },
   );
 }
 
@@ -450,9 +467,9 @@ export class EuropePmcService {
   ): Promise<EuropePmcSearchResult> {
     const text = await this.client.search(params);
 
-    let parsed: EuropePmcSearchResponse;
+    let body: unknown;
     try {
-      parsed = JSON.parse(text) as EuropePmcSearchResponse;
+      body = JSON.parse(text);
     } catch (error: unknown) {
       throw serializationError(
         'Failed to parse Europe PMC search JSON response.',
@@ -463,6 +480,9 @@ export class EuropePmcService {
         { cause: error },
       );
     }
+    // Both envelopes Europe PMC answers in place of results pass the schema,
+    // so the checks below still classify them. (#334)
+    const parsed = parseBody(EuropePmcSearchResponseSchema, body, 'search');
 
     /**
      * EPMC surfaces structured input errors (e.g. empty query) via `errMsg`
@@ -539,7 +559,7 @@ export class EuropePmcService {
       );
     }
 
-    const hits = ensureArray<EuropePmcSearchHit>(parsed.resultList?.result);
+    const hits = ensureArray(parsed.resultList?.result);
     // Without an echo, report the query actually sent — source filter included —
     // not the caller's bare query, which searches every source. (#150)
     const echoed = parsed.request?.queryString ?? buildSearchQuery(params);
@@ -607,7 +627,7 @@ export class EuropePmcService {
    */
   async fullTextXml(
     epmcId: string,
-    source: EuropePmcSource,
+    source: string,
     signal?: AbortSignal,
     deadline?: CallDeadline,
   ): Promise<EuropePmcFullTextResult> {
@@ -647,7 +667,7 @@ export class EuropePmcService {
       (loopSignal) => this.client.citations(pmid, pageSize, page, loopSignal),
       'citations',
       pmid,
-      (parsed) => ensureArray<EuropePmcRelatedRecord>(parsed.citationList?.citation),
+      (parsed) => ensureArray(parsed.citationList?.citation),
       signal,
       deadline,
     );
@@ -676,7 +696,7 @@ export class EuropePmcService {
       (loopSignal) => this.client.references(pmid, pageSize, page, loopSignal),
       'references',
       pmid,
-      (parsed) => ensureArray<EuropePmcRelatedRecord>(parsed.referenceList?.reference),
+      (parsed) => ensureArray(parsed.referenceList?.reference),
       signal,
       deadline,
     );
@@ -700,9 +720,9 @@ export class EuropePmcService {
       fetch(loopSignal),
     );
 
-    let parsed: EuropePmcLinksResponse;
+    let body: unknown;
     try {
-      parsed = JSON.parse(text) as EuropePmcLinksResponse;
+      body = JSON.parse(text);
     } catch (error: unknown) {
       throw serializationError(
         `Failed to parse Europe PMC ${kind} JSON response.`,
@@ -713,6 +733,7 @@ export class EuropePmcService {
         { cause: error },
       );
     }
+    const parsed = parseBody(EuropePmcLinksResponseSchema, body, kind);
 
     /**
      * EPMC surfaces structured input errors via `errMsg` under HTTP 200 — a

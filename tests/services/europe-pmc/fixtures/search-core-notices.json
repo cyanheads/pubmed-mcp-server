@@ -1,0 +1,1540 @@
+{
+  "version": "6.9",
+  "hitCount": 5,
+  "request": {
+    "queryString": "(EXT_ID:35536057 OR EXT_ID:39624286 OR EXT_ID:9500320 OR EXT_ID:42382811 OR EXT_ID:31844417) AND SRC:MED",
+    "resultType": "core",
+    "cursorMark": "*",
+    "pageSize": 10,
+    "sort": "",
+    "synonym": false
+  },
+  "resultList": {
+    "result": [
+      {
+        "id": "42382811",
+        "source": "MED",
+        "pmid": "42382811",
+        "pmcid": "PMC13316373",
+        "fullTextIdList": { "fullTextId": ["PMC13316373"] },
+        "doi": "10.3205/zma001852",
+        "title": "Contemporary cinemeducation: Transdisciplinary exchange at Locarno Film Festival.",
+        "authorString": "Rueb M, Knuchel S, Knuchel J, Lee KL, Fischer MR.",
+        "authorList": {
+          "author": [
+            {
+              "fullName": "Rueb M",
+              "lastName": "Rueb",
+              "firstName": "Mike",
+              "initials": "M",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "LMU Munich, LMU University Hospital, Institute of Medical Education, Munich, Germany."
+                  },
+                  {
+                    "affiliation": "Charité - Universitätsmedizin Berlin, Charité Campus Mitte, Department of Psychiatry and Neurosciences, Berlin, Germany."
+                  },
+                  {
+                    "affiliation": "Charité - Universitätsmedizin Berlin, Charité at St. Hedwig Hospital, Department of Psychiatry and Psychotherapy, Berlin, Germany."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Knuchel S",
+              "lastName": "Knuchel",
+              "firstName": "Stefano",
+              "initials": "S",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  { "affiliation": "Locarno Film Festival, BaseCamp, Locarno, Switzerland." }
+                ]
+              }
+            },
+            {
+              "fullName": "Knuchel J",
+              "lastName": "Knuchel",
+              "firstName": "Justine",
+              "initials": "J",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  { "affiliation": "Locarno Film Festival, BaseCamp, Locarno, Switzerland." }
+                ]
+              }
+            },
+            {
+              "fullName": "Lee KL",
+              "lastName": "Lee",
+              "firstName": "Kevin L",
+              "initials": "KL",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "Università della Svizzera italiana, Locarno Film Festival Professor for the Future of Cinema and the Audiovisual Arts, Lugano, Switzerland."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Fischer MR",
+              "lastName": "Fischer",
+              "firstName": "Martin R",
+              "initials": "MR",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "LMU Munich, LMU University Hospital, Institute of Medical Education, Munich, Germany."
+                  },
+                  {
+                    "affiliation": "Medical University of Vienna, Teaching Center, Vienna, Austria."
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "journalInfo": {
+          "issue": "5",
+          "volume": "43",
+          "journalIssueId": 4223522,
+          "dateOfPublication": "2026 ",
+          "monthOfPublication": 0,
+          "yearOfPublication": 2026,
+          "journal": {
+            "medlineAbbreviation": "GMS J Med Educ",
+            "title": "GMS journal for medical education",
+            "essn": "2366-5017",
+            "issn": "2366-5017",
+            "nlmid": "101676086",
+            "isoabbreviation": "GMS J Med Educ"
+          },
+          "printPublicationDate": "2026-01-01"
+        },
+        "pubYear": "2026",
+        "pageInfo": "Doc58",
+        "abstractText": "Film-based pedagogy, especially cinemeducation as a teaching methodology, has become more visible as an arts and humanities teaching format. However, many existing cinemeducation courses at medical schools use films that, while valuable in their time, may no longer reflect current societal or medical discourses. This study aimed to identify contemporary films that resonate with present-day issues in medicine, assess students' motivation to engage with cinemeducation, and explore interest in transdisciplinary learning. For the first time, three medical students participated in BaseCamp at the Locarno Film Festival, a young talents program that fosters transdisciplinary exchange. They screened festival films with medical themes and organised a 75-minute workshop with students from film, natural sciences, arts, and medicine. The workshop focused on how students from these fields can collaborate to create transdisciplinary learning environments. The students identified seven films with medical topics in the Locarno Film Festival program. Evaluations showed that the students were highly motivated to further engage with cinemeducation and promote transdisciplinary education. The exchange generated innovative approaches, including the use of video essays for cinemeducation and producing films together with art and film students. Medical students like to exchange ideas with other cinemeducation projects worldwide, which is supported by a mean Likert score of 1.3 (n=3). A transdisciplinary medical film festival and a cinemeducation symposium could be a first step.",
+        "affiliation": "LMU Munich, LMU University Hospital, Institute of Medical Education, Munich, Germany.",
+        "publicationStatus": "epublish",
+        "language": "eng",
+        "pubModel": "Electronic-eCollection",
+        "pubTypeList": { "pubType": ["brief-report", "Journal Article"] },
+        "meshHeadingList": {
+          "meshHeading": [
+            { "majorTopic_YN": "N", "descriptorName": "Humans" },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Curriculum",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "N", "abbreviation": "TD", "qualifierName": "trends" }
+                ]
+              }
+            },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Students, Medical",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "N", "abbreviation": "PX", "qualifierName": "psychology" },
+                  {
+                    "majorTopic_YN": "N",
+                    "abbreviation": "SN",
+                    "qualifierName": "statistics & numerical data"
+                  }
+                ]
+              }
+            },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Teaching",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "N", "abbreviation": "ST", "qualifierName": "standards" }
+                ]
+              }
+            },
+            {
+              "majorTopic_YN": "Y",
+              "descriptorName": "Motion Pictures",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "N", "abbreviation": "TD", "qualifierName": "trends" }
+                ]
+              }
+            }
+          ]
+        },
+        "keywordList": { "keyword": ["Cinema", "Medical Humanities", "Movie", "Cinemeducation"] },
+        "subsetList": { "subset": [{ "code": "IM", "name": "Index Medicus" }] },
+        "fullTextUrlList": {
+          "fullTextUrl": [
+            {
+              "availability": "Subscription required",
+              "availabilityCode": "S",
+              "documentStyle": "doi",
+              "site": "DOI",
+              "url": "https://doi.org/10.3205/zma001852"
+            },
+            {
+              "availability": "Open access",
+              "availabilityCode": "OA",
+              "documentStyle": "html",
+              "site": "Europe_PMC",
+              "url": "https://europepmc.org/articles/PMC13316373"
+            },
+            {
+              "availability": "Open access",
+              "availabilityCode": "OA",
+              "documentStyle": "pdf",
+              "site": "Europe_PMC",
+              "url": "https://europepmc.org/articles/PMC13316373?pdf=render"
+            }
+          ]
+        },
+        "commentCorrectionList": {
+          "commentCorrection": [
+            {
+              "source": "MED",
+              "id": "42577679",
+              "reference": "GMS J Med Educ. 2026 Aug 07;43(5):Doc70. doi: 10.3205/zma001864.",
+              "type": "Erratum in",
+              "orderIn": 1
+            },
+            {
+              "source": "MED",
+              "id": "42577755",
+              "reference": "GMS J Med Educ. 2026 Aug 07;43(5):Doc71. doi: 10.3205/zma001865.",
+              "type": "Republished in",
+              "orderIn": 2
+            }
+          ]
+        },
+        "isOpenAccess": "Y",
+        "inEPMC": "Y",
+        "inPMC": "Y",
+        "citedByCount": 1,
+        "hasReferences": "Y",
+        "hasTextMinedTerms": "Y",
+        "hasDbCrossReferences": "N",
+        "hasPDF": "Y",
+        "hasBook": "N",
+        "hasSuppl": "N",
+        "hasLabsLinks": "N",
+        "hasData": "N",
+        "license": "cc by",
+        "authMan": "N",
+        "epmcAuthMan": "N",
+        "nihAuthMan": "N",
+        "hasTMAccessionNumbers": "N",
+        "dateOfCompletion": "2026-07-01",
+        "dateOfCreation": "2026-07-01",
+        "dateOfRevision": "2026-08-13",
+        "electronicPublicationDate": "2026-06-15",
+        "firstPublicationDate": "2026-06-15",
+        "firstIndexDate": "2026-07-02",
+        "fullTextReceivedDate": "2026-08-19",
+        "hasEvaluations": "N"
+      },
+      {
+        "id": "39624286",
+        "source": "MED",
+        "pmid": "39624286",
+        "pmcid": "PMC11609225",
+        "fullTextIdList": { "fullTextId": ["PMC11609225"] },
+        "doi": "10.1016/j.heliyon.2024.e40335",
+        "title": "Securing consensus in fractional-order multi-agent systems: Algebraic approaches against Byzantine attacks.",
+        "authorString": "Zhong Y, Khan A, Javeed MA, Raza H, Hassan WU, Niazi AUK, Mehmood MU.",
+        "authorList": {
+          "author": [
+            {
+              "fullName": "Zhong Y",
+              "lastName": "Zhong",
+              "firstName": "Yubin",
+              "initials": "Y",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "School of Mathematics and Information Science, Guangzhou University, Guangzhou 510006, PR China."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Khan A",
+              "lastName": "Khan",
+              "firstName": "Asad",
+              "initials": "A",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "Metaverse Research Institute, School of Computer Science and Cyber Engineering, Guangzhou University, Guangzhou 510006, PR China."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Javeed MA",
+              "lastName": "Javeed",
+              "firstName": "Muhammad Awais",
+              "initials": "MA",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "School of Transportation, Southeast University, Nanjing, Jiangsu, 211189, PR China."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Raza H",
+              "lastName": "Raza",
+              "firstName": "Hassan",
+              "initials": "H",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "Department of Mathematics, School of Science, Mathematics and Technology, Wenzhou-Kean University, Wenzhou, PR China."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Hassan WU",
+              "lastName": "Hassan",
+              "firstName": "Waqar Ul",
+              "initials": "WU",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "Department of Mathematics and Statistics, The University of Lahore, Sargodha 40100, Pakistan."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Niazi AUK",
+              "lastName": "Niazi",
+              "firstName": "Azmat Ullah Khan",
+              "initials": "AUK",
+              "authorId": { "type": "ORCID", "value": "0000-0002-7677-7719" },
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "Department of Mathematics and Statistics, The University of Lahore, Sargodha 40100, Pakistan."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Mehmood MU",
+              "lastName": "Mehmood",
+              "firstName": "Muhammad Usman",
+              "initials": "MU",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "Department of Mathematics and Statistics, The University of Lahore, Sargodha 40100, Pakistan."
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "authorIdList": { "authorId": [{ "type": "ORCID", "value": "0000-0002-7677-7719" }] },
+        "dataLinksTagsList": { "dataLinkstag": ["supporting_data"] },
+        "journalInfo": {
+          "issue": "22",
+          "volume": "10",
+          "journalIssueId": 3859040,
+          "dateOfPublication": "2024 Nov",
+          "monthOfPublication": 11,
+          "yearOfPublication": 2024,
+          "journal": {
+            "medlineAbbreviation": "Heliyon",
+            "title": "Heliyon",
+            "essn": "2405-8440",
+            "issn": "2405-8440",
+            "nlmid": "101672560",
+            "isoabbreviation": "Heliyon"
+          },
+          "printPublicationDate": "2024-11-01"
+        },
+        "pubYear": "2024",
+        "pageInfo": "e40335",
+        "abstractText": "This paper investigates the behavior of fractional-order nonlinear multi-agent systems subjected to Byzantine assaults, specifically focusing on the manipulations of both sensors and actuators. We employ weighted graphs, both directed and undirected, to illustrate the system's topology. Our methodology combines algebraic graph theory with fractional-order Lyapunov techniques to develop algebraic requirements for leader-following consensus, providing a robust framework for analyzing consensus dynamics in these complex systems. We present quantitative results demonstrating the effectiveness of our approach, including two numerical examples that validate the proposed requirements for consensus evaluation. Notably, our work highlights the novelty of using fractional-order systems to enhance resilience against adversarial conditions, contributing significantly to the field of multi-agent systems. By clarifying key terms and streamlining our language, we ensure accessibility for a broader audience while emphasizing the implications of our findings for real-world applications.",
+        "affiliation": "School of Mathematics and Information Science, Guangzhou University, Guangzhou 510006, PR China.",
+        "publicationStatus": "epublish",
+        "language": "eng",
+        "pubModel": "Electronic-eCollection",
+        "pubTypeList": { "pubType": ["research-article", "Journal Article"] },
+        "grantsList": {
+          "grant": [
+            {
+              "agency": "National Natural Science Foundation of China",
+              "grantId": "12250410247",
+              "orderIn": 0
+            },
+            {
+              "agency": "Ministry of Science and Technology of the People&apos;s Republic of China",
+              "grantId": "WGXZ2023054L",
+              "orderIn": 0
+            },
+            { "agency": "Guangzhou University", "orderIn": 0 }
+          ]
+        },
+        "keywordList": {
+          "keyword": [
+            "Nonlinear dynamics",
+            "Fractional-order Systems",
+            "Byzantine Attacks",
+            "Leader-following Consensus",
+            "Fractional-Order Lyapunov Approach"
+          ]
+        },
+        "fullTextUrlList": {
+          "fullTextUrl": [
+            {
+              "availability": "Subscription required",
+              "availabilityCode": "S",
+              "documentStyle": "doi",
+              "site": "DOI",
+              "url": "https://doi.org/10.1016/j.heliyon.2024.e40335"
+            },
+            {
+              "availability": "Open access",
+              "availabilityCode": "OA",
+              "documentStyle": "html",
+              "site": "Europe_PMC",
+              "url": "https://europepmc.org/articles/PMC11609225"
+            },
+            {
+              "availability": "Open access",
+              "availabilityCode": "OA",
+              "documentStyle": "pdf",
+              "site": "Europe_PMC",
+              "url": "https://europepmc.org/articles/PMC11609225?pdf=render"
+            }
+          ]
+        },
+        "commentCorrectionList": {
+          "commentCorrection": [
+            {
+              "source": "MED",
+              "id": "41216527",
+              "reference": "Heliyon. 2025 Jun 30;11(12):e43572. doi: 10.1016/j.heliyon.2025.e43572.",
+              "type": "Erratum in",
+              "orderIn": 1
+            }
+          ]
+        },
+        "isOpenAccess": "Y",
+        "inEPMC": "Y",
+        "inPMC": "Y",
+        "citedByCount": 0,
+        "hasReferences": "Y",
+        "hasTextMinedTerms": "Y",
+        "hasDbCrossReferences": "N",
+        "hasPDF": "Y",
+        "hasBook": "N",
+        "hasSuppl": "N",
+        "hasLabsLinks": "N",
+        "hasData": "Y",
+        "license": "cc by",
+        "authMan": "N",
+        "epmcAuthMan": "N",
+        "nihAuthMan": "N",
+        "hasTMAccessionNumbers": "Y",
+        "tmAccessionTypeList": { "accessionType": ["doi"] },
+        "dateOfCreation": "2024-12-03",
+        "dateOfRevision": "2025-11-11",
+        "electronicPublicationDate": "2024-11-13",
+        "firstPublicationDate": "2024-11-13",
+        "firstIndexDate": "2024-12-03",
+        "fullTextReceivedDate": "2024-12-04",
+        "hasEvaluations": "N"
+      },
+      {
+        "id": "35536057",
+        "source": "MED",
+        "pmid": "35536057",
+        "pmcid": "PMC9241835",
+        "fullTextIdList": { "fullTextId": ["PMC9241835"] },
+        "doi": "10.1128/spectrum.00647-22",
+        "title": "Gut Microbiota Mediates the Therapeutic Effect of Monoclonal Anti-TLR4 Antibody on Acetaminophen-Induced Acute Liver Injury in Mice.",
+        "authorString": "Sun X, Cui Q, Ni J, Liu X, Zhu J, Zhou T, Huang H, OuYang K, Wu Y, Yang Z.",
+        "authorList": {
+          "author": [
+            {
+              "fullName": "Sun X",
+              "lastName": "Sun",
+              "firstName": "Xuewei",
+              "initials": "X",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "Centre for Diseases Prevention and Control of Eastern Theater, Nanjing, China."
+                  },
+                  { "affiliation": "Binzhou Medical Universitygrid.440653.0, Yantai, China." }
+                ]
+              }
+            },
+            {
+              "fullName": "Cui Q",
+              "lastName": "Cui",
+              "firstName": "Qian",
+              "initials": "Q",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  { "affiliation": "Air Force Hospital of Eastern Theater, Nanjing, China." }
+                ]
+              }
+            },
+            {
+              "fullName": "Ni J",
+              "lastName": "Ni",
+              "firstName": "Juan",
+              "initials": "J",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "The First Affiliated Hospital of Nanjing Medical University (Jiangsu Province Hospital), Nanjing, China."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Liu X",
+              "lastName": "Liu",
+              "firstName": "Xiaoguang",
+              "initials": "X",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "Department of Respiratory and Critical Care Medicine, Jinling Hospital, The First School of Clinical Medicine, Southern Medical University, Nanjing, China."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Zhu J",
+              "lastName": "Zhu",
+              "firstName": "Jin",
+              "initials": "J",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "Centre for Diseases Prevention and Control of Eastern Theater, Nanjing, China."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Zhou T",
+              "lastName": "Zhou",
+              "firstName": "Tingting",
+              "initials": "T",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "Centre for Diseases Prevention and Control of Eastern Theater, Nanjing, China."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Huang H",
+              "lastName": "Huang",
+              "firstName": "HuaYing",
+              "initials": "H",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "The First Affiliated Hospital of Nanjing Medical University (Jiangsu Province Hospital), Nanjing, China."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "OuYang K",
+              "lastName": "OuYang",
+              "firstName": "Ke",
+              "initials": "K",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "The First Affiliated Hospital of Nanjing Medical University (Jiangsu Province Hospital), Nanjing, China."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Wu Y",
+              "lastName": "Wu",
+              "firstName": "Yulong",
+              "initials": "Y",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  { "affiliation": "Binzhou Medical Universitygrid.440653.0, Yantai, China." }
+                ]
+              }
+            },
+            {
+              "fullName": "Yang Z",
+              "lastName": "Yang",
+              "firstName": "Zhan",
+              "initials": "Z",
+              "authorId": { "type": "ORCID", "value": "0000-0001-8082-7793" },
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "Centre for Diseases Prevention and Control of Eastern Theater, Nanjing, China."
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "authorIdList": { "authorId": [{ "type": "ORCID", "value": "0000-0001-8082-7793" }] },
+        "dataLinksTagsList": { "dataLinkstag": ["altmetrics", "supporting_data"] },
+        "journalInfo": {
+          "issue": "3",
+          "volume": "10",
+          "journalIssueId": 3381739,
+          "dateOfPublication": "2022 Jun",
+          "monthOfPublication": 6,
+          "yearOfPublication": 2022,
+          "journal": {
+            "medlineAbbreviation": "Microbiol Spectr",
+            "title": "Microbiology spectrum",
+            "essn": "2165-0497",
+            "issn": "2165-0497",
+            "nlmid": "101634614",
+            "isoabbreviation": "Microbiol Spectr"
+          },
+          "printPublicationDate": "2022-06-01"
+        },
+        "pubYear": "2022",
+        "pageInfo": "e0064722",
+        "abstractText": "Acetaminophen (APAP) overdose is one of the most common causes of acute liver injury (ALI) in Western countries. Many studies show that the gut microbiota plays an important role in liver injury. Currently, the only approved treatment for APAP-induced ALI is <i>N</i>-acetylcysteine; therefore, it is essential to develop new therapeutic agents and explore the underlying mechanisms. We developed a novel monoclonal anti-Toll-like receptor 4 (TLR4) antibody (ATAB) and hypothesized that it has therapeutic effects on APAP-induced ALI and that gut microbiota may be involved in the underlying mechanism of ATAB treatment. Male C57BL/6 mice were treated with APAP and ATAB, which produced a therapeutic effect on ALI and altered the gut microbiota and their metabolic pathway, such as <i>Roseburia</i>, <i>Lactobacillus</i>, <i>Akkermansia</i>, and the fatty acid pathway, etc. Furthermore, we verified that purified short-chain fatty acids (SCFAs) could alleviate ALI. Moreover, a separate group of mice that received feces from the ATAB group showed less severe liver injury compared with the mice receiving feces from the APAP group. ATAB therapy also improved the gut barrier functions in mice and reduced the expression of protein zonulin. Our results revealed that gut microbiota plays an important role in the therapeutic effect of ATAB on APAP-induced ALI. <b>IMPORTANCE</b> In this study, we found the monoclonal anti-Toll-like receptor 4 antibody can alleviate APAP-induced acute liver injury through the change of the gut microbiota, metabolic pathways, and gut barrier function. This work suggested the gut microbiota can be the therapeutic target of the APAP-induced acute liver injury, and we performed the fundamental research for further research.",
+        "affiliation": "Centre for Diseases Prevention and Control of Eastern Theater, Nanjing, China.",
+        "publicationStatus": "ppublish",
+        "language": "eng",
+        "pubModel": "Print-Electronic",
+        "pubTypeList": {
+          "pubType": [
+            "Retracted Publication",
+            "Research Support, Non-U.S. Gov't",
+            "research-article",
+            "Journal Article"
+          ]
+        },
+        "grantsList": {
+          "grant": [
+            {
+              "agency": "MOST | National Key Research and Development Program of China",
+              "grantId": "2018YFC1200603",
+              "orderIn": 0
+            },
+            {
+              "agency": "National Natural Science Foundation of China",
+              "grantId": "81871242",
+              "orderIn": 0
+            }
+          ]
+        },
+        "meshHeadingList": {
+          "meshHeading": [
+            { "majorTopic_YN": "N", "descriptorName": "Liver" },
+            { "majorTopic_YN": "N", "descriptorName": "Animals" },
+            { "majorTopic_YN": "N", "descriptorName": "Mice, Inbred C57BL" },
+            { "majorTopic_YN": "N", "descriptorName": "Mice" },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Acetaminophen",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "N", "abbreviation": "AE", "qualifierName": "adverse effects" }
+                ]
+              }
+            },
+            { "majorTopic_YN": "N", "descriptorName": "Male" },
+            { "majorTopic_YN": "Y", "descriptorName": "Gastrointestinal Microbiome" },
+            {
+              "majorTopic_YN": "Y",
+              "descriptorName": "Chemical and Drug Induced Liver Injury",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "N", "abbreviation": "DT", "qualifierName": "drug therapy" }
+                ]
+              }
+            }
+          ]
+        },
+        "keywordList": {
+          "keyword": ["TLR4", "Acetaminophen", "Acute liver injury", "Gut Microbiota"]
+        },
+        "chemicalList": {
+          "chemical": [{ "name": "Acetaminophen", "registryNumber": "362O9ITL9D" }]
+        },
+        "subsetList": { "subset": [{ "code": "IM", "name": "Index Medicus" }] },
+        "fullTextUrlList": {
+          "fullTextUrl": [
+            {
+              "availability": "Subscription required",
+              "availabilityCode": "S",
+              "documentStyle": "doi",
+              "site": "DOI",
+              "url": "https://doi.org/10.1128/spectrum.00647-22"
+            },
+            {
+              "availability": "Open access",
+              "availabilityCode": "OA",
+              "documentStyle": "html",
+              "site": "Europe_PMC",
+              "url": "https://europepmc.org/articles/PMC9241835"
+            }
+          ]
+        },
+        "commentCorrectionList": {
+          "commentCorrection": [
+            {
+              "source": "MED",
+              "id": "36511725",
+              "reference": "Microbiol Spectr. 2023 Feb 14;11(1):e0186322. doi: 10.1128/spectrum.01863-22.",
+              "type": "Comment in",
+              "orderIn": 1
+            },
+            {
+              "source": "MED",
+              "id": "36511726",
+              "reference": "Microbiol Spectr. 2023 Feb 14;11(1):e0237722. doi: 10.1128/spectrum.02377-22.",
+              "type": "Comment in",
+              "orderIn": 2
+            },
+            {
+              "source": "MED",
+              "id": "36511727",
+              "reference": "Microbiol Spectr. 2023 Feb 14;11(1):e0311622. doi: 10.1128/spectrum.03116-22.",
+              "type": "Retraction in",
+              "orderIn": 3
+            },
+            {
+              "source": "MED",
+              "id": "36942972",
+              "reference": "Microbiol Spectr. 2023 Apr 13;11(2):e0471522. doi: 10.1128/spectrum.04715-22.",
+              "type": "Republished in",
+              "orderIn": 4
+            },
+            {
+              "source": "MED",
+              "id": "36942972",
+              "reference": "Microbiol Spectr. 2023 Apr 13;11(2):e0471522. doi: 10.1128/spectrum.04715-22.",
+              "type": "Retractedand republished in",
+              "orderIn": 5
+            }
+          ]
+        },
+        "isOpenAccess": "Y",
+        "inEPMC": "Y",
+        "inPMC": "Y",
+        "citedByCount": 4,
+        "hasReferences": "Y",
+        "hasTextMinedTerms": "Y",
+        "hasDbCrossReferences": "N",
+        "hasPDF": "N",
+        "hasBook": "N",
+        "hasSuppl": "N",
+        "hasLabsLinks": "Y",
+        "hasData": "Y",
+        "license": "cc by",
+        "authMan": "N",
+        "epmcAuthMan": "N",
+        "nihAuthMan": "N",
+        "hasTMAccessionNumbers": "Y",
+        "tmAccessionTypeList": { "accessionType": ["bioproject", "doi"] },
+        "dateOfCompletion": "2022-07-01",
+        "dateOfCreation": "2022-05-10",
+        "dateOfRevision": "2026-03-26",
+        "electronicPublicationDate": "2022-05-10",
+        "firstPublicationDate": "2022-05-10",
+        "firstIndexDate": "2022-05-11",
+        "fullTextReceivedDate": "2025-02-05",
+        "hasEvaluations": "N"
+      },
+      {
+        "id": "31844417",
+        "source": "MED",
+        "pmid": "31844417",
+        "pmcid": "PMC6894134",
+        "fullTextIdList": { "fullTextId": ["PMC6894134"] },
+        "doi": "10.1186/s11658-019-0184-7",
+        "title": "MicroRNA-582-3p negatively regulates cell proliferation and cell cycle progression in acute myeloid leukemia by targeting cyclin B2.",
+        "authorString": "Li H, Tian X, Wang P, Huang M, Xu R, Nie T.",
+        "authorList": {
+          "author": [
+            {
+              "fullName": "Li H",
+              "lastName": "Li",
+              "firstName": "Haixia",
+              "initials": "H",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "1Department of Integrated Chinese and Western Medicine, Hunan Children's Hospital, Changsha, 410007 China."
+                  },
+                  {
+                    "affiliation": "2Hunan University of Chinese Medicine, Changsha, 410208 China."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Tian X",
+              "lastName": "Tian",
+              "firstName": "Xuefei",
+              "initials": "X",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "3College of Integrated Chinese and Western Medicine, Hunan University of Chinese Medicine, Changsha, 410208 China."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Wang P",
+              "lastName": "Wang",
+              "firstName": "Paoqiu",
+              "initials": "P",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "1Department of Integrated Chinese and Western Medicine, Hunan Children's Hospital, Changsha, 410007 China."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Huang M",
+              "lastName": "Huang",
+              "firstName": "Mao",
+              "initials": "M",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "4Department of Pediatric Rehabilitation, Hebei Provincial Hospital of Traditional Chinese Medicine, Shijiazhuang, 050000 Hebei China."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Xu R",
+              "lastName": "Xu",
+              "firstName": "Ronghua",
+              "initials": "R",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "5Department of Hematology, The First Hospital of Hunan University of Chinese Medicine, 95 Shaoshan Middle Road, Changsha City, 410007 Hunan Province China."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Nie T",
+              "lastName": "Nie",
+              "firstName": "Tian",
+              "initials": "T",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "5Department of Hematology, The First Hospital of Hunan University of Chinese Medicine, 95 Shaoshan Middle Road, Changsha City, 410007 Hunan Province China."
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "dataLinksTagsList": { "dataLinkstag": ["altmetrics"] },
+        "journalInfo": {
+          "volume": "24",
+          "journalIssueId": 2772126,
+          "dateOfPublication": "2019 ",
+          "monthOfPublication": 0,
+          "yearOfPublication": 2019,
+          "journal": {
+            "medlineAbbreviation": "Cell Mol Biol Lett",
+            "title": "Cellular & molecular biology letters",
+            "essn": "1689-1392",
+            "issn": "1425-8153",
+            "nlmid": "9607427",
+            "isoabbreviation": "Cell Mol Biol Lett"
+          },
+          "printPublicationDate": "2019-01-01"
+        },
+        "pubYear": "2019",
+        "pageInfo": "66",
+        "abstractText": "<h4>Background</h4>MicroRNAs (miRNAs) function as post-transcriptional gene expression regulators. Some miRNAs, including the recently discovered miR-582-3p, have been implicated in leukemogenesis. This study aimed to reveal the biological function of miR-582-3p in acute myeloid leukemia (AML), which is one of the most frequently diagnosed hematological malignancies.<h4>Methods</h4>The expression of miR-582-3p was determined using quantitative real-time PCR in blood samples from leukemia patients and in cell lines. Cell proliferation and cell cycle distribution were analyzed using the CCK-8, colony formation and flow cytometry assays. The target gene of miR-582-3p was verified using a dual-luciferase reporter assay. The G2/M phase arrest-related molecule contents were measured using western blotting analysis.<h4>Results</h4>We found miR-582-3p was significantly downregulated in the blood samples from leukemia patients and in the cell lines. MiR-582-3p overexpression significantly impaired cell proliferation and induced G2/M cell cycle arrest in THP-1 cells. Furthermore, cyclin B2 (<i>CCNB2</i>) was confirmed as a target gene of miR-582-3p and found to be negatively regulated by miR-582-3p overexpression. More importantly, <i>CCNB2</i> knockdown showed suppressive effects on cell proliferation and cell cycle progression similar to those caused by miR-582-3p overexpression. The inhibitory effects of miR-582-3p overexpression on cell proliferation and cell cycle progression were abrogated by <i>CCNB2</i> transfection.<h4>Conclusion</h4>These findings indicate new functions and mechanisms for miR-582-3p in AML development. Further study could clarify if miR-582-3p and <i>CCNB2</i> are potential therapeutic targets for the treatment of AML.",
+        "affiliation": "1Department of Integrated Chinese and Western Medicine, Hunan Children's Hospital, Changsha, 410007 China.",
+        "publicationStatus": "epublish",
+        "language": "eng",
+        "pubModel": "Electronic-eCollection",
+        "pubTypeList": { "pubType": ["Retracted Publication", "letter", "Journal Article"] },
+        "grantsList": {
+          "grant": [
+            {
+              "agency": "Major Project of Hunan Administration of Traditional Chinese Medicine",
+              "grantId": "201817",
+              "orderIn": 0
+            },
+            {
+              "agency": "the 64th General Project of China Postdoctoral Science Foundation",
+              "grantId": "2018M642982",
+              "orderIn": 0
+            }
+          ]
+        },
+        "meshHeadingList": {
+          "meshHeading": [
+            { "majorTopic_YN": "N", "descriptorName": "Cell Line, Tumor" },
+            { "majorTopic_YN": "N", "descriptorName": "K562 Cells" },
+            { "majorTopic_YN": "N", "descriptorName": "Humans" },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Luciferases",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "N", "abbreviation": "GE", "qualifierName": "genetics" },
+                  { "majorTopic_YN": "N", "abbreviation": "ME", "qualifierName": "metabolism" }
+                ]
+              }
+            },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "MicroRNAs",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "Y", "abbreviation": "GE", "qualifierName": "genetics" },
+                  { "majorTopic_YN": "N", "abbreviation": "ME", "qualifierName": "metabolism" }
+                ]
+              }
+            },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "RNA, Small Interfering",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "N", "abbreviation": "GE", "qualifierName": "genetics" },
+                  { "majorTopic_YN": "N", "abbreviation": "ME", "qualifierName": "metabolism" }
+                ]
+              }
+            },
+            { "majorTopic_YN": "N", "descriptorName": "Case-Control Studies" },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Computational Biology",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "N", "abbreviation": "MT", "qualifierName": "methods" }
+                ]
+              }
+            },
+            { "majorTopic_YN": "N", "descriptorName": "Signal Transduction" },
+            { "majorTopic_YN": "N", "descriptorName": "Cell Proliferation" },
+            { "majorTopic_YN": "Y", "descriptorName": "Gene Expression Regulation, Leukemic" },
+            { "majorTopic_YN": "N", "descriptorName": "Genes, Reporter" },
+            { "majorTopic_YN": "N", "descriptorName": "Adolescent" },
+            { "majorTopic_YN": "N", "descriptorName": "Adult" },
+            { "majorTopic_YN": "N", "descriptorName": "Aged" },
+            { "majorTopic_YN": "N", "descriptorName": "Middle Aged" },
+            { "majorTopic_YN": "N", "descriptorName": "Female" },
+            { "majorTopic_YN": "N", "descriptorName": "Male" },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Leukemia, Myelogenous, Chronic, BCR-ABL Positive",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "Y", "abbreviation": "GE", "qualifierName": "genetics" },
+                  { "majorTopic_YN": "N", "abbreviation": "ME", "qualifierName": "metabolism" },
+                  { "majorTopic_YN": "N", "abbreviation": "PA", "qualifierName": "pathology" }
+                ]
+              }
+            },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Leukemia, Myeloid, Acute",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "Y", "abbreviation": "GE", "qualifierName": "genetics" },
+                  { "majorTopic_YN": "N", "abbreviation": "ME", "qualifierName": "metabolism" },
+                  { "majorTopic_YN": "N", "abbreviation": "PA", "qualifierName": "pathology" }
+                ]
+              }
+            },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Cyclin B2",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  {
+                    "majorTopic_YN": "N",
+                    "abbreviation": "AI",
+                    "qualifierName": "antagonists & inhibitors"
+                  },
+                  { "majorTopic_YN": "Y", "abbreviation": "GE", "qualifierName": "genetics" },
+                  { "majorTopic_YN": "N", "abbreviation": "ME", "qualifierName": "metabolism" }
+                ]
+              }
+            },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "G2 Phase Cell Cycle Checkpoints",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "Y", "abbreviation": "GE", "qualifierName": "genetics" }
+                ]
+              }
+            },
+            { "majorTopic_YN": "N", "descriptorName": "THP-1 Cells" }
+          ]
+        },
+        "keywordList": {
+          "keyword": ["Cell cycle", "Acute myeloid leukemia", "Ccnb2", "Mir-582–3p"]
+        },
+        "chemicalList": {
+          "chemical": [
+            { "name": "cyclin B2", "registryNumber": "0" },
+            { "name": "Luciferases", "registryNumber": "EC 1.13.12.-" },
+            { "name": "RNA, Small Interfering", "registryNumber": "0" },
+            { "name": "MicroRNAs", "registryNumber": "0" },
+            { "name": "CCNB2 protein, human", "registryNumber": "0" },
+            { "name": "MIRN582 microRNA, human", "registryNumber": "0" }
+          ]
+        },
+        "subsetList": { "subset": [{ "code": "IM", "name": "Index Medicus" }] },
+        "fullTextUrlList": {
+          "fullTextUrl": [
+            {
+              "availability": "Open access",
+              "availabilityCode": "OA",
+              "documentStyle": "pdf",
+              "site": "Unpaywall",
+              "url": "https://cmbl.biomedcentral.com/track/pdf/10.1186/s11658-019-0184-7"
+            },
+            {
+              "availability": "Open access",
+              "availabilityCode": "OA",
+              "documentStyle": "pdf",
+              "site": "Unpaywall",
+              "url": "https://cmbl.biomedcentral.com/track/pdf/10.1186/s11658-019-0184-7"
+            },
+            {
+              "availability": "Subscription required",
+              "availabilityCode": "S",
+              "documentStyle": "doi",
+              "site": "DOI",
+              "url": "https://doi.org/10.1186/s11658-019-0184-7"
+            },
+            {
+              "availability": "Open access",
+              "availabilityCode": "OA",
+              "documentStyle": "html",
+              "site": "Europe_PMC",
+              "url": "https://europepmc.org/articles/PMC6894134"
+            }
+          ]
+        },
+        "commentCorrectionList": {
+          "commentCorrection": [
+            {
+              "source": "MED",
+              "id": "40251503",
+              "reference": "Cell Mol Biol Lett. 2025 Apr 18;30(1):51. doi: 10.1186/s11658-025-00729-3.",
+              "type": "Retraction in",
+              "orderIn": 1
+            }
+          ]
+        },
+        "isOpenAccess": "Y",
+        "inEPMC": "Y",
+        "inPMC": "Y",
+        "citedByCount": 42,
+        "hasReferences": "Y",
+        "hasTextMinedTerms": "Y",
+        "hasDbCrossReferences": "N",
+        "hasPDF": "N",
+        "hasBook": "N",
+        "hasSuppl": "N",
+        "hasLabsLinks": "Y",
+        "hasData": "N",
+        "license": "cc by",
+        "authMan": "N",
+        "epmcAuthMan": "N",
+        "nihAuthMan": "N",
+        "hasTMAccessionNumbers": "N",
+        "dateOfCompletion": "2020-05-14",
+        "dateOfCreation": "2019-12-18",
+        "dateOfRevision": "2025-04-18",
+        "electronicPublicationDate": "2019-12-04",
+        "firstPublicationDate": "2019-12-04",
+        "firstIndexDate": "2019-12-28",
+        "fullTextReceivedDate": "2025-02-03",
+        "hasEvaluations": "N"
+      },
+      {
+        "id": "9500320",
+        "source": "MED",
+        "pmid": "9500320",
+        "doi": "10.1016/s0140-6736(97)11096-0",
+        "title": "Ileal-lymphoid-nodular hyperplasia, non-specific colitis, and pervasive developmental disorder in children.",
+        "authorString": "Wakefield AJ, Murch SH, Anthony A, Linnell J, Casson DM, Malik M, Berelowitz M, Dhillon AP, Thomson MA, Harvey P, Valentine A, Davies SE, Walker-Smith JA.",
+        "authorList": {
+          "author": [
+            {
+              "fullName": "Wakefield AJ",
+              "lastName": "Wakefield",
+              "firstName": "A J",
+              "initials": "AJ",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "Inflammatory Bowel Disease Study Group, University Department of Medicine, Royal Free Hospital and School of Medicine, London, UK."
+                  }
+                ]
+              }
+            },
+            { "fullName": "Murch SH", "lastName": "Murch", "firstName": "S H", "initials": "SH" },
+            { "fullName": "Anthony A", "lastName": "Anthony", "firstName": "A", "initials": "A" },
+            { "fullName": "Linnell J", "lastName": "Linnell", "firstName": "J", "initials": "J" },
+            { "fullName": "Casson DM", "lastName": "Casson", "firstName": "D M", "initials": "DM" },
+            { "fullName": "Malik M", "lastName": "Malik", "firstName": "M", "initials": "M" },
+            {
+              "fullName": "Berelowitz M",
+              "lastName": "Berelowitz",
+              "firstName": "M",
+              "initials": "M"
+            },
+            {
+              "fullName": "Dhillon AP",
+              "lastName": "Dhillon",
+              "firstName": "A P",
+              "initials": "AP"
+            },
+            {
+              "fullName": "Thomson MA",
+              "lastName": "Thomson",
+              "firstName": "M A",
+              "initials": "MA"
+            },
+            { "fullName": "Harvey P", "lastName": "Harvey", "firstName": "P", "initials": "P" },
+            {
+              "fullName": "Valentine A",
+              "lastName": "Valentine",
+              "firstName": "A",
+              "initials": "A"
+            },
+            { "fullName": "Davies SE", "lastName": "Davies", "firstName": "S E", "initials": "SE" },
+            {
+              "fullName": "Walker-Smith JA",
+              "lastName": "Walker-Smith",
+              "firstName": "J A",
+              "initials": "JA"
+            }
+          ]
+        },
+        "dataLinksTagsList": { "dataLinkstag": ["altmetrics", "wikipedia"] },
+        "journalInfo": {
+          "issue": "9103",
+          "volume": "351",
+          "journalIssueId": 1194087,
+          "dateOfPublication": "1998 Feb",
+          "monthOfPublication": 2,
+          "yearOfPublication": 1998,
+          "journal": {
+            "medlineAbbreviation": "Lancet",
+            "title": "Lancet (London, England)",
+            "essn": "1474-547X",
+            "issn": "0140-6736",
+            "nlmid": "2985213R",
+            "isoabbreviation": "Lancet"
+          },
+          "printPublicationDate": "1998-02-01"
+        },
+        "pubYear": "1998",
+        "pageInfo": "637-641",
+        "abstractText": "<h4>Background</h4>We investigated a consecutive series of children with chronic enterocolitis and regressive developmental disorder.<h4>Methods</h4>12 children (mean age 6 years [range 3-10], 11 boys) were referred to a paediatric gastroenterology unit with a history of normal development followed by loss of acquired skills, including language, together with diarrhoea and abdominal pain. Children underwent gastroenterological, neurological, and developmental assessment and review of developmental records. Ileocolonoscopy and biopsy sampling, magnetic-resonance imaging (MRI), electroencephalography (EEG), and lumbar puncture were done under sedation. Barium follow-through radiography was done where possible. Biochemical, haematological, and immunological profiles were examined.<h4>Findings</h4>Onset of behavioural symptoms was associated, by the parents, with measles, mumps, and rubella vaccination in eight of the 12 children, with measles infection in one child, and otitis media in another. All 12 children had intestinal abnormalities, ranging from lymphoid nodular hyperplasia to aphthoid ulceration. Histology showed patchy chronic inflammation in the colon in 11 children and reactive ileal lymphoid hyperplasia in seven, but no granulomas. Behavioural disorders included autism (nine), disintegrative psychosis (one), and possible postviral or vaccinal encephalitis (two). There were no focal neurological abnormalities and MRI and EEG tests were normal. Abnormal laboratory results were significantly raised urinary methylmalonic acid compared with age-matched controls (p=0.003), low haemoglobin in four children, and a low serum IgA in four children.<h4>Interpretation</h4>We identified associated gastrointestinal disease and developmental regression in a group of previously normal children, which was generally associated in time with possible environmental triggers.",
+        "affiliation": "Inflammatory Bowel Disease Study Group, University Department of Medicine, Royal Free Hospital and School of Medicine, London, UK.",
+        "publicationStatus": "ppublish",
+        "language": "eng",
+        "pubModel": "Print",
+        "pubTypeList": {
+          "pubType": [
+            "Retracted Publication",
+            "Research Support, Non-U.S. Gov't",
+            "Journal Article"
+          ]
+        },
+        "meshHeadingList": {
+          "meshHeading": [
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Ileum",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "Y", "abbreviation": "PA", "qualifierName": "pathology" }
+                ]
+              }
+            },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Lymphoid Tissue",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "Y", "abbreviation": "PA", "qualifierName": "pathology" }
+                ]
+              }
+            },
+            { "majorTopic_YN": "N", "descriptorName": "Humans" },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Measles",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "N", "abbreviation": "CO", "qualifierName": "complications" }
+                ]
+              }
+            },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Enterocolitis",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "Y", "abbreviation": "ET", "qualifierName": "etiology" }
+                ]
+              }
+            },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Otitis Media",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "N", "abbreviation": "CO", "qualifierName": "complications" }
+                ]
+              }
+            },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Hyperplasia",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "N", "abbreviation": "PA", "qualifierName": "pathology" }
+                ]
+              }
+            },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Vaccines, Combined",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "N", "abbreviation": "AE", "qualifierName": "adverse effects" }
+                ]
+              }
+            },
+            { "majorTopic_YN": "N", "descriptorName": "Measles-Mumps-Rubella Vaccine" },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Measles Vaccine",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "Y", "abbreviation": "AE", "qualifierName": "adverse effects" }
+                ]
+              }
+            },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Mumps Vaccine",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "Y", "abbreviation": "AE", "qualifierName": "adverse effects" }
+                ]
+              }
+            },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Rubella Vaccine",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "Y", "abbreviation": "AE", "qualifierName": "adverse effects" }
+                ]
+              }
+            },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Developmental Disabilities",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "Y", "abbreviation": "ET", "qualifierName": "etiology" }
+                ]
+              }
+            },
+            { "majorTopic_YN": "N", "descriptorName": "Child" },
+            { "majorTopic_YN": "N", "descriptorName": "Child, Preschool" },
+            { "majorTopic_YN": "N", "descriptorName": "Female" },
+            { "majorTopic_YN": "N", "descriptorName": "Male" }
+          ]
+        },
+        "chemicalList": {
+          "chemical": [
+            { "name": "Measles Vaccine", "registryNumber": "0" },
+            { "name": "Rubella Vaccine", "registryNumber": "0" },
+            { "name": "Mumps Vaccine", "registryNumber": "0" },
+            { "name": "Vaccines, Combined", "registryNumber": "0" },
+            { "name": "Measles-Mumps-Rubella Vaccine", "registryNumber": "0" }
+          ]
+        },
+        "subsetList": { "subset": [{ "code": "IM", "name": "Index Medicus" }] },
+        "fullTextUrlList": {
+          "fullTextUrl": [
+            {
+              "availability": "Subscription required",
+              "availabilityCode": "S",
+              "documentStyle": "doi",
+              "site": "DOI",
+              "url": "https://doi.org/10.1016/s0140-6736(97)11096-0"
+            }
+          ]
+        },
+        "commentCorrectionList": {
+          "commentCorrection": [
+            {
+              "source": "MED",
+              "id": "9500313",
+              "reference": "Lancet. 1998 Feb 28;351(9103):611-2. doi: 10.1016/S0140-6736(05)78423-3",
+              "type": "Comment in",
+              "orderIn": 1
+            },
+            {
+              "source": "MED",
+              "id": "9525390",
+              "reference": "Lancet. 1998 Mar 21;351(9106):905; author reply 908-9.",
+              "type": "Comment in",
+              "orderIn": 2
+            },
+            {
+              "source": "MED",
+              "id": "9525391",
+              "reference": "Lancet. 1998 Mar 21;351(9106):905-6; author reply 908-9. doi: 10.1016/S0140-6736(05)70316-0",
+              "type": "Comment in",
+              "orderIn": 3
+            },
+            {
+              "source": "MED",
+              "id": "9525392",
+              "reference": "Lancet. 1998 Mar 21;351(9106):906; author reply 908-9. doi: 10.1016/s0140-6736(05)70317-2",
+              "type": "Comment in",
+              "orderIn": 4
+            },
+            {
+              "source": "MED",
+              "id": "9525393",
+              "reference": "Lancet. 1998 Mar 21;351(9106):906-7; author reply 908-9. doi: 10.1016/S0140-6736(05)70318-4",
+              "type": "Comment in",
+              "orderIn": 5
+            },
+            {
+              "source": "MED",
+              "id": "9525394",
+              "reference": "Lancet. 1998 Mar 21;351(9106):907; author reply 908-9. doi: 10.1016/S0140-6736(05)70319-6",
+              "type": "Comment in",
+              "orderIn": 6
+            },
+            {
+              "source": "MED",
+              "id": "9525395",
+              "reference": "Lancet. 1998 Mar 21;351(9106):907; author reply 908-9. doi: 10.1016/S0140-6736(05)70320-2",
+              "type": "Comment in",
+              "orderIn": 7
+            },
+            {
+              "source": "MED",
+              "id": "9525396",
+              "reference": "Lancet. 1998 Mar 21;351(9106):907-8; author reply 908-9. doi: 10.1016/S0140-6736(05)70321-4",
+              "type": "Comment in",
+              "orderIn": 8
+            },
+            {
+              "source": "MED",
+              "id": "9643815",
+              "reference": "Lancet. 1998 May 2;351(9112):1355; author reply 1356.",
+              "type": "Comment in",
+              "orderIn": 9
+            },
+            {
+              "source": "MED",
+              "id": "9643816",
+              "reference": "Lancet. 1998 May 2;351(9112):1355; author reply 1356. doi: 10.1016/S0140-6736(05)79080-2",
+              "type": "Comment in",
+              "orderIn": 10
+            },
+            {
+              "source": "MED",
+              "id": "9643817",
+              "reference": "Lancet. 1998 May 2;351(9112):1355-6; author reply 1356. doi: 10.1016/S0140-6736(05)79081-4",
+              "type": "Comment in",
+              "orderIn": 11
+            },
+            {
+              "source": "MED",
+              "id": "9643818",
+              "reference": "Lancet. 1998 May 2;351(9112):1356. doi: 10.1016/S0140-6736(05)79082-6",
+              "type": "Comment in",
+              "orderIn": 12
+            },
+            {
+              "source": "MED",
+              "id": "9643820",
+              "reference": "Lancet. 1998 May 2;351(9112):1357. doi: 10.1016/S0140-6736(05)79085-1",
+              "type": "Comment in",
+              "orderIn": 13
+            },
+            {
+              "source": "MED",
+              "id": "9643821",
+              "reference": "Lancet. 1998 May 2;351(9112):1357. doi: 10.1016/s0140-6736(05)79087-5",
+              "type": "Comment in",
+              "orderIn": 14
+            },
+            {
+              "source": "MED",
+              "id": "9643822",
+              "reference": "Lancet. 1998 May 2;351(9112):1357-8. doi: 10.1016/S0140-6736(05)79088-7",
+              "type": "Comment in",
+              "orderIn": 15
+            },
+            {
+              "source": "MED",
+              "id": "9643823",
+              "reference": "Lancet. 1998 May 2;351(9112):1358. doi: 10.1016/s0140-6736(05)79089-9",
+              "type": "Comment in",
+              "orderIn": 16
+            },
+            {
+              "source": "MED",
+              "id": "9683237",
+              "reference": "Lancet. 1998 Jul 18;352(9123):234-5. doi: 10.1016/S0140-6736(05)77837-5",
+              "type": "Comment in",
+              "orderIn": 17
+            },
+            {
+              "source": "MED",
+              "id": "10963264",
+              "reference": "Lancet. 2000 Jul 8;356(9224):160-1. doi: 10.1016/s0140-6736(05)73169-x",
+              "type": "Comment in",
+              "orderIn": 18
+            },
+            {
+              "source": "MED",
+              "id": "10963266",
+              "reference": "Lancet. 2000 Jul 8;356(9224):161. doi: 10.1016/S0140-6736(05)73171-8",
+              "type": "Comment in",
+              "orderIn": 19
+            },
+            {
+              "source": "MED",
+              "id": "10963267",
+              "reference": "Lancet. 2000 Jul 8;356(9224):161-2. doi: 10.1016/S0140-6736(05)73172-X",
+              "type": "Comment in",
+              "orderIn": 20
+            },
+            {
+              "source": "MED",
+              "id": "12086756",
+              "reference": "Lancet. 2002 Jun 15;359(9323):2051-2. doi: 10.1016/S0140-6736(02)08948-1",
+              "type": "Comment in",
+              "orderIn": 21
+            },
+            {
+              "source": "MED",
+              "id": "15016482",
+              "reference": "Lancet. 2004 Mar 6;363(9411):747-9. doi: 10.1016/S0140-6736(04)15714-0",
+              "type": "Comment in",
+              "orderIn": 22
+            },
+            {
+              "source": "MED",
+              "id": "15016483",
+              "reference": "Lancet. 2004 Mar 6;363(9411):750. doi: 10.1016/S0140-6736(04)15715-2",
+              "type": "Retraction in",
+              "orderIn": 23
+            },
+            {
+              "source": "MED",
+              "id": "15022645",
+              "reference": "Lancet. 2004 Mar 6;363(9411):820-1. doi: 10.1016/S0140-6736(04)15699-7",
+              "type": "Comment in",
+              "orderIn": 24
+            },
+            {
+              "source": "MED",
+              "id": "15022648",
+              "reference": "Lancet. 2004 Mar 6;363(9411):821-2. doi: 10.1016/s0140-6736(04)15708-5",
+              "type": "Comment in",
+              "orderIn": 25
+            },
+            {
+              "source": "MED",
+              "id": "15022649",
+              "reference": "Lancet. 2004 Mar 6;363(9411):822-3. doi: 10.1016/S0140-6736(04)15709-7",
+              "type": "Comment in",
+              "orderIn": 26
+            },
+            {
+              "source": "MED",
+              "id": "15022650",
+              "reference": "Lancet. 2004 Mar 6;363(9411):823-4. doi: 10.1016/S0140-6736(04)15710-3",
+              "type": "Comment in",
+              "orderIn": 27
+            },
+            {
+              "source": "MED",
+              "id": "20137807",
+              "reference": "Lancet. 2010 Feb 6;375(9713):445. doi: 10.1016/S0140-6736(10)60175-4",
+              "type": "Retraction in",
+              "orderIn": 28
+            },
+            {
+              "source": "MED",
+              "id": "21971344",
+              "reference": "Eur J Gastroenterol Hepatol. 2011 Nov;23(11):1082. doi: 10.1097/MEG.0b013e328349d184",
+              "type": "Expression of concern in",
+              "orderIn": 29
+            }
+          ]
+        },
+        "isOpenAccess": "N",
+        "inEPMC": "N",
+        "inPMC": "N",
+        "citedByCount": 1210,
+        "hasReferences": "Y",
+        "hasTextMinedTerms": "Y",
+        "hasDbCrossReferences": "N",
+        "hasPDF": "N",
+        "hasBook": "N",
+        "hasSuppl": "N",
+        "hasLabsLinks": "Y",
+        "hasData": "N",
+        "authMan": "N",
+        "epmcAuthMan": "N",
+        "nihAuthMan": "N",
+        "hasTMAccessionNumbers": "N",
+        "dateOfCompletion": "1998-03-17",
+        "dateOfCreation": "1998-03-21",
+        "dateOfRevision": "2024-08-15",
+        "firstPublicationDate": "1998-02-01",
+        "firstIndexDate": "2010-03-09",
+        "hasEvaluations": "N"
+      }
+    ]
+  }
+}

@@ -5,6 +5,7 @@
  * @module src/services/openalex/api-client
  */
 
+import type { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { fetchWithTimeout, logger, requestContextService } from '@cyanheads/mcp-ts-core/utils';
 
@@ -13,11 +14,41 @@ import { readBody } from '@/services/fetch-redaction.js';
 import {
   OPENALEX_API_BASE,
   OPENALEX_MAX_PAGE_SIZE,
+  type OpenAlexListedWork,
   type OpenAlexWork,
-  type OpenAlexWorksResponse,
+  OpenAlexWorkSchema,
+  OpenAlexWorksResponseSchema,
 } from './types.js';
 
 const USER_AGENT = 'pubmed-mcp-server (+https://github.com/cyanheads/pubmed-mcp-server)';
+
+/**
+ * A response body read through its boundary `schema`. A body that is not JSON
+ * and one that is JSON without the fields the service reads — a work with no
+ * `id`, a `null` body — both fail as `openalex_invalid_response`; the second
+ * carries its schema failure as the cause, which the service's retry gate
+ * reads to leave it unretried. Neither quotes the body or the schema failure
+ * to the caller. (#334)
+ */
+function parseBody<S extends z.ZodType>(schema: S, text: string): z.infer<S> {
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch (error: unknown) {
+    throw serviceUnavailable(
+      'OpenAlex returned a non-JSON body.',
+      { reason: 'openalex_invalid_response' },
+      { cause: error },
+    );
+  }
+  const parsed = schema.safeParse(body);
+  if (parsed.success) return parsed.data;
+  throw serviceUnavailable(
+    'OpenAlex returned JSON without the fields its works need.',
+    { reason: 'openalex_invalid_response' },
+    { cause: parsed.error },
+  );
+}
 
 export interface OpenAlexApiClientConfig {
   /** Admin email for OpenAlex polite pool (mailto= param). Optional. */
@@ -79,16 +110,7 @@ export class OpenAlexApiClient {
       );
     }
 
-    const text = await readBody(response.text());
-    try {
-      return JSON.parse(text) as OpenAlexWork;
-    } catch (error: unknown) {
-      throw serviceUnavailable(
-        'OpenAlex returned a non-JSON body.',
-        { reason: 'openalex_invalid_response' },
-        { cause: error },
-      );
-    }
+    return parseBody(OpenAlexWorkSchema, await readBody(response.text()));
   }
 
   /**
@@ -101,7 +123,7 @@ export class OpenAlexApiClient {
    * job (`OpenAlexService`). Results arrive in OpenAlex's order, not the
    * requested one.
    */
-  resolveOaIdsToPmids(oaIds: string[], signal?: AbortSignal): Promise<OpenAlexWork[]> {
+  resolveOaIdsToPmids(oaIds: string[], signal?: AbortSignal): Promise<OpenAlexListedWork[]> {
     if (oaIds.length === 0) return Promise.resolve([]);
 
     // Strip https://openalex.org/ prefix if present — filter expects bare IDs
@@ -133,7 +155,7 @@ export class OpenAlexApiClient {
     perPage: number,
     page: number,
     signal?: AbortSignal,
-  ): Promise<{ works: OpenAlexWork[]; totalCount: number }> {
+  ): Promise<{ works: OpenAlexListedWork[]; totalCount: number }> {
     // Strip full URL prefix if needed
     const bareId = oaId.startsWith('https://openalex.org/')
       ? oaId.slice('https://openalex.org/'.length)
@@ -169,17 +191,7 @@ export class OpenAlexApiClient {
       );
     }
 
-    const text = await readBody(response.text());
-    let parsed: OpenAlexWorksResponse;
-    try {
-      parsed = JSON.parse(text) as OpenAlexWorksResponse;
-    } catch (error: unknown) {
-      throw serviceUnavailable(
-        'OpenAlex returned a non-JSON body.',
-        { reason: 'openalex_invalid_response' },
-        { cause: error },
-      );
-    }
+    const parsed = parseBody(OpenAlexWorksResponseSchema, await readBody(response.text()));
 
     logger.debug(
       'OpenAlex cited_by response',
@@ -205,7 +217,7 @@ export class OpenAlexApiClient {
     url: string,
     operation: string,
     signal?: AbortSignal,
-  ): Promise<OpenAlexWork[]> {
+  ): Promise<OpenAlexListedWork[]> {
     const ctx = requestContextService.createRequestContext({ operation });
 
     let response: Response;
@@ -224,18 +236,6 @@ export class OpenAlexApiClient {
       );
     }
 
-    const text = await readBody(response.text());
-    let parsed: OpenAlexWorksResponse;
-    try {
-      parsed = JSON.parse(text) as OpenAlexWorksResponse;
-    } catch (error: unknown) {
-      throw serviceUnavailable(
-        'OpenAlex returned a non-JSON body.',
-        { reason: 'openalex_invalid_response' },
-        { cause: error },
-      );
-    }
-
-    return parsed.results ?? [];
+    return parseBody(OpenAlexWorksResponseSchema, await readBody(response.text())).results ?? [];
   }
 }

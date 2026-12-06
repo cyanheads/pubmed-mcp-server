@@ -2354,15 +2354,98 @@ describe('NcbiService.idConvert', () => {
     });
   });
 
-  it('returns empty array when response has no records', async () => {
-    const { service, mockApiClient } = createIdConvertService();
-    (mockApiClient.makeExternalRequest as ReturnType<typeof vi.fn>).mockResolvedValue(
-      JSON.stringify({ status: 'ok' }),
+  /**
+   * A body without the shape the callers read fails at the boundary, once, as
+   * `ncbi_invalid_response` — never as a `TypeError` further down, or as zero
+   * records that read as "no record" for every requested id. (#334)
+   */
+  it.each([
+    ['a body with no records list', JSON.stringify({ status: 'ok' })],
+    ['a null body', 'null'],
+    [
+      'a record without its requested-id',
+      '{"status":"ok","records":[{"pmcid":"PMC3531190","pmid":23193287}]}',
+    ],
+    ['a records value that is not a list', '{"status":"ok","records":{"requested-id":"1"}}'],
+    ['a requested-id that is not a string', '{"records":[{"requested-id":23193287}]}'],
+    ['a null records value', '{"status":"ok","records":null}'],
+    ['a null requested-id', '{"records":[{"requested-id":null,"pmid":23193287}]}'],
+  ])('fails %s as ncbi_invalid_response, unretried', async (_label, body) => {
+    const mockApiClient = { makeExternalRequest: vi.fn() } as unknown as NcbiApiClient;
+    (mockApiClient.makeExternalRequest as ReturnType<typeof vi.fn>).mockResolvedValue(body);
+    const service = new NcbiService(
+      mockApiClient,
+      idleQueue(),
+      {} as unknown as NcbiResponseHandler,
+      2,
+      TEST_DEADLINE_MS,
     );
 
-    const records = await service.idConvert(['123']);
-    expect(records).toEqual([]);
+    const err = (await service.idConvert(['123'], 'pmid').catch((e: unknown) => e)) as McpError;
+
+    expect(err).toBeInstanceOf(McpError);
+    expect(err.code).toBe(JsonRpcErrorCode.SerializationError);
+    expect(err.data?.reason).toBe('ncbi_invalid_response');
+    expect(err.message).toBe(
+      'PMC ID Converter returned JSON without a list of records that each name their requested ID.',
+    );
+    expect((err.cause as Error).name).toBe('ZodError');
+    expect(mockApiClient.makeExternalRequest).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps a recorded matched + unmatched body, and an empty records list, as sent', async () => {
+    const { service, mockApiClient } = createIdConvertService();
+    (mockApiClient.makeExternalRequest as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce(
+        '{"status":"ok","response-date":"2026-12-05 18:17:05","request":{"format":"json","idtype":"pmid","ids":["23193287","1"]},"records":[{"doi":"10.1093/nar/gks1195","pmcid":"PMC3531190","pmid":23193287,"requested-id":"23193287"},{"pmid":1,"requested-id":"1","status":"error","errmsg":"Identifier not found in PMC"}]}',
+      )
+      .mockResolvedValueOnce('{"status":"ok","records":[]}');
+
+    expect(await service.idConvert(['23193287', '1'], 'pmid')).toEqual([
+      {
+        doi: '10.1093/nar/gks1195',
+        pmcid: 'PMC3531190',
+        pmid: '23193287',
+        'requested-id': '23193287',
+      },
+      {
+        pmid: '1',
+        'requested-id': '1',
+        status: 'error',
+        errmsg: 'Identifier not found in PMC',
+      },
+    ]);
+    expect(await service.idConvert(['2'], 'pmid')).toEqual([]);
+  });
+
+  /**
+   * A `null` in place of any optional field of a record reads as that field
+   * absent: one `null` never fails the whole batch, and none reaches a caller.
+   * (#334)
+   */
+  it.each(['pmid', 'pmcid', 'doi', 'errmsg', 'status'] as const)(
+    'reads a null %s on a record as absent',
+    async (field) => {
+      const { service, mockApiClient } = createIdConvertService();
+      const sent = {
+        'requested-id': '23193287',
+        pmid: 23193287,
+        pmcid: 'PMC3531190',
+        doi: '10.1093/nar/gks1195',
+        errmsg: 'Identifier not found in PMC',
+        status: 'error',
+      };
+      (mockApiClient.makeExternalRequest as ReturnType<typeof vi.fn>).mockResolvedValue(
+        JSON.stringify({ status: 'ok', records: [{ ...sent, [field]: null }] }),
+      );
+      const { [field]: _dropped, ...expected } = { ...sent, pmid: '23193287' };
+
+      const [record] = await service.idConvert(['23193287'], 'pmid');
+
+      expect(record).toEqual(expected);
+      expect(record?.[field]).toBeUndefined();
+    },
+  );
 
   it('rewrites the message of an upstream 400 with an idType-specific hint, keeping InvalidParams', async () => {
     const { service, mockApiClient } = createIdConvertService();

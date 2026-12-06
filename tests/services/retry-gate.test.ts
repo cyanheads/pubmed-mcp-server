@@ -436,7 +436,9 @@ describe('OpenAlexService retry gate', () => {
     it('recovers when a later attempt parses', async () => {
       mockFetchWithTimeout
         .mockImplementationOnce(async () => nonJson())
-        .mockImplementationOnce(async () => new Response('null', { status: 200 }));
+        .mockImplementationOnce(async () =>
+          Response.json({ id: 'https://openalex.org/W1', related_works: [] }),
+        );
 
       await expect(buildOpenAlexService().similar(PMID, 10)).resolves.toMatchObject({
         pmids: [],

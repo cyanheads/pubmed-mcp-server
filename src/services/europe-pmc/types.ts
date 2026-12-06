@@ -1,10 +1,12 @@
 /**
- * @fileoverview Types for the Europe PMC REST API. Covers the search response
- * shape and the fullTextXML endpoint contract, including which search hits it
- * publishes full text for (`epmcFullTextId`), where each result type keeps
- * the journal name (`epmcJournal`), a preprint's server (`epmcPreprintServer`),
- * and the links between a preprint and its published version
- * (`epmcVersionLinks`).
+ * @fileoverview Types for the Europe PMC REST API. Covers the schemas the search
+ * and citations/references bodies are parsed with, and the fullTextXML endpoint
+ * contract, including which search hits it publishes full text for
+ * (`epmcFullTextId`), where each result type keeps the journal name
+ * (`epmcJournal`), a preprint's server (`epmcPreprintServer`), the links
+ * between a preprint and its published version (`epmcVersionLinks`), and the
+ * retraction, erratum, and expression-of-concern notices linked to a record
+ * (`epmcNotices`).
  *
  * See https://europepmc.org/RestfulWebService for the full API. We use the
  * search endpoint (`/webservices/rest/search`, or `/webservices/rest/searchPOST`
@@ -15,9 +17,16 @@
  * @module src/services/europe-pmc/types
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
+
 import type { CallDeadline } from '@/services/call-deadline.js';
+import {
+  CITATION_NOTICE_TYPES,
+  type CitationNoticeType,
+} from '@/services/ncbi/formatting/citation-formatter.js';
 import { toDisplayText } from '@/services/ncbi/parsing/text-helpers.js';
 import { ensureArray } from '@/services/ncbi/parsing/xml-helpers.js';
+import { nullAsAbsent } from '@/services/null-as-absent.js';
 
 /** Base URL for Europe PMC's RESTful web service. */
 export const EUROPEPMC_API_BASE = 'https://www.ebi.ac.uk/europepmc/webservices/rest';
@@ -35,66 +44,97 @@ export const EUROPEPMC_DEFAULT_SOURCES = ['MED', 'PMC', 'PPR'] as const;
 export const EUROPEPMC_ALL_SOURCES = ['MED', 'PMC', 'PPR', 'PAT', 'AGR'] as const;
 
 /**
- * Single record from a Europe PMC search response. Only fields the server
- * actually consumes are typed; the upstream payload carries many more under
- * `resultType=core`. Field optionality reflects EPMC's real-world sparsity —
- * preprints carry no journal; patents lack `authorString`.
+ * One entry of a `core` record's `commentCorrectionList`: a link from the
+ * record to another Europe PMC record. `reference` (a citation of the linked
+ * record) and `note` (how Europe PMC made the link) depend on the type. `id` is
+ * absent when Europe PMC links no record — `reference` then cites the linked
+ * work, sometimes only by DOI (209 of 4,009 entries sampled on 2026-12-05, all
+ * `Retraction in`, `Erratum in`, or `Retraction of`). Europe PMC's `orderIn`
+ * sort key is not read.
  */
-export interface EuropePmcSearchHit {
-  abstractText?: string;
-  authorString?: string;
+const EuropePmcCommentCorrectionSchema = z.looseObject({
+  /** `Preprint of`, `Preprint in`, `Erratum for`, `Retraction in`, `Retraction of`, `Comment in`, `Update of`, … */
+  type: z.string(),
+  source: z.string(),
+  id: nullAsAbsent(z.string()),
+  reference: nullAsAbsent(z.string()),
+  note: nullAsAbsent(z.string()),
+});
+
+/**
+ * One record of a Europe PMC search response, parsed by
+ * {@link EuropePmcSearchResponseSchema}. Declares only the fields the tools
+ * read, each with the tolerance Europe PMC's bodies need; every other key
+ * passes through. Field optionality reflects EPMC's real-world sparsity —
+ * preprints carry no journal, patents lack `authorString`, and `PMC` records
+ * rarely carry `pubYear`. `source` stays an open string: a tool closes it where
+ * it branches.
+ */
+const EuropePmcSearchHitSchema = z.looseObject({
+  /** EPMC's own record identifier — unique within `source`. Always present. */
+  id: z.string(),
+  /** The record's corpus — `MED`, `PMC`, `PPR`, `PAT`, `AGR`, or a rarer code (see {@link EuropePmcSource}). */
+  source: z.string(),
+  abstractText: nullAsAbsent(z.string()),
+  authorString: nullAsAbsent(z.string()),
   /**
    * On a `PPR` record, `publisher` names the preprint server, on both result
    * types; a `MED` Bookshelf record carries the block too, naming the book's
    * publisher. Read through {@link epmcPreprintServer}.
    */
-  bookOrReportDetails?: { publisher?: string; [extra: string]: unknown };
-  citedByCount?: number;
+  bookOrReportDetails: nullAsAbsent(z.looseObject({ publisher: nullAsAbsent(z.string()) })),
+  /** Read through a `typeof` check, so any value passes. */
+  citedByCount: nullAsAbsent(z.unknown()),
   /**
    * The record's links to related records — preprint and published versions,
    * errata, retractions, comments. `core` results only. The preprint links are
-   * read through {@link epmcVersionLinks}.
+   * read through {@link epmcVersionLinks}, the notices that qualify the record
+   * through {@link epmcNotices}. Every recorded list was an array,
+   * one-entry lists included; a bare entry object is accepted as one entry, the
+   * way `resultList.result` is.
    */
-  commentCorrectionList?: {
-    commentCorrection?: EuropePmcCommentCorrection[] | EuropePmcCommentCorrection;
-  };
-  doi?: string;
-  /** ISO date (YYYY-MM-DD) of first index in EPMC. */
-  firstIndexDate?: string;
+  commentCorrectionList: nullAsAbsent(
+    z.looseObject({
+      commentCorrection: nullAsAbsent(
+        z.union([z.array(EuropePmcCommentCorrectionSchema), EuropePmcCommentCorrectionSchema]),
+      ),
+    }),
+  ),
+  doi: nullAsAbsent(z.string()),
   /** ISO date (YYYY-MM-DD) of publication where known. */
-  firstPublicationDate?: string;
+  firstPublicationDate: nullAsAbsent(z.string()),
   /**
    * The ids Europe PMC serves full text under: the PMCID for a `MED` or `PMC`
    * record, the record's own accession for a `PPR` preprint. Present on every
    * open-access record and on some outside the open-access subset, so it is
    * not an availability signal on its own — see {@link epmcFullTextId}.
    */
-  fullTextIdList?: { fullTextId?: string[] };
-  hasBook?: 'Y' | 'N';
-  hasPDF?: 'Y' | 'N';
-  /** "Y"/"N" — whether Europe PMC holds text-mined terms for this record. Not a full-text signal. */
-  hasTextMinedTerms?: 'Y' | 'N';
-  /** EPMC's own record identifier — unique within `source`. Always present. */
-  id: string;
-  inEPMC?: 'Y' | 'N';
-  inPMC?: 'Y' | 'N';
-  isOpenAccess?: 'Y' | 'N';
-  issue?: string;
+  fullTextIdList: nullAsAbsent(z.looseObject({ fullTextId: nullAsAbsent(z.array(z.string())) })),
+  /** `Y` or `N`. */
+  isOpenAccess: nullAsAbsent(z.string()),
   /** The journal block of a `core` result, which carries no `journalTitle`. Read through {@link epmcJournal}. */
-  journalInfo?: { journal?: { medlineAbbreviation?: string; title?: string } };
+  journalInfo: nullAsAbsent(
+    z.looseObject({
+      journal: nullAsAbsent(
+        z.looseObject({
+          medlineAbbreviation: nullAsAbsent(z.string()),
+          title: nullAsAbsent(z.string()),
+        }),
+      ),
+    }),
+  ),
   /** The journal name of a `lite` result; `core` results carry `journalInfo` instead. Read through {@link epmcJournal}. */
-  journalTitle?: string;
-  journalVolume?: string;
+  journalTitle: nullAsAbsent(z.string()),
   /** Europe PMC's license string for the record (`cc by`, `cc0`, …). `core` results only; independent of `isOpenAccess`. */
-  license?: string;
-  pageInfo?: string;
-  pmcid?: string;
-  pmid?: string;
-  pubYear?: string;
-  source: EuropePmcSource;
-  title?: string;
-  [extra: string]: unknown;
-}
+  license: nullAsAbsent(z.string()),
+  pmcid: nullAsAbsent(z.string()),
+  pmid: nullAsAbsent(z.string()),
+  pubYear: nullAsAbsent(z.string()),
+  title: nullAsAbsent(z.string()),
+});
+
+/** Single record from a Europe PMC search response. */
+export type EuropePmcSearchHit = z.infer<typeof EuropePmcSearchHitSchema>;
 
 /**
  * The id to request a hit's `fullTextXML` under, or `undefined` when Europe
@@ -134,21 +174,8 @@ export function epmcPreprintServer(hit: EuropePmcSearchHit): string | undefined 
   return (publisher && toDisplayText(publisher)) || undefined;
 }
 
-/**
- * One entry of a `core` record's `commentCorrectionList`: a link from the
- * record to another Europe PMC record. `reference` (a citation of the linked
- * record) and `note` (how Europe PMC made the link) depend on the type.
- */
-export interface EuropePmcCommentCorrection {
-  id: string;
-  note?: string;
-  /** Europe PMC's ordering key (10001 on `Preprint of`, 10002 on `Preprint in`). Not relayed. */
-  orderIn?: number;
-  reference?: string;
-  source: string;
-  /** `Preprint of`, `Preprint in`, `Erratum for`, `Retraction in`, `Retraction of`, `Comment in`, `Update of`, … */
-  type: string;
-}
+/** One entry of a `core` record's `commentCorrectionList`. */
+export type EuropePmcCommentCorrection = z.infer<typeof EuropePmcCommentCorrectionSchema>;
 
 /** The `commentCorrectionList` entry types that link a preprint and its published version. */
 export const EPMC_VERSION_LINK_TYPES = ['Preprint of', 'Preprint in'] as const;
@@ -166,72 +193,128 @@ export interface EuropePmcVersionLink {
 const VERSION_LINK_TYPES: ReadonlySet<string> = new Set(EPMC_VERSION_LINK_TYPES);
 
 /**
+ * An entry's `reference` and `note` as display text, each only when it holds
+ * any: Europe PMC breaks and indents a long `reference` (`"…communications.
+ * \n    2026 Nov;844:154897"`), and the break collapses to one space.
+ */
+function entryText(entry: EuropePmcCommentCorrection): { note?: string; reference?: string } {
+  const reference = entry.reference ? toDisplayText(entry.reference) : '';
+  const note = entry.note ? toDisplayText(entry.note) : '';
+  return { ...(reference && { reference }), ...(note && { note }) };
+}
+
+/**
  * The links between a preprint and its published version — the `Preprint of`
  * and `Preprint in` entries of a hit's `commentCorrectionList`, in Europe PMC's
  * order: `Preprint of` on a preprint, naming its published record; `Preprint in`
  * on a published record, naming a preprint of it. Not symmetric — a published
  * record's `Preprint in` names one preprint record even when several preprint
- * versions link to it. `reference` and `note` are display text: Europe PMC
- * breaks and indents a long `reference` (`"…communications. \n    2026
- * Nov;844:154897"`), and the break collapses to one space. Every captured list
- * was an array, one-entry lists included; a bare entry object would read as one
- * entry, the way `resultList.result` is read. Empty for a `lite` result, which
- * carries no list. (#328)
+ * versions link to it. `reference` and `note` are display text. Every captured
+ * list was an array, one-entry lists included; a bare entry object would read
+ * as one entry, the way `resultList.result` is read. Empty for a `lite` result,
+ * which carries no list. An entry with no `id` names no record to link to and
+ * is left out; none of the 720 preprint links sampled on 2026-12-05 lacked one.
+ * (#328)
  */
 export function epmcVersionLinks(hit: EuropePmcSearchHit): EuropePmcVersionLink[] {
   return ensureArray(hit.commentCorrectionList?.commentCorrection)
-    .filter((entry): entry is EuropePmcCommentCorrection & Pick<EuropePmcVersionLink, 'type'> =>
-      VERSION_LINK_TYPES.has(entry.type),
+    .filter(
+      (
+        entry,
+      ): entry is EuropePmcCommentCorrection & { id: string } & Pick<
+          EuropePmcVersionLink,
+          'type'
+        > => VERSION_LINK_TYPES.has(entry.type) && entry.id !== undefined,
     )
-    .map((entry) => {
-      const reference = entry.reference ? toDisplayText(entry.reference) : '';
-      const note = entry.note ? toDisplayText(entry.note) : '';
-      return {
-        type: entry.type,
-        source: entry.source,
-        epmcId: entry.id,
-        ...(reference && { reference }),
-        ...(note && { note }),
-      };
-    });
+    .map((entry) => ({
+      type: entry.type,
+      source: entry.source,
+      epmcId: entry.id,
+      ...entryText(entry),
+    }));
 }
 
-/** Wrapper for the `resultList` block in a search response. */
-export interface EuropePmcResultList {
-  result?: EuropePmcSearchHit[] | EuropePmcSearchHit;
+/** A `notices` entry as the tools return it: the `versionLinks` entry shape, `epmcId` optional. */
+export interface EuropePmcNotice {
+  /** The notice's Europe PMC id. Absent when Europe PMC links no record — `reference` then cites it. */
+  epmcId?: string;
+  note?: string;
+  reference?: string;
+  source: string;
+  type: CitationNoticeType;
 }
 
 /**
- * Top-level shape of a Europe PMC JSON search response. EPMC returns scalar
- * `result` when there's exactly one hit; `request.queryString` echoes the
- * effective query so callers can preview what EPMC actually searched.
+ * The NCBI `RefType` each qualifying Europe PMC `type` names, keyed by the
+ * spelling with whitespace removed and lower-cased. Europe PMC writes NCBI's
+ * names split at their capitals (`Retraction in`, `Expression of concern in`,
+ * and `Retractedand republished in`, its space missing), and the unsplit name
+ * on records first indexed the same day; the key matches both, and any other
+ * spacing or case of the five.
  */
-export interface EuropePmcSearchResponse {
+const NOTICE_TYPE_BY_KEY: ReadonlyMap<string, CitationNoticeType> = new Map(
+  CITATION_NOTICE_TYPES.map((type) => [type.toLowerCase(), type] as const),
+);
+
+/**
+ * The retraction, erratum, and expression-of-concern notices that qualify a
+ * hit — the `commentCorrectionList` entries whose type is one of the five
+ * {@link CITATION_NOTICE_TYPES} the NCBI tools return as notices, in Europe
+ * PMC's order, each under its NCBI name. A link pointing the other way
+ * (`Retraction of`, `Erratum for`: this record is the notice), `Republished in`
+ * (NCBI's `RepublishedIn`, outside the five), comments, updates, reprints, and
+ * preprint links are not notices. An entry with no `id` still qualifies the
+ * record and comes back without `epmcId`; its `reference` may be only a DOI.
+ * `reference` and `note` are display text. Empty for a `lite` result, which
+ * carries no list. (#333)
+ */
+export function epmcNotices(hit: EuropePmcSearchHit): EuropePmcNotice[] {
+  return ensureArray(hit.commentCorrectionList?.commentCorrection).flatMap((entry) => {
+    const type = NOTICE_TYPE_BY_KEY.get(entry.type.replace(/\s+/g, '').toLowerCase());
+    if (!type) return [];
+    return [
+      {
+        type,
+        source: entry.source,
+        ...(entry.id && { epmcId: entry.id }),
+        ...entryText(entry),
+      },
+    ];
+  });
+}
+
+/**
+ * A Europe PMC JSON search body, parsed once at the service boundary. Every
+ * top-level field is optional, so the two envelopes Europe PMC sends in place
+ * of results reach the service's own classification intact: the `errMsg`
+ * rejection (its `errCode` a number) and the intermittent `{ version }`-only
+ * body. `errMsg` and `errCode` are read through a `typeof` check and relayed
+ * as-is, so any value passes. `resultList.result` is an array on every recorded
+ * body, a one-hit page included; a bare hit object is accepted as one hit.
+ * `request.queryString` echoes the effective query, so callers can preview
+ * what EPMC actually searched.
+ */
+export const EuropePmcSearchResponseSchema = z.looseObject({
   /** Structured error code on input rejection (e.g. empty query). */
-  errCode?: number | string;
+  errCode: nullAsAbsent(z.unknown()),
   /** Structured error message on input rejection (e.g. empty query). */
-  errMsg?: string;
+  errMsg: nullAsAbsent(z.unknown()),
   /** Total matching records across all pages. */
-  hitCount?: number;
+  hitCount: nullAsAbsent(z.number()),
   /**
    * Cursor token for the next page. Absent when the first page holds every
    * hit, but present on the short last page of a cursor walk, where it leads
    * to an empty page.
    */
-  nextCursorMark?: string;
-  /** Cursor used for this response, echoed back from the request. */
-  request?: {
-    queryString?: string;
-    resultType?: string;
-    cursorMark?: string;
-    pageSize?: number;
-    sort?: string;
-    [extra: string]: unknown;
-  };
-  resultList?: EuropePmcResultList;
-  version?: string;
-  [extra: string]: unknown;
-}
+  nextCursorMark: nullAsAbsent(z.string()),
+  /** The request as Europe PMC echoes it back. */
+  request: nullAsAbsent(z.looseObject({ queryString: nullAsAbsent(z.string()) })),
+  resultList: nullAsAbsent(
+    z.looseObject({
+      result: nullAsAbsent(z.union([z.array(EuropePmcSearchHitSchema), EuropePmcSearchHitSchema])),
+    }),
+  ),
+});
 
 /** Normalized search result returned by the service layer. */
 export interface EuropePmcSearchResult {
@@ -292,36 +375,55 @@ export interface EuropePmcRecordRef {
 
 /** Outcome of a fullTextXML lookup. */
 export type EuropePmcFullTextResult =
-  | { kind: 'found'; xml: string; epmcId: string; source: EuropePmcSource }
+  | { kind: 'found'; xml: string; epmcId: string; source: string }
   | { kind: 'not-available'; reason: string };
 
 /**
- * Single record from the citations or references endpoint.
- * Only fields the server uses are typed; `pmid` is the key field.
+ * One record of the citations or references endpoint. Every field is optional:
+ * a record without an `id` or a `source` is dropped by the reader and counted.
+ * Europe PMC sends no `pmid` on these records — a `MED` record's `id` is the
+ * PMID — and sends `pubYear` as a number, which is not read.
  */
-export interface EuropePmcRelatedRecord {
-  authorString?: string;
-  doi?: string;
-  id: string;
-  journalTitle?: string;
-  pmid?: string;
-  pubYear?: string;
-  source?: string;
-  title?: string;
-  [key: string]: unknown;
-}
+const EuropePmcRelatedRecordSchema = z.looseObject({
+  id: nullAsAbsent(z.string()),
+  source: nullAsAbsent(z.string()),
+  pmid: nullAsAbsent(z.string()),
+});
 
-/** Top-level shape of a Europe PMC citations/references JSON response. */
-export interface EuropePmcLinksResponse {
-  citationList?: { citation?: EuropePmcRelatedRecord[] | EuropePmcRelatedRecord };
+/** Single record from the citations or references endpoint. */
+export type EuropePmcRelatedRecord = z.infer<typeof EuropePmcRelatedRecordSchema>;
+
+/**
+ * A Europe PMC citations/references JSON body, parsed once at the service
+ * boundary. An empty citations page carries `citationList: { citation: [] }`;
+ * an empty references page carries no `referenceList`. `errMsg` (a `pageSize`
+ * above 1000, under HTTP 200) and `errCode` are read through a `typeof` check
+ * and relayed as-is, so any value passes.
+ */
+export const EuropePmcLinksResponseSchema = z.looseObject({
+  citationList: nullAsAbsent(
+    z.looseObject({
+      citation: nullAsAbsent(
+        z.union([z.array(EuropePmcRelatedRecordSchema), EuropePmcRelatedRecordSchema]),
+      ),
+    }),
+  ),
+  referenceList: nullAsAbsent(
+    z.looseObject({
+      reference: nullAsAbsent(
+        z.union([z.array(EuropePmcRelatedRecordSchema), EuropePmcRelatedRecordSchema]),
+      ),
+    }),
+  ),
   /** Structured error code on input rejection (e.g. `pageSize` above 1000). */
-  errCode?: number | string;
+  errCode: nullAsAbsent(z.unknown()),
   /** Structured error message on input rejection, returned under HTTP 200. */
-  errMsg?: string;
-  hitCount?: number;
-  nextPageUrl?: string;
-  referenceList?: { reference?: EuropePmcRelatedRecord[] | EuropePmcRelatedRecord };
-}
+  errMsg: nullAsAbsent(z.unknown()),
+  hitCount: nullAsAbsent(z.number()),
+});
+
+/** A parsed Europe PMC citations/references body. */
+export type EuropePmcLinksResponse = z.infer<typeof EuropePmcLinksResponseSchema>;
 
 /** Normalized result from citations() or references(). */
 export interface EuropePmcRelatedResult {

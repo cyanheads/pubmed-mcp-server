@@ -62,7 +62,7 @@ import {
   type ESummaryResponseContainer,
   type ESummaryResult,
   type IdConvertRecord,
-  type IdConvertResponse,
+  IdConvertResponseSchema,
   NCBI_PMC_IDCONV_URL,
   type NcbiCallOptions,
   type NcbiRequestOptions,
@@ -1098,7 +1098,20 @@ export class NcbiService {
       );
     }
 
-    return (parsed as IdConvertResponse).records ?? [];
+    // The schema runs on the reviver's output, after the retry loop: a body
+    // without the records list, or a record without the `requested-id` its
+    // callers match on, fails here once rather than as a TypeError in a tool or
+    // as zero records; a `null` optional field reads as absent. The schema
+    // failure stays on the cause. (#334)
+    const body = IdConvertResponseSchema.safeParse(parsed);
+    if (!body.success) {
+      throw serializationError(
+        'PMC ID Converter returned JSON without a list of records that each name their requested ID.',
+        { reason: 'ncbi_invalid_response' },
+        { cause: body.error },
+      );
+    }
+    return body.data.records;
   }
 
   /**

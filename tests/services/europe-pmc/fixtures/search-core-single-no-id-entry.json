@@ -1,0 +1,154 @@
+{
+  "version": "6.9",
+  "hitCount": 1,
+  "request": {
+    "queryString": "(EXT_ID:42085213 AND SRC:MED)",
+    "internalQuery": "(EXT_ID:42085213 AND SRC:MED)",
+    "resultType": "CORE",
+    "cursorMark": "*",
+    "pageSize": 1,
+    "sort": "",
+    "synonym": false
+  },
+  "resultList": {
+    "result": [
+      {
+        "id": "42085213",
+        "source": "MED",
+        "pmid": "42085213",
+        "doi": "10.1093/ajrccm/aamag106",
+        "title": "Withdrawn as duplicate: Reply to Liu et al.: Considerations on Stratified Analysis and Biomarker Use in CAD Detection in COPD.",
+        "authorString": "MacLeod MA, Knott KD, Nicol ED, Wedzicha JA.",
+        "authorList": {
+          "author": [
+            {
+              "fullName": "MacLeod MA",
+              "lastName": "MacLeod",
+              "firstName": "Mairi A",
+              "initials": "MA",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "National Heart and Lung Institute, Imperial College London, London, United Kingdom."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Knott KD",
+              "lastName": "Knott",
+              "firstName": "Kristopher D",
+              "initials": "KD",
+              "authorId": { "type": "ORCID", "value": "0000-0003-1611-817X" },
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "Royal Brompton and Harefield Hospitals, Guy's and St Thomas' NHS Foundation Trust, London, United Kingdom."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Nicol ED",
+              "lastName": "Nicol",
+              "firstName": "Edward D",
+              "initials": "ED",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "Royal Brompton and Harefield Hospitals, Guy's and St Thomas' NHS Foundation Trust, London, United Kingdom."
+                  },
+                  {
+                    "affiliation": "School of Biomedical Engineering and Imaging Sciences, King's College, London, United Kingdom."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Wedzicha JA",
+              "lastName": "Wedzicha",
+              "firstName": "Jadwiga A",
+              "initials": "JA",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "National Heart and Lung Institute, Imperial College London, London, United Kingdom."
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "authorIdList": { "authorId": [{ "type": "ORCID", "value": "0000-0003-1611-817X" }] },
+        "journalInfo": {
+          "issue": "10",
+          "volume": "212",
+          "journalIssueId": 4274884,
+          "dateOfPublication": "2026 Oct",
+          "monthOfPublication": 10,
+          "yearOfPublication": 2026,
+          "journal": {
+            "medlineAbbreviation": "Am J Respir Crit Care Med",
+            "title": "American journal of respiratory and critical care medicine",
+            "essn": "1535-4970",
+            "issn": "1073-449X",
+            "isoabbreviation": "Am J Respir Crit Care Med",
+            "nlmid": "9421642"
+          },
+          "printPublicationDate": "2026-10-01"
+        },
+        "pubYear": "2026",
+        "pageInfo": "e1-e5",
+        "affiliation": "National Heart and Lung Institute, Imperial College London, London, United Kingdom.",
+        "publicationStatus": "ppublish",
+        "language": "eng",
+        "pubModel": "Print",
+        "pubTypeList": { "pubType": ["Retracted Publication", "Journal Article"] },
+        "subsetList": { "subset": [{ "code": "IM", "name": "Index Medicus" }] },
+        "fullTextUrlList": {
+          "fullTextUrl": [
+            {
+              "availability": "Subscription required",
+              "availabilityCode": "S",
+              "documentStyle": "doi",
+              "site": "DOI",
+              "url": "https://doi.org/10.1093/ajrccm/aamag106"
+            }
+          ]
+        },
+        "commentCorrectionList": {
+          "commentCorrection": [
+            {
+              "source": "MED",
+              "reference": "10.1093/ajrccm/aamag106",
+              "type": "Retraction in",
+              "orderIn": 1
+            }
+          ]
+        },
+        "isOpenAccess": "N",
+        "inEPMC": "N",
+        "inPMC": "N",
+        "citedByCount": 0,
+        "hasReferences": "N",
+        "hasTextMinedTerms": "N",
+        "hasDbCrossReferences": "N",
+        "hasPDF": "N",
+        "hasBook": "N",
+        "hasSuppl": "N",
+        "hasLabsLinks": "N",
+        "hasData": "N",
+        "license": "cc by-nc-nd",
+        "authMan": "N",
+        "epmcAuthMan": "N",
+        "nihAuthMan": "N",
+        "hasTMAccessionNumbers": "N",
+        "dateOfCreation": "2026-05-05",
+        "dateOfRevision": "2026-10-09",
+        "firstPublicationDate": "2026-10-01",
+        "firstIndexDate": "2026-05-13",
+        "hasEvaluations": "N"
+      }
+    ]
+  }
+}

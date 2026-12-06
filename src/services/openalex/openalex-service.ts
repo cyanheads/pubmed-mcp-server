@@ -21,7 +21,8 @@
  * attempt's `data.reason` is kept (`openalex_invalid_response` for a body that
  * is not JSON), and only a `ServiceUnavailable` with no reason is reported as
  * `openalex_unreachable`; a `Timeout` or `RateLimited` keeps its own code and
- * any upstream `retryAfter`.
+ * any upstream `retryAfter`. A JSON body without the fields a call reads fails
+ * at once as `openalex_invalid_response`, unretried.
  *
  * Uses the NCBI_ADMIN_EMAIL config (adminEmail) as the OpenAlex polite-pool
  * `mailto=` parameter when set; omits it when unset.
@@ -29,6 +30,7 @@
  * @module src/services/openalex/openalex-service
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError, timeout } from '@cyanheads/mcp-ts-core/errors';
 import {
   defaultIsTransient,
@@ -49,6 +51,7 @@ import {
   OPENALEX_MAX_FILTER_VALUES,
   OPENALEX_MAX_PAGE_SIZE,
   OPENALEX_MAX_UPSTREAM_REQUESTS,
+  type OpenAlexListedWork,
   type OpenAlexRelatedResult,
   type OpenAlexWork,
 } from './types.js';
@@ -59,10 +62,14 @@ const MAX_BACKOFF_MS = 30_000;
 /**
  * Retry gate: the framework's transient set, narrowed to `McpError`s. The client
  * classifies every upstream failure, so a plain `Error` reaching the loop — a body
- * that failed mid-stream — is passed on unretried.
+ * that failed mid-stream — is passed on unretried. So is a body that parsed as JSON
+ * but failed its schema — `openalex_invalid_response` with a `ZodError` cause: a
+ * wrong-shape body is not a transient failure, and repeating the request would only
+ * spend the deadline. A body that is not JSON at all, such as a proxy's error page,
+ * is retried. (#334)
  */
 const isTransient = (error: unknown): boolean =>
-  error instanceof McpError && defaultIsTransient(error);
+  error instanceof McpError && defaultIsTransient(error) && !(error.cause instanceof z.ZodError);
 
 /** What {@link toServiceError} needs to know about the retry loop that threw. */
 interface LoopOutcome {
@@ -142,7 +149,7 @@ function bareOaId(id: string): string {
  * OpenAlex encodes PMIDs as full URLs: "https://pubmed.ncbi.nlm.nih.gov/31295471"
  * This normalizes to the bare numeric string. Returns null when absent.
  */
-function extractPmid(work: OpenAlexWork): string | null {
+function extractPmid(work: OpenAlexListedWork): string | null {
   const raw = work.ids?.pmid;
   if (!raw) return null;
   // Strip URL prefix if present (e.g. "https://pubmed.ncbi.nlm.nih.gov/31295471")
@@ -176,7 +183,7 @@ class PmidCollector {
    * Add one candidate row. `undefined` means OpenAlex returned nothing for a
    * requested ID — unaddressable in PubMed exactly like a row with no PMID.
    */
-  add(work: OpenAlexWork | undefined): void {
+  add(work: OpenAlexListedWork | undefined): void {
     const pmid = work ? extractPmid(work) : null;
     if (!pmid) {
       this.droppedNoPmid++;

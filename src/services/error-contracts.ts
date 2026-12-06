@@ -84,7 +84,7 @@ export const NCBI_SERVICE_ERRORS = [
   {
     reason: 'ncbi_invalid_response',
     code: JsonRpcErrorCode.SerializationError,
-    when: 'NCBI returned a body that could not be parsed (invalid XML/JSON), or a well-formed document that is not the answer the request asked for (no result element, or an ESearch result with no numeric count).',
+    when: 'NCBI returned a body that could not be parsed (invalid XML/JSON), or a well-formed document that is not the answer the request asked for (no result element, an ESearch result with no numeric count, or a PMC ID Converter answer with no records list or a record without its `requested-id`).',
     recovery:
       'Retry the request; NCBI returned a malformed response that could not be read as an answer.',
     retryable: true,
@@ -168,7 +168,7 @@ export const OPENALEX_SERVICE_ERRORS = [
   {
     reason: 'openalex_invalid_response',
     code: JsonRpcErrorCode.ServiceUnavailable,
-    when: 'The last of the retry attempts against OpenAlex returned a body that could not be parsed as JSON.',
+    when: 'The last of the retry attempts against OpenAlex returned a body that could not be parsed as JSON, or OpenAlex returned JSON without the fields the call reads (a work with no `id`), which is not retried.',
     recovery: 'Retry the request; OpenAlex returned a malformed response that could not be parsed.',
     retryable: true,
     thrownBy: 'service',
@@ -271,7 +271,7 @@ export const EUROPEPMC_SERVICE_ERRORS = [
   {
     reason: 'europepmc_invalid_response',
     code: JsonRpcErrorCode.SerializationError,
-    when: 'Europe PMC returned a body that could not be parsed (invalid JSON or XML).',
+    when: 'Europe PMC returned a body that could not be parsed (invalid JSON or XML), or JSON without the fields the call reads (a search hit with no `id` or `source`).',
     recovery:
       'Retry the request; Europe PMC returned a malformed response that could not be parsed.',
     retryable: true,

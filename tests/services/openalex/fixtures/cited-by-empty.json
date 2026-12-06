@@ -1,0 +1,23 @@
+{
+  "meta": {
+    "count": 0,
+    "db_response_time_ms": 11,
+    "page": 1,
+    "per_page": 25,
+    "groups_count": null,
+    "x_query": {
+      "oql": "get works citing (W7134935618)",
+      "x_new_oql": "get works citing (W7134935618)",
+      "oqo": {
+        "get_rows": "works",
+        "filter_rows": [{ "column_id": "referenced_works", "value": "W7134935618" }]
+      },
+      "url": "/works?filter=referenced_works:W7134935618&per_page=25&page=1",
+      "order": "most cited (age-adjusted) first",
+      "order_default": true
+    },
+    "cost_usd": 0.0001
+  },
+  "results": [],
+  "group_by": []
+}

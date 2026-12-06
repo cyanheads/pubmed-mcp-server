@@ -1,0 +1,336 @@
+{
+  "version": "6.9",
+  "hitCount": 1,
+  "request": {
+    "queryString": "(EXT_ID:PMC6894134 AND SRC:PMC) OR (PMCID:PMC6894134)",
+    "resultType": "core",
+    "cursorMark": "*",
+    "pageSize": 1,
+    "sort": "",
+    "synonym": false
+  },
+  "resultList": {
+    "result": [
+      {
+        "id": "31844417",
+        "source": "MED",
+        "pmid": "31844417",
+        "pmcid": "PMC6894134",
+        "fullTextIdList": { "fullTextId": ["PMC6894134"] },
+        "doi": "10.1186/s11658-019-0184-7",
+        "title": "MicroRNA-582-3p negatively regulates cell proliferation and cell cycle progression in acute myeloid leukemia by targeting cyclin B2.",
+        "authorString": "Li H, Tian X, Wang P, Huang M, Xu R, Nie T.",
+        "authorList": {
+          "author": [
+            {
+              "fullName": "Li H",
+              "lastName": "Li",
+              "firstName": "Haixia",
+              "initials": "H",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "1Department of Integrated Chinese and Western Medicine, Hunan Children's Hospital, Changsha, 410007 China."
+                  },
+                  {
+                    "affiliation": "2Hunan University of Chinese Medicine, Changsha, 410208 China."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Tian X",
+              "lastName": "Tian",
+              "firstName": "Xuefei",
+              "initials": "X",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "3College of Integrated Chinese and Western Medicine, Hunan University of Chinese Medicine, Changsha, 410208 China."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Wang P",
+              "lastName": "Wang",
+              "firstName": "Paoqiu",
+              "initials": "P",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "1Department of Integrated Chinese and Western Medicine, Hunan Children's Hospital, Changsha, 410007 China."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Huang M",
+              "lastName": "Huang",
+              "firstName": "Mao",
+              "initials": "M",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "4Department of Pediatric Rehabilitation, Hebei Provincial Hospital of Traditional Chinese Medicine, Shijiazhuang, 050000 Hebei China."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Xu R",
+              "lastName": "Xu",
+              "firstName": "Ronghua",
+              "initials": "R",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "5Department of Hematology, The First Hospital of Hunan University of Chinese Medicine, 95 Shaoshan Middle Road, Changsha City, 410007 Hunan Province China."
+                  }
+                ]
+              }
+            },
+            {
+              "fullName": "Nie T",
+              "lastName": "Nie",
+              "firstName": "Tian",
+              "initials": "T",
+              "authorAffiliationDetailsList": {
+                "authorAffiliation": [
+                  {
+                    "affiliation": "5Department of Hematology, The First Hospital of Hunan University of Chinese Medicine, 95 Shaoshan Middle Road, Changsha City, 410007 Hunan Province China."
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "dataLinksTagsList": { "dataLinkstag": ["altmetrics"] },
+        "journalInfo": {
+          "volume": "24",
+          "journalIssueId": 2772126,
+          "dateOfPublication": "2019 ",
+          "monthOfPublication": 0,
+          "yearOfPublication": 2019,
+          "journal": {
+            "medlineAbbreviation": "Cell Mol Biol Lett",
+            "title": "Cellular & molecular biology letters",
+            "essn": "1689-1392",
+            "issn": "1425-8153",
+            "isoabbreviation": "Cell Mol Biol Lett",
+            "nlmid": "9607427"
+          },
+          "printPublicationDate": "2019-01-01"
+        },
+        "pubYear": "2019",
+        "pageInfo": "66",
+        "abstractText": "<h4>Background</h4>MicroRNAs (miRNAs) function as post-transcriptional gene expression regulators. Some miRNAs, including the recently discovered miR-582-3p, have been implicated in leukemogenesis. This study aimed to reveal the biological function of miR-582-3p in acute myeloid leukemia (AML), which is one of the most frequently diagnosed hematological malignancies.<h4>Methods</h4>The expression of miR-582-3p was determined using quantitative real-time PCR in blood samples from leukemia patients and in cell lines. Cell proliferation and cell cycle distribution were analyzed using the CCK-8, colony formation and flow cytometry assays. The target gene of miR-582-3p was verified using a dual-luciferase reporter assay. The G2/M phase arrest-related molecule contents were measured using western blotting analysis.<h4>Results</h4>We found miR-582-3p was significantly downregulated in the blood samples from leukemia patients and in the cell lines. MiR-582-3p overexpression significantly impaired cell proliferation and induced G2/M cell cycle arrest in THP-1 cells. Furthermore, cyclin B2 (<i>CCNB2</i>) was confirmed as a target gene of miR-582-3p and found to be negatively regulated by miR-582-3p overexpression. More importantly, <i>CCNB2</i> knockdown showed suppressive effects on cell proliferation and cell cycle progression similar to those caused by miR-582-3p overexpression. The inhibitory effects of miR-582-3p overexpression on cell proliferation and cell cycle progression were abrogated by <i>CCNB2</i> transfection.<h4>Conclusion</h4>These findings indicate new functions and mechanisms for miR-582-3p in AML development. Further study could clarify if miR-582-3p and <i>CCNB2</i> are potential therapeutic targets for the treatment of AML.",
+        "affiliation": "1Department of Integrated Chinese and Western Medicine, Hunan Children's Hospital, Changsha, 410007 China.",
+        "publicationStatus": "epublish",
+        "language": "eng",
+        "pubModel": "Electronic-eCollection",
+        "pubTypeList": { "pubType": ["Retracted Publication", "letter", "Journal Article"] },
+        "grantsList": {
+          "grant": [
+            {
+              "agency": "Major Project of Hunan Administration of Traditional Chinese Medicine",
+              "grantId": "201817",
+              "orderIn": 0
+            },
+            {
+              "agency": "the 64th General Project of China Postdoctoral Science Foundation",
+              "grantId": "2018M642982",
+              "orderIn": 0
+            }
+          ]
+        },
+        "meshHeadingList": {
+          "meshHeading": [
+            { "majorTopic_YN": "N", "descriptorName": "Cell Line, Tumor" },
+            { "majorTopic_YN": "N", "descriptorName": "K562 Cells" },
+            { "majorTopic_YN": "N", "descriptorName": "Humans" },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Luciferases",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "N", "abbreviation": "GE", "qualifierName": "genetics" },
+                  { "majorTopic_YN": "N", "abbreviation": "ME", "qualifierName": "metabolism" }
+                ]
+              }
+            },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "MicroRNAs",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "Y", "abbreviation": "GE", "qualifierName": "genetics" },
+                  { "majorTopic_YN": "N", "abbreviation": "ME", "qualifierName": "metabolism" }
+                ]
+              }
+            },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "RNA, Small Interfering",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "N", "abbreviation": "GE", "qualifierName": "genetics" },
+                  { "majorTopic_YN": "N", "abbreviation": "ME", "qualifierName": "metabolism" }
+                ]
+              }
+            },
+            { "majorTopic_YN": "N", "descriptorName": "Case-Control Studies" },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Computational Biology",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "N", "abbreviation": "MT", "qualifierName": "methods" }
+                ]
+              }
+            },
+            { "majorTopic_YN": "N", "descriptorName": "Signal Transduction" },
+            { "majorTopic_YN": "N", "descriptorName": "Cell Proliferation" },
+            { "majorTopic_YN": "Y", "descriptorName": "Gene Expression Regulation, Leukemic" },
+            { "majorTopic_YN": "N", "descriptorName": "Genes, Reporter" },
+            { "majorTopic_YN": "N", "descriptorName": "Adolescent" },
+            { "majorTopic_YN": "N", "descriptorName": "Adult" },
+            { "majorTopic_YN": "N", "descriptorName": "Aged" },
+            { "majorTopic_YN": "N", "descriptorName": "Middle Aged" },
+            { "majorTopic_YN": "N", "descriptorName": "Female" },
+            { "majorTopic_YN": "N", "descriptorName": "Male" },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Leukemia, Myelogenous, Chronic, BCR-ABL Positive",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "Y", "abbreviation": "GE", "qualifierName": "genetics" },
+                  { "majorTopic_YN": "N", "abbreviation": "ME", "qualifierName": "metabolism" },
+                  { "majorTopic_YN": "N", "abbreviation": "PA", "qualifierName": "pathology" }
+                ]
+              }
+            },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Leukemia, Myeloid, Acute",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "Y", "abbreviation": "GE", "qualifierName": "genetics" },
+                  { "majorTopic_YN": "N", "abbreviation": "ME", "qualifierName": "metabolism" },
+                  { "majorTopic_YN": "N", "abbreviation": "PA", "qualifierName": "pathology" }
+                ]
+              }
+            },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "Cyclin B2",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  {
+                    "majorTopic_YN": "N",
+                    "abbreviation": "AI",
+                    "qualifierName": "antagonists & inhibitors"
+                  },
+                  { "majorTopic_YN": "Y", "abbreviation": "GE", "qualifierName": "genetics" },
+                  { "majorTopic_YN": "N", "abbreviation": "ME", "qualifierName": "metabolism" }
+                ]
+              }
+            },
+            {
+              "majorTopic_YN": "N",
+              "descriptorName": "G2 Phase Cell Cycle Checkpoints",
+              "meshQualifierList": {
+                "meshQualifier": [
+                  { "majorTopic_YN": "Y", "abbreviation": "GE", "qualifierName": "genetics" }
+                ]
+              }
+            },
+            { "majorTopic_YN": "N", "descriptorName": "THP-1 Cells" }
+          ]
+        },
+        "keywordList": {
+          "keyword": ["Cell cycle", "Acute myeloid leukemia", "Ccnb2", "Mir-582–3p"]
+        },
+        "chemicalList": {
+          "chemical": [
+            { "name": "cyclin B2", "registryNumber": "0" },
+            { "name": "Luciferases", "registryNumber": "EC 1.13.12.-" },
+            { "name": "RNA, Small Interfering", "registryNumber": "0" },
+            { "name": "MicroRNAs", "registryNumber": "0" },
+            { "name": "CCNB2 protein, human", "registryNumber": "0" },
+            { "name": "MIRN582 microRNA, human", "registryNumber": "0" }
+          ]
+        },
+        "subsetList": { "subset": [{ "code": "IM", "name": "Index Medicus" }] },
+        "fullTextUrlList": {
+          "fullTextUrl": [
+            {
+              "availability": "Open access",
+              "availabilityCode": "OA",
+              "documentStyle": "pdf",
+              "site": "Unpaywall",
+              "url": "https://cmbl.biomedcentral.com/track/pdf/10.1186/s11658-019-0184-7"
+            },
+            {
+              "availability": "Open access",
+              "availabilityCode": "OA",
+              "documentStyle": "pdf",
+              "site": "Unpaywall",
+              "url": "https://cmbl.biomedcentral.com/track/pdf/10.1186/s11658-019-0184-7"
+            },
+            {
+              "availability": "Subscription required",
+              "availabilityCode": "S",
+              "documentStyle": "doi",
+              "site": "DOI",
+              "url": "https://doi.org/10.1186/s11658-019-0184-7"
+            },
+            {
+              "availability": "Open access",
+              "availabilityCode": "OA",
+              "documentStyle": "html",
+              "site": "Europe_PMC",
+              "url": "https://europepmc.org/articles/PMC6894134"
+            }
+          ]
+        },
+        "commentCorrectionList": {
+          "commentCorrection": [
+            {
+              "source": "MED",
+              "id": "40251503",
+              "reference": "Cell Mol Biol Lett. 2025 Apr 18;30(1):51. doi: 10.1186/s11658-025-00729-3.",
+              "type": "Retraction in",
+              "orderIn": 1
+            }
+          ]
+        },
+        "isOpenAccess": "Y",
+        "inEPMC": "Y",
+        "inPMC": "Y",
+        "citedByCount": 42,
+        "hasReferences": "Y",
+        "hasTextMinedTerms": "Y",
+        "hasDbCrossReferences": "N",
+        "hasPDF": "N",
+        "hasBook": "N",
+        "hasSuppl": "N",
+        "hasLabsLinks": "Y",
+        "hasData": "N",
+        "license": "cc by",
+        "authMan": "N",
+        "epmcAuthMan": "N",
+        "nihAuthMan": "N",
+        "hasTMAccessionNumbers": "N",
+        "dateOfCompletion": "2020-05-14",
+        "dateOfCreation": "2019-12-18",
+        "dateOfRevision": "2025-04-18",
+        "electronicPublicationDate": "2019-12-04",
+        "firstPublicationDate": "2019-12-04",
+        "firstIndexDate": "2019-12-28",
+        "fullTextReceivedDate": "2025-02-03",
+        "hasEvaluations": "N"
+      }
+    ]
+  }
+}

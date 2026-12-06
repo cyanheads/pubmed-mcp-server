@@ -1,0 +1,14 @@
+{
+  "version": "6.9",
+  "hitCount": 0,
+  "request": {
+    "queryString": "(EXT_ID:PPR0000000001 AND SRC:PPR)",
+    "internalQuery": "(EXT_ID:PPR0000000001 AND SRC:PPR)",
+    "resultType": "CORE",
+    "cursorMark": "*",
+    "pageSize": 1,
+    "sort": "",
+    "synonym": false
+  },
+  "resultList": { "result": [] }
+}

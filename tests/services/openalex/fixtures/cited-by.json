@@ -1,0 +1,966 @@
+{
+  "meta": {
+    "count": 3783,
+    "db_response_time_ms": 44,
+    "page": 1,
+    "per_page": 100,
+    "groups_count": null,
+    "x_query": {
+      "oql": "get works citing (W4242729757)",
+      "x_new_oql": "get works citing (W4242729757)",
+      "oqo": {
+        "get_rows": "works",
+        "filter_rows": [{ "column_id": "referenced_works", "value": "W4242729757" }]
+      },
+      "url": "/works?filter=referenced_works:W4242729757&per_page=100&page=1",
+      "order": "most cited (age-adjusted) first",
+      "order_default": true
+    },
+    "cost_usd": 0.0001
+  },
+  "results": [
+    {
+      "id": "https://openalex.org/W2302501749",
+      "ids": {
+        "openalex": "https://openalex.org/W2302501749",
+        "doi": "https://doi.org/10.1038/sdata.2016.18",
+        "mag": "2302501749",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/26978244",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/4792175"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2119205648",
+      "ids": {
+        "openalex": "https://openalex.org/W2119205648",
+        "doi": "https://doi.org/10.1093/bioinformatics/btu817",
+        "mag": "2119205648",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/25504850",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/4393523"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2504691963",
+      "ids": {
+        "openalex": "https://openalex.org/W2504691963",
+        "doi": "https://doi.org/10.1038/nbt.3597",
+        "mag": "2504691963",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/27504778",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/5321674"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2142428670",
+      "ids": {
+        "openalex": "https://openalex.org/W2142428670",
+        "doi": "https://doi.org/10.1093/nar/gkt1226",
+        "mag": "2142428670",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/24293654",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/3965101"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2535995078",
+      "ids": {
+        "openalex": "https://openalex.org/W2535995078",
+        "doi": "https://doi.org/10.1093/nar/gkw955",
+        "mag": "2535995078",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/28204566",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/5389512"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4211196614",
+      "ids": {
+        "openalex": "https://openalex.org/W4211196614",
+        "doi": "https://doi.org/10.1002/cpbi.3",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/27322406",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/5031415"
+      }
+    },
+    {
+      "id": "https://openalex.org/W1607931568",
+      "ids": {
+        "openalex": "https://openalex.org/W1607931568",
+        "doi": "https://doi.org/10.1002/0471250953.bi0506s15",
+        "mag": "1607931568",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/18428767",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/4186674"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2754769271",
+      "ids": {
+        "openalex": "https://openalex.org/W2754769271",
+        "doi": "https://doi.org/10.1111/mec.14350",
+        "mag": "2754769271",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/28921802"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2089041106",
+      "ids": {
+        "openalex": "https://openalex.org/W2089041106",
+        "doi": "https://doi.org/10.1038/nmeth.3364",
+        "mag": "2089041106",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/25924071"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2740085246",
+      "ids": {
+        "openalex": "https://openalex.org/W2740085246",
+        "doi": "https://doi.org/10.1128/microbiolspec.funk-0052-2016",
+        "mag": "2740085246",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/28752818",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/11687528"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4321611856",
+      "ids": {
+        "openalex": "https://openalex.org/W4321611856",
+        "doi": "https://doi.org/10.1038/s41587-023-01688-w",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/36823356",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/10635831"
+      }
+    },
+    {
+      "id": "https://openalex.org/W1944732173",
+      "ids": {
+        "openalex": "https://openalex.org/W1944732173",
+        "doi": "https://doi.org/10.1126/science.1255642",
+        "mag": "1944732173",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/26068859"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4308637256",
+      "ids": {
+        "openalex": "https://openalex.org/W4308637256",
+        "doi": "https://doi.org/10.1093/nar/gkac1011",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/36350643",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/9825470"
+      }
+    },
+    {
+      "id": "https://openalex.org/W1986708244",
+      "ids": {
+        "openalex": "https://openalex.org/W1986708244",
+        "doi": "https://doi.org/10.1093/nar/gkt1099",
+        "mag": "1986708244",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/24225323",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/3965095"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2991998196",
+      "ids": {
+        "openalex": "https://openalex.org/W2991998196",
+        "doi": "https://doi.org/10.1371/journal.pbio.3000494",
+        "mag": "2991998196",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/31800571",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/6892540"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4211156111",
+      "ids": {
+        "openalex": "https://openalex.org/W4211156111",
+        "doi": "https://doi.org/10.1002/0471250953.bi0506s47",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/25199792"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2063625511",
+      "ids": {
+        "openalex": "https://openalex.org/W2063625511",
+        "doi": "https://doi.org/10.1093/nar/gkt389",
+        "mag": "2063625511",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/23677614",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/3692103"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2027184506",
+      "ids": {
+        "openalex": "https://openalex.org/W2027184506",
+        "doi": "https://doi.org/10.1093/nar/gkt1252",
+        "mag": "2027184506",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/24304895",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/3965030"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2133717069",
+      "ids": {
+        "openalex": "https://openalex.org/W2133717069",
+        "doi": "https://doi.org/10.1093/molbev/mst141",
+        "mag": "2133717069",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/23955518",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/3808866"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2765195199",
+      "ids": {
+        "openalex": "https://openalex.org/W2765195199",
+        "doi": "https://doi.org/10.1016/j.cell.2017.09.016",
+        "mag": "2765195199",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/29056339",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/6887100"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2510766756",
+      "ids": {
+        "openalex": "https://openalex.org/W2510766756",
+        "doi": "https://doi.org/10.1371/journal.pcbi.1005404",
+        "mag": "2510766756",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/28222096",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/5340466"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4211232835",
+      "ids": {
+        "openalex": "https://openalex.org/W4211232835",
+        "doi": "https://doi.org/10.1002/cpps.20",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/27801516"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2895532240",
+      "ids": {
+        "openalex": "https://openalex.org/W2895532240",
+        "doi": "https://doi.org/10.1093/nar/gky901",
+        "mag": "2895532240",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/30289528",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/6323987"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2938826237",
+      "ids": {
+        "openalex": "https://openalex.org/W2938826237",
+        "doi": "https://doi.org/10.3390/metabo9040076",
+        "mag": "2938826237",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/31003499",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/6523452"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2093478636",
+      "ids": {
+        "openalex": "https://openalex.org/W2093478636",
+        "doi": "https://doi.org/10.1371/journal.pone.0088786",
+        "mag": "2093478636",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/24523940",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/3921251"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2757805629",
+      "ids": {
+        "openalex": "https://openalex.org/W2757805629",
+        "doi": "https://doi.org/10.1093/bioinformatics/bty113",
+        "mag": "2757805629",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/29506021"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2007772656",
+      "ids": {
+        "openalex": "https://openalex.org/W2007772656",
+        "doi": "https://doi.org/10.1038/nmeth.3290",
+        "mag": "2007772656",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/25686389",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/4907500"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2557595285",
+      "ids": {
+        "openalex": "https://openalex.org/W2557595285",
+        "doi": "https://doi.org/10.1093/nar/gkw1081",
+        "mag": "2557595285",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/27899574",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/5614098"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2003347102",
+      "ids": {
+        "openalex": "https://openalex.org/W2003347102",
+        "doi": "https://doi.org/10.1186/s12864-015-1419-2",
+        "mag": "2003347102",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/25879410",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/4428112"
+      }
+    },
+    {
+      "id": "https://openalex.org/W1966156878",
+      "ids": {
+        "openalex": "https://openalex.org/W1966156878",
+        "doi": "https://doi.org/10.1021/np400413s",
+        "mag": "1966156878",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/24025162",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/3936340"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2887766329",
+      "ids": {
+        "openalex": "https://openalex.org/W2887766329",
+        "doi": "https://doi.org/10.7150/ijbs.24612",
+        "mag": "2887766329",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/30123072",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/6097480"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2765285487",
+      "ids": {
+        "openalex": "https://openalex.org/W2765285487",
+        "doi": "https://doi.org/10.1007/978-1-4939-7366-8_4",
+        "mag": "2765285487",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/29086303"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2746877260",
+      "ids": {
+        "openalex": "https://openalex.org/W2746877260",
+        "doi": "https://doi.org/10.1111/2041-210x.12869",
+        "mag": "2746877260"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2949259316",
+      "ids": {
+        "openalex": "https://openalex.org/W2949259316",
+        "doi": "https://doi.org/10.1016/j.scitotenv.2019.04.247",
+        "mag": "2949259316",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/31077928"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2100532524",
+      "ids": {
+        "openalex": "https://openalex.org/W2100532524",
+        "doi": "https://doi.org/10.1111/1365-2745.12295",
+        "mag": "2100532524"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4382490702",
+      "ids": {
+        "openalex": "https://openalex.org/W4382490702",
+        "doi": "https://doi.org/10.48550/arxiv.2306.15006",
+        "arxiv": "https://arxiv.org/abs/2306.15006"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2063890406",
+      "ids": {
+        "openalex": "https://openalex.org/W2063890406",
+        "doi": "https://doi.org/10.1038/ncomms7505",
+        "mag": "2063890406",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/25807110",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/4386023"
+      }
+    },
+    {
+      "id": "https://openalex.org/W3109437984",
+      "ids": {
+        "openalex": "https://openalex.org/W3109437984",
+        "doi": "https://doi.org/10.1093/nar/gkaa1070",
+        "mag": "3109437984",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/33221922",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/7779060"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4309999671",
+      "ids": {
+        "openalex": "https://openalex.org/W4309999671",
+        "doi": "https://doi.org/10.1093/nar/gkac1072",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/36420891",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/9825520"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4404535307",
+      "ids": {
+        "openalex": "https://openalex.org/W4404535307",
+        "doi": "https://doi.org/10.1093/nar/gkae1078",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/39565199",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/11701607"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2494835558",
+      "ids": {
+        "openalex": "https://openalex.org/W2494835558",
+        "doi": "https://doi.org/10.1056/nejmoa1515195",
+        "mag": "2494835558",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/27468059"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2511099695",
+      "ids": {
+        "openalex": "https://openalex.org/W2511099695",
+        "doi": "https://doi.org/10.1126/science.aag0822",
+        "mag": "2511099695",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/27609891",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/5534434"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2169779482",
+      "ids": {
+        "openalex": "https://openalex.org/W2169779482",
+        "doi": "https://doi.org/10.3945/ajcn.113.076133",
+        "mag": "2169779482",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/24760973"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2409427249",
+      "ids": {
+        "openalex": "https://openalex.org/W2409427249",
+        "doi": "https://doi.org/10.1007/978-1-4939-3369-3_13",
+        "mag": "2409427249",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/26791506"
+      }
+    },
+    {
+      "id": "https://openalex.org/W3013772641",
+      "ids": {
+        "openalex": "https://openalex.org/W3013772641",
+        "doi": "https://doi.org/10.1613/jair.1.12162",
+        "mag": "3013772641",
+        "arxiv": "https://arxiv.org/abs/2003.11336"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2025020367",
+      "ids": {
+        "openalex": "https://openalex.org/W2025020367",
+        "doi": "https://doi.org/10.1093/nar/gkt963",
+        "mag": "2025020367",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/24165883",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/3965111"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2902246058",
+      "ids": {
+        "openalex": "https://openalex.org/W2902246058",
+        "doi": "https://doi.org/10.1126/science.aav7271",
+        "mag": "2902246058",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/30523077",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/11258546"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2608083544",
+      "ids": {
+        "openalex": "https://openalex.org/W2608083544",
+        "doi": "https://doi.org/10.1126/science.aam9695",
+        "mag": "2608083544",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/28450384"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2886949501",
+      "ids": {
+        "openalex": "https://openalex.org/W2886949501",
+        "doi": "https://doi.org/10.1038/s41559-018-0644-x",
+        "mag": "2886949501",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/30127539",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/6152910"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2793349369",
+      "ids": {
+        "openalex": "https://openalex.org/W2793349369",
+        "doi": "https://doi.org/10.1016/j.molcel.2018.02.028",
+        "mag": "2793349369",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/29551514",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/5935466"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4247927165",
+      "ids": {
+        "openalex": "https://openalex.org/W4247927165",
+        "doi": "https://doi.org/10.1093/nar/gkt1030",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/24217914",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/3965104"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2530896378",
+      "ids": {
+        "openalex": "https://openalex.org/W2530896378",
+        "doi": "https://doi.org/10.1093/nar/gkw929",
+        "mag": "2530896378",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/27738135",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/5210632"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2155340974",
+      "ids": {
+        "openalex": "https://openalex.org/W2155340974",
+        "doi": "https://doi.org/10.1104/pp.113.230144",
+        "mag": "2155340974",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/24306534",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/3912085"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4211117072",
+      "ids": {
+        "openalex": "https://openalex.org/W4211117072",
+        "doi": "https://doi.org/10.1007/s13225-016-0366-9"
+      }
+    },
+    {
+      "id": "https://openalex.org/W3005528502",
+      "ids": {
+        "openalex": "https://openalex.org/W3005528502",
+        "doi": "https://doi.org/10.1038/s41587-020-0422-6",
+        "mag": "3005528502",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/32042169",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/7283042"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2558699045",
+      "ids": {
+        "openalex": "https://openalex.org/W2558699045",
+        "doi": "https://doi.org/10.1016/j.enpol.2016.11.046",
+        "mag": "2558699045"
+      }
+    },
+    {
+      "id": "https://openalex.org/W3105951520",
+      "ids": {
+        "openalex": "https://openalex.org/W3105951520",
+        "doi": "https://doi.org/10.1038/s41586-020-2876-6",
+        "mag": "3105951520",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/33177664",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/7759459"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4295925800",
+      "ids": {
+        "openalex": "https://openalex.org/W4295925800",
+        "doi": "https://doi.org/10.1038/s41591-022-01964-3",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/36109637",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/9499858"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2074791964",
+      "ids": {
+        "openalex": "https://openalex.org/W2074791964",
+        "doi": "https://doi.org/10.1016/j.copbio.2013.09.010",
+        "mag": "2074791964",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/24484887"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2139118683",
+      "ids": {
+        "openalex": "https://openalex.org/W2139118683",
+        "doi": "https://doi.org/10.1093/nar/gku950",
+        "mag": "2139118683",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/25348402",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/4384021"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2914310809",
+      "ids": {
+        "openalex": "https://openalex.org/W2914310809",
+        "doi": "https://doi.org/10.1038/s41559-018-0787-9",
+        "mag": "2914310809",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/30697006"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2471110129",
+      "ids": {
+        "openalex": "https://openalex.org/W2471110129",
+        "doi": "https://doi.org/10.1002/celc.201600079",
+        "mag": "2471110129"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2171908015",
+      "ids": {
+        "openalex": "https://openalex.org/W2171908015",
+        "doi": "https://doi.org/10.1093/molbev/mst025",
+        "mag": "2171908015",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/23412913",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/3670737"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2870516394",
+      "ids": {
+        "openalex": "https://openalex.org/W2870516394",
+        "doi": "https://doi.org/10.1111/bph.14440",
+        "mag": "2870516394",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/29981240",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/6487556"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2784010265",
+      "ids": {
+        "openalex": "https://openalex.org/W2784010265",
+        "doi": "https://doi.org/10.1038/s41559-017-0446-6",
+        "mag": "2784010265",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/29335577"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2510590798",
+      "ids": {
+        "openalex": "https://openalex.org/W2510590798",
+        "doi": "https://doi.org/10.1007/s00253-016-7777-0",
+        "mag": "2510590798",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/27557714",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/5018254"
+      }
+    },
+    {
+      "id": "https://openalex.org/W1589531606",
+      "ids": {
+        "openalex": "https://openalex.org/W1589531606",
+        "doi": "https://doi.org/10.1371/journal.pbio.1002210",
+        "mag": "1589531606",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/26172158",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/4501690"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2604474740",
+      "ids": {
+        "openalex": "https://openalex.org/W2604474740",
+        "doi": "https://doi.org/10.1111/nph.14470",
+        "mag": "2604474740",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/28370025"
+      }
+    },
+    {
+      "id": "https://openalex.org/W3048469647",
+      "ids": {
+        "openalex": "https://openalex.org/W3048469647",
+        "doi": "https://doi.org/10.1111/mec.15592",
+        "mag": "3048469647",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/32779312",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/8359149"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4392284791",
+      "ids": {
+        "openalex": "https://openalex.org/W4392284791",
+        "doi": "https://doi.org/10.1099/mgen.0.001203",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/38421266",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/10926695"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2752631734",
+      "ids": {
+        "openalex": "https://openalex.org/W2752631734",
+        "doi": "https://doi.org/10.1186/s12859-017-1793-7",
+        "mag": "2752631734",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/28865429",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/5581930"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4205954574",
+      "ids": {
+        "openalex": "https://openalex.org/W4205954574",
+        "doi": "https://doi.org/10.1080/0269249x.2021.2006790",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/35958044",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/9359083"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2017870120",
+      "ids": {
+        "openalex": "https://openalex.org/W2017870120",
+        "doi": "https://doi.org/10.1007/s12526-015-0319-7",
+        "mag": "2017870120"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2012105696",
+      "ids": {
+        "openalex": "https://openalex.org/W2012105696",
+        "doi": "https://doi.org/10.1038/sdata.2014.15",
+        "mag": "2012105696",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/25977773",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/4322564"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2565616863",
+      "ids": {
+        "openalex": "https://openalex.org/W2565616863",
+        "doi": "https://doi.org/10.1128/mmbr.00040-16",
+        "mag": "2565616863",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/28031352",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/5312242"
+      }
+    },
+    {
+      "id": "https://openalex.org/W1992141349",
+      "ids": {
+        "openalex": "https://openalex.org/W1992141349",
+        "doi": "https://doi.org/10.1016/j.virol.2014.08.024",
+        "mag": "1992141349",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/25240328",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/4301999"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2573866986",
+      "ids": {
+        "openalex": "https://openalex.org/W2573866986",
+        "doi": "https://doi.org/10.1038/srep40579",
+        "mag": "2573866986",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/28094347",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/5240137"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4220689311",
+      "ids": {
+        "openalex": "https://openalex.org/W4220689311",
+        "doi": "https://doi.org/10.1038/s41467-022-28819-2",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/35241674",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/8894482"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2152411977",
+      "ids": {
+        "openalex": "https://openalex.org/W2152411977",
+        "doi": "https://doi.org/10.1128/mmbr.00040-13",
+        "mag": "2152411977",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/24600043",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/3957732"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4404246274",
+      "ids": {
+        "openalex": "https://openalex.org/W4404246274",
+        "doi": "https://doi.org/10.1093/nar/gkae1023",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/39526405",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/11701678"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2281107087",
+      "ids": {
+        "openalex": "https://openalex.org/W2281107087",
+        "doi": "https://doi.org/10.1111/1365-2656.12482",
+        "mag": "2281107087",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/26814420",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/4819704"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4210999327",
+      "ids": {
+        "openalex": "https://openalex.org/W4210999327",
+        "doi": "https://doi.org/10.1128/9781555819583.ch4"
+      }
+    },
+    {
+      "id": "https://openalex.org/W1837163102",
+      "ids": {
+        "openalex": "https://openalex.org/W1837163102",
+        "doi": "https://doi.org/10.1186/s12898-015-0051-y",
+        "mag": "1837163102",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/26194794",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/4509727"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2289762038",
+      "ids": {
+        "openalex": "https://openalex.org/W2289762038",
+        "doi": "https://doi.org/10.3389/fmicb.2016.00118",
+        "mag": "2289762038",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/26903996",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/4744870"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4407922392",
+      "ids": {
+        "openalex": "https://openalex.org/W4407922392",
+        "doi": "https://doi.org/10.1038/s42256-025-00994-z",
+        "arxiv": "https://arxiv.org/abs/2310.07984"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4223499778",
+      "ids": {
+        "openalex": "https://openalex.org/W4223499778",
+        "doi": "https://doi.org/10.1002/edn3.303"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2281713269",
+      "ids": {
+        "openalex": "https://openalex.org/W2281713269",
+        "doi": "https://doi.org/10.1186/s13059-016-0883-6",
+        "mag": "2281713269",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/26911872",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/4766624"
+      }
+    },
+    {
+      "id": "https://openalex.org/W3134082414",
+      "ids": {
+        "openalex": "https://openalex.org/W3134082414",
+        "doi": "https://doi.org/10.1016/j.csbj.2021.02.020",
+        "mag": "3134082414",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/33815688",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/7985215"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4404294187",
+      "ids": {
+        "openalex": "https://openalex.org/W4404294187",
+        "doi": "https://doi.org/10.1109/rbme.2024.3496744",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/39531565",
+        "arxiv": "https://arxiv.org/abs/2404.03264"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2950417030",
+      "ids": {
+        "openalex": "https://openalex.org/W2950417030",
+        "doi": "https://doi.org/10.1371/journal.pgen.1007758",
+        "mag": "2950417030",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/30419019",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/6258240"
+      }
+    },
+    {
+      "id": "https://openalex.org/W3179423943",
+      "ids": {
+        "openalex": "https://openalex.org/W3179423943",
+        "doi": "https://doi.org/10.1073/pnas.2104241118",
+        "mag": "3179423943",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/34292871",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/8307621"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2115036108",
+      "ids": {
+        "openalex": "https://openalex.org/W2115036108",
+        "doi": "https://doi.org/10.1099/ijs.0.000161",
+        "mag": "2115036108",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/25736410"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4386483965",
+      "ids": {
+        "openalex": "https://openalex.org/W4386483965",
+        "doi": "https://doi.org/10.3390/ph16091259",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/37765069",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/10537003"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2916246763",
+      "ids": {
+        "openalex": "https://openalex.org/W2916246763",
+        "doi": "https://doi.org/10.1007/s00122-019-03306-3",
+        "mag": "2916246763",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/30798332"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2295386371",
+      "ids": {
+        "openalex": "https://openalex.org/W2295386371",
+        "doi": "https://doi.org/10.1111/mpp.12394",
+        "mag": "2295386371",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/26950515",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/6638252"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2739691438",
+      "ids": {
+        "openalex": "https://openalex.org/W2739691438",
+        "doi": "https://doi.org/10.1038/s41598-017-07451-x",
+        "mag": "2739691438",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/28775335",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/5543130"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2784671000",
+      "ids": {
+        "openalex": "https://openalex.org/W2784671000",
+        "doi": "https://doi.org/10.1038/nature25474",
+        "mag": "2784671000",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/29364876"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2786747248",
+      "ids": {
+        "openalex": "https://openalex.org/W2786747248",
+        "doi": "https://doi.org/10.1128/jvi.02007-17",
+        "mag": "2786747248",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/29437961",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/5952132"
+      }
+    },
+    {
+      "id": "https://openalex.org/W3011662685",
+      "ids": {
+        "openalex": "https://openalex.org/W3011662685",
+        "doi": "https://doi.org/10.1111/nph.16544",
+        "mag": "3011662685",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/32171029",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/7317793"
+      }
+    },
+    {
+      "id": "https://openalex.org/W2981865785",
+      "ids": {
+        "openalex": "https://openalex.org/W2981865785",
+        "doi": "https://doi.org/10.1073/pnas.1911714116",
+        "mag": "2981865785",
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/31636175",
+        "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/6842603"
+      }
+    }
+  ],
+  "group_by": []
+}
