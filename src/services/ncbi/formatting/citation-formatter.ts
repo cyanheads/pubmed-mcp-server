@@ -246,6 +246,24 @@ function terminate(text: string): string {
 }
 
 /**
+ * Whether a title closes on its own question mark or exclamation point. APA 7,
+ * MLA 9, and *Citing Medicine* each let that mark stand in for the period a
+ * title otherwise takes, so `…risks?` never becomes `…risks?.`.
+ */
+function endsOnMark(title: string): boolean {
+  return /[?!]$/.test(title.trimEnd());
+}
+
+/**
+ * Close a title with a period unless it already ends in one or {@link endsOnMark}.
+ * A title already ending in a period or an ellipsis keeps it as it is.
+ */
+function terminateTitle(title: string): string {
+  const text = title.trimEnd();
+  return text.endsWith('.') || endsOnMark(text) ? text : `${text}.`;
+}
+
+/**
  * The electronic article locator that Vancouver, BibTeX, and RIS print in place
  * of a page range, or undefined.
  *
@@ -719,14 +737,29 @@ function formatAuthorsApa(authors: ParsedArticleAuthor[]): string {
 }
 
 /**
- * Format a single author in MLA style.
- * First listed author: `Last, First Middle`, or `Last, First Middle, Jr`.
- * Subsequent authors: `First Middle Last`, or `First Middle Last Jr`.
+ * A forename with a period after each bare initial, as MLA writes one: NLM's
+ * `ForeName` carries initials without it (`Geoffrey D` → `Geoffrey D.`, `J P` →
+ * `J. P.`, `M Rebecca` → `M. Rebecca`, `J-P` → `J.-P.`). A token that already
+ * ends in a period (`Jesse T.`, `S. Faisal`), a name, or a hyphenated name
+ * (`John-Paul`) is left as written.
+ */
+function punctuateInitials(foreName: string): string {
+  return foreName
+    .split(/([\s-]+)/)
+    .map((token) => (/^\p{L}\p{M}*$/u.test(token) ? `${token}.` : token))
+    .join('');
+}
+
+/**
+ * Format a single author in MLA style, each bare initial closed by a period
+ * ({@link punctuateInitials}).
+ * First listed author: `Last, First Middle`, or `Last, First M., Jr`.
+ * Subsequent authors: `First Middle Last`, or `First M. Last Jr`.
  */
 function formatAuthorMla(author: ParsedArticleAuthor, isFirst: boolean): string {
   if (author.collectiveName) return author.collectiveName;
   const last = author.lastName ?? '';
-  const first = author.firstName ?? '';
+  const first = author.firstName ? punctuateInitials(author.firstName) : '';
   if (!last) return first;
   if (isFirst) return `${first ? `${last}, ${first}` : last}${invertedSuffix(author)}`;
   return `${first ? `${first} ${last}` : last}${trailingSuffix(author)}`;
@@ -830,27 +863,29 @@ function formatApaBook(article: BookRecord): string {
     // position — `Last, F. M. (Ed.).` — rather than opening on the year.
     parts.push(`${formatAuthorsApa(book.editors)} (${book.editors.length > 1 ? 'Eds.' : 'Ed.'}).`);
   } else if (leadTitle) {
-    parts.push(`${stripTrailingPeriod(leadTitle)}.`);
+    parts.push(terminateTitle(leadTitle));
     titleLedTheReference = true;
   }
 
   parts.push(`(${getYear(article)}).`);
 
+  // The book title in italics, closed by a period outside them unless its own
+  // `?` or `!` closes it: `*GeneReviews®*.`, `*Who Gets Alzheimer Disease?*`
+  const bookTitle = book.title ? stripTrailingPeriod(book.title) : '';
+  const closedBookTitle: MarkdownPiece[] = [
+    { italic: bookTitle },
+    ...(endsOnMark(bookTitle) ? [] : ['.']),
+  ];
+
   if (article.recordType === 'book-chapter') {
-    if (article.title && !titleLedTheReference)
-      parts.push(`${stripTrailingPeriod(article.title)}.`);
+    if (article.title && !titleLedTheReference) parts.push(terminateTitle(article.title));
     const editorStr = book.editors?.length ? formatEditorsApa(book.editors) : '';
     const editorLabel = (book.editors?.length ?? 0) > 1 ? 'Eds.' : 'Ed.';
-    if (book.title) {
-      const container = { italic: stripTrailingPeriod(book.title) };
-      parts.push(
-        editorStr
-          ? [`In ${editorStr} (${editorLabel}), `, container, '.']
-          : ['In ', container, '.'],
-      );
+    if (bookTitle) {
+      parts.push([editorStr ? `In ${editorStr} (${editorLabel}), ` : 'In ', ...closedBookTitle]);
     }
-  } else if (book.title && !titleLedTheReference) {
-    parts.push([{ italic: stripTrailingPeriod(book.title) }, '.']);
+  } else if (bookTitle && !titleLedTheReference) {
+    parts.push(closedBookTitle);
   }
 
   // A publisher already ending in a period (`MDText.com, Inc.`) gains no second one
@@ -873,7 +908,14 @@ function formatApaBook(article: BookRecord): string {
  * ```
  * Title. (Year). *Journal*, *Volume*(Issue), Pages. https://doi.org/DOI
  * ```
- * A retracted article ends on `(Retraction published <RefSource>)`. A Bookshelf
+ * A record ahead of print (`publicationStatus` `aheadofprint`) with no volume is
+ * an advance online publication, cited with no volume, issue, page, or article
+ * number; one that carries a volume keeps the pattern above:
+ * ```
+ * Authors (Year). Title. *Journal*. Advance online publication. https://doi.org/DOI
+ * ```
+ * A title ending in `?` or `!` takes no period ({@link terminateTitle}). A
+ * retracted article ends on `(Retraction published <RefSource>)`. A Bookshelf
  * record routes to {@link formatApaBook}.
  */
 export function formatApa(article: ParsedArticle): string {
@@ -891,7 +933,7 @@ export function formatApa(article: ParsedArticle): string {
   if (authorStr) {
     parts.push(terminate(authorStr));
   } else if (article.title) {
-    parts.push(`${stripTrailingPeriod(article.title)}.`);
+    parts.push(terminateTitle(article.title));
   }
 
   // Year
@@ -900,9 +942,7 @@ export function formatApa(article: ParsedArticle): string {
 
   // Title — use as-is from PubMed (sentence case already assumed)
   if (article.title && !titleLedTheReference) {
-    // Strip trailing period from title if present; we add our own
-    const title = stripTrailingPeriod(article.title);
-    parts.push(`${title}.`);
+    parts.push(terminateTitle(article.title));
   }
 
   // Journal, volume, issue, pages
@@ -910,21 +950,28 @@ export function formatApa(article: ParsedArticle): string {
   if (journal?.title) {
     const name = citedJournalName(journal.title, journal.isoAbbreviation);
     const journalPart: MarkdownPiece[] = [{ italic: titleCaseJournal(name, APA_MINOR_WORDS) }];
-    if (journal.volume) {
-      journalPart.push(', ', { italic: journal.volume });
-      if (journal.issue) {
-        journalPart.push(`(${journal.issue})`);
+    if (article.publicationStatus === 'aheadofprint' && !journal.volume) {
+      // APA 7 §10.1 example 7: an article whose volume is not yet assigned is an
+      // advance online publication. Any issue or pagination the record carries is
+      // provisional (`1-8`, a DOI suffix) and is not cited. (#332)
+      parts.push([...journalPart, '.'], 'Advance online publication.');
+    } else {
+      if (journal.volume) {
+        journalPart.push(', ', { italic: journal.volume });
+        if (journal.issue) {
+          journalPart.push(`(${journal.issue})`);
+        }
       }
+      // APA 7 p. 294-295: an article number takes the page range's place
+      const number = articleNumber(journal);
+      if (number) {
+        journalPart.push(`, Article ${number}`);
+      } else if (journal.pages) {
+        journalPart.push(`, ${expandPageRanges(journal.pages, '\u{2013}')}`);
+      }
+      journalPart.push('.');
+      parts.push(journalPart);
     }
-    // APA 7 p. 294-295: an article number takes the page range's place
-    const number = articleNumber(journal);
-    if (number) {
-      journalPart.push(`, Article ${number}`);
-    } else if (journal.pages) {
-      journalPart.push(`, ${expandPageRanges(journal.pages, '\u{2013}')}`);
-    }
-    journalPart.push('.');
-    parts.push(journalPart);
   }
 
   // DOI — no trailing period after DOI URL
@@ -976,7 +1023,7 @@ function formatMlaBook(article: BookRecord): string {
   if (authorStr) parts.push(terminate(authorStr));
 
   if (article.recordType === 'book-chapter' && article.title) {
-    parts.push(`"${stripTrailingPeriod(article.title)}."`);
+    parts.push(`"${terminateTitle(article.title)}"`);
   }
 
   const detailParts: MarkdownPiece[] = [];
@@ -990,7 +1037,11 @@ function formatMlaBook(article: BookRecord): string {
   if (date !== 'n.d.') detailParts.push(date);
   if (detailParts.length) {
     const last = detailParts.at(-1);
-    const terminated = typeof last === 'string' && last.endsWith('.');
+    // A book title that ends the container keeps its own `?`/`!` as the close.
+    const terminated =
+      typeof last === 'string'
+        ? last.endsWith('.')
+        : last !== undefined && 'italic' in last && endsOnMark(last.italic);
     parts.push([...joinPieces(detailParts, ', '), ...(terminated ? [] : ['.'])]);
   }
 
@@ -1018,10 +1069,9 @@ export function formatMla(article: ParsedArticle): string {
     parts.push(terminate(authorStr));
   }
 
-  // Title in quotes
+  // Title in quotes, closed inside them: `"Title."`, `"Title?"`
   if (article.title) {
-    const title = stripTrailingPeriod(article.title);
-    parts.push(`"${title}."`);
+    parts.push(`"${terminateTitle(article.title)}"`);
   }
 
   // Journal and publication details
@@ -1394,7 +1444,7 @@ function formatVancouverBook(article: BookRecord): string {
   if (authorStr) segments.push(terminate(authorStr));
 
   if (article.recordType === 'book-chapter') {
-    if (article.title) segments.push(`${stripTrailingPeriod(article.title)}.`);
+    if (article.title) segments.push(terminateTitle(article.title));
     const { contributed, revised } = chapterDates(article);
     const dated = [
       contributed && formatDateNlm(contributed),
@@ -1455,9 +1505,9 @@ export function formatVancouver(article: ParsedArticle): string {
     segments.push(terminate(authorStr));
   }
 
-  // Title — sentence case as supplied, single terminating period
+  // Title — sentence case as supplied, closed by one period or its own `?`/`!`
   if (article.title) {
-    segments.push(`${stripTrailingPeriod(article.title)}.`);
+    segments.push(terminateTitle(article.title));
   }
 
   // Journal — NLM/ISO abbreviation preferred, full title as fallback

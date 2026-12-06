@@ -762,7 +762,7 @@ describe('formatCitationsTool Bookshelf records (issue #114)', () => {
     );
     expect(entry?.citations.mla).toBe(
       'Petrucelli, Nancie, et al. "BRCA1- and BRCA2-Associated Hereditary Breast and Ovarian Cancer." ' +
-        '*GeneReviews®*, edited by Margaret P Adam, et al., University of Washington, Seattle, 25 Mar. 2026.',
+        '*GeneReviews®*, edited by Margaret P. Adam, et al., University of Washington, Seattle, 25 Mar. 2026.',
     );
     expect(entry?.citations.vancouver).toBe(
       'Petrucelli N, Daly MB, Pal T. BRCA1- and BRCA2-Associated Hereditary Breast and Ovarian Cancer. ' +

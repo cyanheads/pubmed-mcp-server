@@ -844,9 +844,10 @@ describe("the record's indexing and publication status (#327)", () => {
     expect(structured.deferred.nextDeferredCharacters).toBe(JSON.stringify(article).length);
   });
 
-  it('leaves every pubmed_format_citations style for the ahead-of-print PMID 43055705 as it was', async () => {
+  it('cites the ahead-of-print PMID 43055705 in APA as an advance online publication and leaves every other pubmed_format_citations style as it was', async () => {
+    // APA 7 cites an article with no volume yet as an advance online publication (#332).
     const apa =
-      'Tadesse, A. (2026). Overview of Cardiac Cirrhosis. *JACC. Case Reports*, 111214. https://doi.org/10.1016/j.jaccas.2026.111214';
+      'Tadesse, A. (2026). Overview of Cardiac Cirrhosis. *JACC. Case Reports*. Advance online publication. https://doi.org/10.1016/j.jaccas.2026.111214';
     const mla =
       'Tadesse, Abilo. "Overview of Cardiac Cirrhosis." *JACC. Case Reports*, 2026, p. 111214. https://doi.org/10.1016/j.jaccas.2026.111214.';
     const bibtex = [

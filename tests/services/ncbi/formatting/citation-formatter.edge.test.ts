@@ -602,7 +602,7 @@ describe('formatMla — edge cases', () => {
         { lastName: 'Gamma', firstName: 'C' },
       ],
     });
-    expect(citation).toContain('Alpha, A, et al.');
+    expect(citation).toContain('Alpha, A., et al.');
   });
 
   it('handles no authors gracefully', () => {

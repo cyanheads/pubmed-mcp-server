@@ -32,6 +32,7 @@ import {
   NICE_WHOLE_BOOK_XML,
   PROBE_REPORTS_CHAPTER_XML,
   parseArticleSetXml,
+  STATPEARLS_CHAPTER_XML,
 } from '../parsing/_book-fixtures.js';
 import {
   ERRATUM_NOTE_ARTICLE_XML,
@@ -40,6 +41,7 @@ import {
   RETRACTION_NOTICE_XML,
 } from '../parsing/_comments-corrections-fixtures.js';
 import { NO_PAGINATION_XML, NONE_PAGINATION_XML } from '../parsing/_pagination-fixtures.js';
+import { AHEAD_OF_PRINT_XML, withStatus } from '../parsing/_status-fixtures.js';
 import { FRENCK_JR_XML, HORMUTH_2ND_XML } from '../parsing/_suffix-fixtures.js';
 
 const sampleArticle: ParsedArticle = {
@@ -794,7 +796,7 @@ describe('Bookshelf records (#114)', () => {
     it('uses the chapter form with edited by', () => {
       expect(formatMla(geneReviews())).toBe(
         'Petrucelli, Nancie, et al. "BRCA1- and BRCA2-Associated Hereditary Breast and Ovarian Cancer." ' +
-          '*GeneReviews®*, edited by Margaret P Adam, et al., University of Washington, Seattle, 25 Mar. 2026.',
+          '*GeneReviews®*, edited by Margaret P. Adam, et al., University of Washington, Seattle, 25 Mar. 2026.',
       );
     });
 
@@ -1025,7 +1027,7 @@ describe('Bookshelf chapter dates (#189)', () => {
 
     it('cites the full revision date in MLA, abbreviating the month', () => {
       expect(formatMla(alzheimer())).toBe(
-        'Bird, Thomas D. "Alzheimer Disease Overview." *GeneReviews®*, edited by Margaret P Adam, ' +
+        'Bird, Thomas D. "Alzheimer Disease Overview." *GeneReviews®*, edited by Margaret P. Adam, ' +
           'et al., University of Washington, Seattle, 20 Dec. 2018.',
       );
     });
@@ -1049,7 +1051,7 @@ describe('Bookshelf chapter dates (#189)', () => {
       );
       expect(formatMla(article)).toBe(
         'Persani, Luca, et al. "Thyrotropin-Secreting Pituitary Adenomas." *Endotext*, edited by ' +
-          'Kenneth R Feingold, et al., MDText.com, Inc., 3 July 2025.',
+          'Kenneth R. Feingold, et al., MDText.com, Inc., 3 July 2025.',
       );
       expect(bibtexYear(formatBibtex(article))).toBe('2025');
       expect(formatRis(article)).toContain('PY  - 2025\nDA  - 2025/07/03\n');
@@ -1217,7 +1219,7 @@ describe('Bookshelf chapter dates (#189)', () => {
       expect(formatApa(article)).toContain('(n.d.). Thyrotropin-Secreting Pituitary Adenomas. In ');
       expect(formatApa(article)).toContain('*Endotext*. MDText.com, Inc. https://');
       expect(formatMla(article)).toMatch(
-        /, edited by Kenneth R Feingold, et al\., MDText\.com, Inc\.$/,
+        /, edited by Kenneth R\. Feingold, et al\., MDText\.com, Inc\.$/,
       );
       expect(formatVancouver(article)).toContain(
         'South Dartmouth (MA): MDText.com, Inc. Available from: ',
@@ -2131,7 +2133,7 @@ describe('author name suffixes in every style (#226)', () => {
 
     it('MLA inverts the first author with the suffix last', () => {
       expect(formatMla(frenck())).toBe(
-        'Frenck, Robert W, Jr, et al. "BNT162b2 Covid-19 Vaccine in Adolescents. Reply." ' +
+        'Frenck, Robert W., Jr, et al. "BNT162b2 Covid-19 Vaccine in Adolescents. Reply." ' +
           '*The New England Journal of Medicine*, vol. 385, no. 14, 2021, p. 1343. https://doi.org/10.1056/NEJMc2113394.',
       );
     });
@@ -2177,13 +2179,13 @@ describe('author name suffixes in every style (#226)', () => {
     it('takes the closing period after the suffix in APA, MLA and Vancouver', () => {
       const article = withAuthors([FRENCK]);
       expect(formatApa(article)).toMatch(/^Frenck, R\. W\., Jr\. \(2024\)\. A Novel/);
-      expect(formatMla(article)).toMatch(/^Frenck, Robert W, Jr\. "A Novel/);
+      expect(formatMla(article)).toMatch(/^Frenck, Robert W\., Jr\. "A Novel/);
       expect(formatVancouver(article)).toMatch(/^Frenck RW Jr\. A Novel/);
     });
 
     it('MLA writes a second author first-name-first, suffix last', () => {
       const article = withAuthors([sampleArticle.authors?.[0] ?? {}, FRENCK]);
-      expect(formatMla(article)).toMatch(/^Smith, John, and Robert W Frenck Jr\. "A Novel/);
+      expect(formatMla(article)).toMatch(/^Smith, John, and Robert W\. Frenck Jr\. "A Novel/);
     });
   });
 
@@ -2223,7 +2225,7 @@ describe('author name suffixes in every style (#226)', () => {
     });
 
     it('MLA writes the edited-by editor first-name-first, suffix last', () => {
-      expect(formatMla(chapter())).toContain('edited by Margaret P Adam Jr, et al.,');
+      expect(formatMla(chapter())).toContain('edited by Margaret P. Adam Jr, et al.,');
     });
 
     it('BibTeX and RIS invert the editor like an author', () => {
@@ -2400,5 +2402,352 @@ describe('APA and MLA escape the record text they carry as Markdown (#263)', () 
     expect(apa.endsWith('https://doi.org/10.1/x*y')).toBe(true);
     expect(readCommonMark(apa)).toContain('HLA‒B*58:01');
     expect(readCommonMark(apa).endsWith('https://doi.org/10.1/x*y')).toBe(true);
+  });
+});
+
+// An article published ahead of print with no volume yet is cited in APA 7's
+// advance-online form; one already placed in a volume, and every other status,
+// cites as an issue article. (#332)
+
+describe('APA advance online publication (#332)', () => {
+  const record = (xml: string): ParsedArticle => {
+    const parsed = parseArticleSet(parseArticleSetXml(articleSetXml(xml)))[0];
+    if (!parsed) throw new Error('fixture did not parse');
+    return parsed;
+  };
+  /** PMID 43055705 with its `PublicationStatus` text replaced; `null` removes the element. */
+  const aheadOfPrintAs = (status: string | null): ParsedArticle =>
+    record(
+      AHEAD_OF_PRINT_XML.replace(
+        '<PublicationStatus>aheadofprint</PublicationStatus>',
+        status === null ? '' : `<PublicationStatus>${status}</PublicationStatus>`,
+      ),
+    );
+  /** PMID 43055705: `aheadofprint`, no volume or issue, `MedlinePgn` 111214. */
+  const tadesse = () => record(AHEAD_OF_PRINT_XML);
+  const CURATED = '<MedlineCitation Status="MEDLINE" Owner="NLM" IndexingMethod="Curated">';
+
+  it('leaves a record that is not ahead of print as an issue article', () => {
+    const issueArticle =
+      'Tadesse, A. (2026). Overview of Cardiac Cirrhosis. *JACC. Case Reports*, 111214. https://doi.org/10.1016/j.jaccas.2026.111214';
+    for (const status of ['ppublish', 'epublish', null]) {
+      const article = aheadOfPrintAs(status);
+      expect(article.publicationStatus).toBe(status ?? undefined);
+      expect(formatApa(article), String(status)).toBe(issueArticle);
+    }
+  });
+
+  it('cites an ahead-of-print record that carries a volume as it is cited today', () => {
+    const withVolume = record(withStatus('42474064', CURATED, 'aheadofprint'));
+    expect(withVolume.publicationStatus).toBe('aheadofprint');
+    expect(withVolume.journalInfo?.volume).toBe('30');
+    const apa = formatApa(withVolume);
+    expect(apa).toBe(formatApa(record(withStatus('42474064', CURATED, 'ppublish'))));
+    expect(apa).toContain('*30*(57)');
+    expect(apa).not.toContain('Advance online publication');
+  });
+
+  it('leaves a Bookshelf record marked ahead of print unchanged', () => {
+    const chapter = record(GENEREVIEWS_CHAPTER_XML);
+    const { publicationStatus: _status, ...unmarked } = chapter;
+    expect(formatApa({ ...chapter, publicationStatus: 'aheadofprint' })).toBe(formatApa(unmarked));
+  });
+
+  it('leaves every other style as it renders the same record in print', () => {
+    for (const style of ['mla', 'bibtex', 'ris', 'vancouver'] as const) {
+      expect(formatCitation(tadesse(), style), style).toBe(
+        formatCitation(aheadOfPrintAs('ppublish'), style),
+      );
+    }
+  });
+
+  it('ends the journal on Advance online publication, with no locator (PMID 43055705)', () => {
+    expect(formatApa(tadesse())).toBe(
+      'Tadesse, A. (2026). Overview of Cardiac Cirrhosis. *JACC. Case Reports*. Advance online publication. https://doi.org/10.1016/j.jaccas.2026.111214',
+    );
+  });
+
+  it('drops provisional pagination and an issue alike', () => {
+    const provisional: ParsedArticle = {
+      ...tadesse(),
+      journalInfo: { ...tadesse().journalInfo, issue: '4', pages: '8862605261506644' },
+    };
+    expect(formatApa(provisional)).toBe(formatApa(tadesse()));
+    const { pages: _pages, ...unpaginated } = tadesse().journalInfo ?? {};
+    const articleNumbered: ParsedArticle = {
+      ...tadesse(),
+      journalInfo: { ...unpaginated, elocationId: 'e2400512' },
+    };
+    expect(formatApa(articleNumbered)).toBe(formatApa(tadesse()));
+  });
+
+  it('ends at Advance online publication. when the record has no DOI', () => {
+    const { doi: _doi, ...noDoi } = tadesse();
+    expect(formatApa(noDoi)).toBe(
+      'Tadesse, A. (2026). Overview of Cardiac Cirrhosis. *JACC. Case Reports*. Advance online publication.',
+    );
+  });
+
+  it('still follows the DOI with the retraction parenthetical', () => {
+    const retracted: ParsedArticle = {
+      ...tadesse(),
+      commentsCorrections: [
+        { refType: 'RetractionIn', refSource: 'JACC Case Rep. 2027;9(1):1.', pmid: '1' },
+      ],
+    };
+    expect(formatApa(retracted)).toBe(
+      'Tadesse, A. (2026). Overview of Cardiac Cirrhosis. *JACC. Case Reports*. Advance online publication. https://doi.org/10.1016/j.jaccas.2026.111214 (Retraction published JACC Case Rep. 2027;9(1):1)',
+    );
+  });
+
+  it('keeps the title in the author position when the record names no author', () => {
+    const { authors: _authors, ...anonymous } = tadesse();
+    expect(formatApa(anonymous)).toBe(
+      'Overview of Cardiac Cirrhosis. (2026). *JACC. Case Reports*. Advance online publication. https://doi.org/10.1016/j.jaccas.2026.111214',
+    );
+  });
+});
+
+// A title that already ends in a question mark or exclamation point takes no
+// period after it: APA 7, MLA 9, and Citing Medicine all let the stronger mark
+// stand in for the period. A title ending in a period, or in nothing, is unchanged.
+
+describe('titles ending in a question mark or exclamation point', () => {
+  /**
+   * PMID 43140378, without its `aheadofprint` status, so the title alone is under
+   * test. NLM stores the title with its question mark and no period.
+   */
+  const barnes: ParsedArticle = {
+    recordType: 'journal-article',
+    pmid: '43140378',
+    title:
+      'How can online dashboards aid clinicians in reducing inappropriate direct oral anticoagulant dosing to reduce thromboembolic risks?',
+    authors: [
+      { lastName: 'Barnes', firstName: 'Geoffrey D', initials: 'GD' },
+      { lastName: 'Allen', firstName: 'Arthur', initials: 'A' },
+      { lastName: 'Lanham', firstName: 'Michael S M', initials: 'MSM' },
+      { lastName: 'Spoutz', firstName: 'Patrick', initials: 'P' },
+    ],
+    journalInfo: {
+      title: 'Expert review of hematology',
+      isoAbbreviation: 'Expert Rev Hematol',
+      pages: '1-8',
+      publicationDate: { year: '2026', month: 'Dec', day: '05' },
+    },
+    doi: '10.1080/17474086.2026.2774548',
+  };
+  const exclaimed: ParsedArticle = { ...sampleArticle, title: 'Stop the bleed!' };
+
+  it('leaves titles ending in a period, an ellipsis, or nothing as they render today', () => {
+    for (const title of ['A Novel Approach to Gene Therapy.', 'Open questions...', 'No stop']) {
+      const article = { ...sampleArticle, title };
+      const closed = title.endsWith('.') ? title : `${title}.`;
+      expect(formatApa(article)).toContain(`(2024). ${closed} *Nature Medicine*`);
+      expect(formatMla(article)).toContain(`"${closed}" *Nature Medicine*`);
+      expect(formatVancouver(article)).toContain(`RB. ${closed} Nat Med.`);
+    }
+  });
+
+  it('APA: the mark closes the title in the title position (PMID 43140378)', () => {
+    expect(formatApa(barnes)).toBe(
+      'Barnes, G. D., Allen, A., Lanham, M. S. M., & Spoutz, P. (2026). How can online dashboards aid clinicians in reducing inappropriate direct oral anticoagulant dosing to reduce thromboembolic risks? *Expert Review of Hematology*, 1–8. https://doi.org/10.1080/17474086.2026.2774548',
+    );
+    expect(formatApa(exclaimed)).toContain('(2024). Stop the bleed! *Nature Medicine*');
+  });
+
+  it('APA: the mark closes the title in the author position', () => {
+    const { authors: _authors, ...anonymous } = barnes;
+    expect(formatApa(anonymous)).toMatch(/ thromboembolic risks\? \(2026\)\. \*Expert Review/);
+    const { authors: _a, ...anonymousExclaimed } = exclaimed;
+    expect(formatApa(anonymousExclaimed)).toMatch(
+      /^Stop the bleed! \(2024\)\. \*Nature Medicine\*/,
+    );
+  });
+
+  it('APA: an ahead-of-print record takes both forms (PMID 43140378)', () => {
+    expect(formatApa({ ...barnes, publicationStatus: 'aheadofprint' })).toBe(
+      'Barnes, G. D., Allen, A., Lanham, M. S. M., & Spoutz, P. (2026). How can online dashboards aid clinicians in reducing inappropriate direct oral anticoagulant dosing to reduce thromboembolic risks? *Expert Review of Hematology*. Advance online publication. https://doi.org/10.1080/17474086.2026.2774548',
+    );
+  });
+
+  it('MLA: the mark closes the quoted title (PMID 43140378)', () => {
+    expect(formatMla(barnes)).toBe(
+      'Barnes, Geoffrey D., et al. "How can online dashboards aid clinicians in reducing inappropriate direct oral anticoagulant dosing to reduce thromboembolic risks?" *Expert Review of Hematology*, 2026, pp. 1-8. https://doi.org/10.1080/17474086.2026.2774548.',
+    );
+    expect(formatMla(exclaimed)).toContain('"Stop the bleed!" *Nature Medicine*');
+  });
+
+  it('Vancouver: the mark closes the title (PMID 43140378)', () => {
+    expect(formatVancouver(barnes)).toBe(
+      'Barnes GD, Allen A, Lanham MSM, Spoutz P. How can online dashboards aid clinicians in reducing inappropriate direct oral anticoagulant dosing to reduce thromboembolic risks? Expert Rev Hematol. 2026:1-8. doi: 10.1080/17474086.2026.2774548',
+    );
+    expect(formatVancouver(exclaimed)).toContain('Johnson RB. Stop the bleed! Nat Med.');
+  });
+
+  it('a Bookshelf chapter titled as a question takes no period in APA, MLA, or Vancouver', () => {
+    const [chapter] = parseArticleSet(parseArticleSetXml(articleSetXml(GENEREVIEWS_CHAPTER_XML)));
+    if (!chapter) throw new Error('fixture did not parse');
+    const asked = { ...chapter, title: 'What is Alpha-Thalassemia?' };
+    expect(formatApa(asked)).toContain(' What is Alpha-Thalassemia? In ');
+    expect(formatMla(asked)).toContain('"What is Alpha-Thalassemia?" *GeneReviews');
+    expect(formatVancouver(asked)).toMatch(/\. What is Alpha-Thalassemia\? \d{4} /);
+    const { authors: _authors, ...anonymous } = asked;
+    expect(formatApa(anonymous)).toMatch(/^What is Alpha-Thalassemia\? \(\d{4}\)\. In /);
+  });
+
+  describe('an italic book title', () => {
+    const record = (xml: string) => {
+      const [parsed] = parseArticleSet(parseArticleSetXml(articleSetXml(xml)));
+      if (!parsed?.book) throw new Error('fixture did not parse as a book record');
+      return { ...parsed, book: parsed.book };
+    };
+    const retitled = (xml: string, title: string) => {
+      const article = record(xml);
+      return { ...article, book: { ...article.book, title } };
+    };
+    /** PMID 42715368, a whole book with no author, here credited to one. */
+    const authoredBook = (title: string) => ({
+      ...retitled(ADA_WHOLE_BOOK_XML, title),
+      authors: [{ lastName: 'Smith', firstName: 'Jane', initials: 'J' }],
+    });
+
+    it('closes on a period outside the italics when the title ends in one or in nothing', () => {
+      const chapter = record(GENEREVIEWS_CHAPTER_XML);
+      expect(formatApa(chapter)).toContain('(Eds.), *GeneReviews®*. University of Washington');
+      expect(formatApa(retitled(GENEREVIEWS_CHAPTER_XML, 'GeneReviews®.'))).toBe(
+        formatApa(chapter),
+      );
+      expect(formatApa(authoredBook('A Practical Guide.'))).toContain(
+        '(2026). *A Practical Guide*. American Diabetes Association.',
+      );
+    });
+
+    it("a chapter's container closes on its own mark", () => {
+      expect(formatApa(retitled(GENEREVIEWS_CHAPTER_XML, 'Who Gets Alzheimer Disease?'))).toContain(
+        '(Eds.), *Who Gets Alzheimer Disease?* University of Washington, Seattle.',
+      );
+      expect(formatApa(retitled(LACTMED_CHAPTER_XML, 'Drugs and Lactation!'))).toMatch(
+        / In \*Drugs and Lactation!\* National Institute/,
+      );
+    });
+
+    it("a whole book's title closes on its own mark", () => {
+      expect(formatApa(authoredBook('Is It Hypoglycemia?'))).toBe(
+        'Smith, J. (2026). *Is It Hypoglycemia?* American Diabetes Association. https://doi.org/10.2337/db20261',
+      );
+      const { authors: _authors, ...titleLed } = authoredBook('Is It Hypoglycemia?');
+      expect(formatApa(titleLed)).toMatch(/^Is It Hypoglycemia\? \(2026\)\. American Diabetes/);
+    });
+
+    it('MLA: a book title that ends the container closes on its own mark', () => {
+      const {
+        publisher: _publisher,
+        pubDate: _pubDate,
+        ...bareBook
+      } = authoredBook('Is It Hypoglycemia?').book;
+      const bare = { ...authoredBook('Is It Hypoglycemia?'), book: bareBook, articleDates: [] };
+      expect(formatMla(bare)).toBe('Smith, Jane. *Is It Hypoglycemia?*');
+      const plain = { ...bare, book: { ...bareBook, title: 'A Practical Guide' } };
+      expect(formatMla(plain)).toBe('Smith, Jane. *A Practical Guide*.');
+    });
+  });
+});
+
+// MLA writes a forename's bare initials with a period (`Geoffrey D.`, `J. P.`);
+// NLM's `ForeName` carries them without one. A token already ending in a
+// period, a full name, and a hyphenated name stay as NLM writes them.
+
+describe('MLA periods after bare initials in a forename', () => {
+  const withAuthors = (authors: NonNullable<ParsedArticle['authors']>): ParsedArticle => ({
+    ...sampleArticle,
+    authors,
+  });
+  const record = (xml: string): ParsedArticle => {
+    const [parsed] = parseArticleSet(parseArticleSetXml(articleSetXml(xml)));
+    if (!parsed) throw new Error('fixture did not parse');
+    return parsed;
+  };
+
+  it('a lone initial: Wakefield, A. — one period before the title, never two', () => {
+    expect(
+      formatMla(withAuthors([{ lastName: 'Wakefield', firstName: 'A', initials: 'A' }])),
+    ).toMatch(/^Wakefield, A\. "A Novel Approach/);
+  });
+
+  it('several space-separated initials, and an initial before a name', () => {
+    // PMID 9500320's first author is `A J` Wakefield
+    expect(formatMla(record(RETRACTED_ARTICLE_XML))).toMatch(/^Wakefield, A\. J\., et al\. "/);
+    expect(
+      formatMla(withAuthors([{ lastName: 'Smith', firstName: 'J P', initials: 'JP' }])),
+    ).toMatch(/^Smith, J\. P\. "A Novel/);
+    expect(
+      formatMla(
+        withAuthors([{ lastName: 'Heiner-Fokkema', firstName: 'M Rebecca', initials: 'MR' }]),
+      ),
+    ).toMatch(/^Heiner-Fokkema, M\. Rebecca\. "A Novel/);
+    expect(
+      formatMla(withAuthors([{ lastName: 'Dupont', firstName: 'J-P', initials: 'JP' }])),
+    ).toMatch(/^Dupont, J\.-P\. "A Novel/);
+  });
+
+  it('every author position: first, second, and et al.', () => {
+    expect(
+      formatMla(
+        withAuthors([
+          { lastName: 'Smith', firstName: 'J P', initials: 'JP' },
+          { lastName: 'Doe', firstName: 'Jane D', initials: 'JD' },
+        ]),
+      ),
+    ).toMatch(/^Smith, J\. P\., and Jane D\. Doe\. "A Novel/);
+    expect(
+      formatMla(
+        withAuthors([
+          { lastName: 'Smith', firstName: 'John', initials: 'J' },
+          { lastName: 'Lanham', firstName: 'Michael S M', initials: 'MSM' },
+        ]),
+      ),
+    ).toMatch(/^Smith, John, and Michael S\. M\. Lanham\. "A Novel/);
+    expect(
+      formatMla(
+        withAuthors([
+          { lastName: 'Knobbe', firstName: 'Tim J', initials: 'TJ' },
+          ...sampleArticle.authors!,
+        ]),
+      ),
+    ).toMatch(/^Knobbe, Tim J\., et al\. "A Novel/);
+  });
+
+  it('leaves full names, hyphenated names, and initials that carry a period as NLM writes them', () => {
+    // PMID 29262038's StatPearls authors are `Jesse T.`, `Sarang`, and `John-Paul`;
+    // the Endotext fixture's editors include `Robert A.` and `S. Faisal`.
+    expect(formatMla(record(STATPEARLS_CHAPTER_XML))).toMatch(/^Casaubon, Jesse T\., et al\. "/);
+    expect(
+      formatMla(
+        withAuthors([
+          { lastName: 'Adler', firstName: 'Robert A.', initials: 'RA' },
+          { lastName: 'Ahmed', firstName: 'S. Faisal', initials: 'SF' },
+        ]),
+      ),
+    ).toMatch(/^Adler, Robert A\., and S\. Faisal Ahmed\. "A Novel/);
+    for (const firstName of ['John-Paul', 'Waqar Ul', 'Begüm', 'Ma.']) {
+      const closed = firstName.endsWith('.') ? firstName : `${firstName}.`;
+      expect(formatMla(withAuthors([{ lastName: 'Regan', firstName }]))).toContain(
+        `Regan, ${closed} "A Novel`,
+      );
+    }
+  });
+
+  it('a suffix follows the initial: Frenck, Robert W., Jr', () => {
+    expect(
+      formatMla(
+        withAuthors([{ lastName: 'Frenck', firstName: 'Robert W', initials: 'RW', suffix: 'Jr' }]),
+      ),
+    ).toMatch(/^Frenck, Robert W\., Jr\. "A Novel/);
+  });
+
+  it('editors after edited by take the same periods', () => {
+    expect(formatMla(record(GENEREVIEWS_CHAPTER_XML))).toContain(
+      '*GeneReviews®*, edited by Margaret P. Adam, et al.,',
+    );
   });
 });
