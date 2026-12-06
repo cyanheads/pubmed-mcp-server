@@ -10,7 +10,6 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { startCallDeadline } from '@/services/call-deadline.js';
 import { NCBI_SERVICE_ERRORS } from '@/services/error-contracts.js';
 import {
-  CITATION_NOTICE_TYPES,
   type CitationStyle,
   citationNotices,
   formatCitations,
@@ -18,38 +17,11 @@ import {
 import { getNcbiService } from '@/services/ncbi/ncbi-service.js';
 import { parseArticleSet } from '@/services/ncbi/parsing/article-parser.js';
 import { conceptMeta, EDAM_DATA_FORMATTING, SCHEMA_CREATIVE_WORK } from './_concepts.js';
-import { noticeLines } from './_notices.js';
+import { NoticeLinkSchema, noticeLines } from './_notices.js';
 import { normalizePmid, pmidStringSchema } from './_schemas.js';
 import { escapeMarkdownBlock, escapeMarkdownInline, markdownCodeFence } from './_text.js';
 
 const CitationStyleEnum = z.enum(['apa', 'mla', 'bibtex', 'ris', 'vancouver']);
-
-const CitationNoticeSchema = z
-  .object({
-    refType: z
-      .enum(CITATION_NOTICE_TYPES)
-      .describe(
-        "NCBI's `RefType` for the link: RetractionIn, RetractedandRepublishedIn, ExpressionOfConcernIn, ErratumIn, or CorrectedandRepublishedIn.",
-      ),
-    refSource: z
-      .string()
-      .describe(
-        'Citation of the notice as NCBI writes it (e.g. "Lancet. 2010 Feb 6;375(9713):445. doi: 10.1016/S0140-6736(10)60175-4.").',
-      ),
-    pmid: z
-      .string()
-      .optional()
-      .describe(
-        'PMID of the notice — pass it to `pubmed_fetch_articles` to read it. Absent when the notice has no PMID, as with many errata.',
-      ),
-    note: z
-      .string()
-      .optional()
-      .describe(
-        "NCBI's note on the link, e.g. the correction an erratum makes. Absent when NCBI gives none.",
-      ),
-  })
-  .describe('A linked notice that qualifies the cited article');
 
 /**
  * A union rejects a bad `format` with Zod's top-level `Invalid input`, which
@@ -114,7 +86,7 @@ export const formatCitationsTool = tool('pubmed_format_citations', {
                 'Citations keyed by style. APA and MLA are Markdown — the journal, volume and book title in *italics*, every other character of the record escaped so it renders as written; BibTeX, RIS and Vancouver are plain text.',
               ),
             notices: z
-              .array(CitationNoticeSchema)
+              .array(NoticeLinkSchema)
               .optional()
               .describe(
                 "Retraction, erratum, and expression-of-concern notices NCBI links to this article, in NCBI's order. Vancouver notes each `RetractionIn` and `ErratumIn` after the reference and APA each `RetractionIn`; the other types, and MLA, BibTeX, and RIS, carry none, so check this before citing. Absent when NCBI links none.",
