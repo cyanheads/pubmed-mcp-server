@@ -2,14 +2,16 @@
  * @fileoverview The brief-summary row `pubmed_search_articles` summaries and
  * `pubmed_find_related` rows share: one schema, one set of field descriptions,
  * and one builder from the ESummary parse ({@link ParsedBriefSummary}), so the
- * two tools carry the same identifiers, links, dates, and languages. Each tool
- * keeps its own `format()` layout. (#293, #297, #309)
+ * two tools carry the same identifiers, links, dates, languages, and linked
+ * notices. Each tool keeps its own `format()` layout, opening a row that carries
+ * notices with `noticeLines()`. (#293, #297, #309, #338)
  * @module src/mcp-server/tools/definitions/_summary-row
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { pmcArticleUrl } from '@/services/ncbi/pmc-article-url.js';
 import type { ParsedBriefSummary } from '@/services/ncbi/types.js';
+import { NoticeLinkSchema } from './_notices.js';
 
 /** One row: every field but `pmid` and `pubmedUrl` is absent when ESummary has no value for it. */
 export const summaryRowSchema = z.object({
@@ -86,6 +88,12 @@ export const summaryRowSchema = z.object({
     .optional()
     .describe("Link to the record's PMC copy; present exactly when `pmcId` is."),
   pubmedUrl: z.string().describe("Link to the record's PubMed page; present on every row."),
+  notices: z
+    .array(NoticeLinkSchema)
+    .optional()
+    .describe(
+      "Retraction, erratum, and expression-of-concern notices NCBI links to this article, in NCBI's order, named as `pubmed_fetch_articles` names them; comment, update, and other links are left out. Check this before relying on the article. Absent when NCBI links none, and also when ESummary did not describe the record (a row carrying only `pmid` and `pubmedUrl`), where it says nothing either way — `pubmed_fetch_articles` reads a record's links directly.",
+    ),
 });
 
 export type SummaryRow = z.infer<typeof summaryRowSchema>;
@@ -111,6 +119,7 @@ export function summaryRow(summary: ParsedBriefSummary): SummaryRow {
     epubDate,
     doi,
     pmcId,
+    notices,
   } = summary;
   return {
     pmid,
@@ -130,5 +139,6 @@ export function summaryRow(summary: ParsedBriefSummary): SummaryRow {
       pmcUrl: pmcArticleUrl(pmcId),
     }),
     pubmedUrl: `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`,
+    ...(notices !== undefined && { notices }),
   };
 }

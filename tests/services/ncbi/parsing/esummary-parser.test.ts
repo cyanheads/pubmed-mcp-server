@@ -22,6 +22,7 @@ import {
 } from './_book-fixtures.js';
 import { APOS_TITLE_ESUMMARY_XML } from './_entity-fixtures.js';
 import { LANGUAGES_BY_PMID, LANGUAGES_ESUMMARY_XML } from './_language-fixtures.js';
+import { NOTICES_ESUMMARY_XML } from './_notice-fixtures.js';
 
 describe('formatESummaryAuthors', () => {
   it('returns empty string for no authors', () => {
@@ -1101,5 +1102,169 @@ describe('ESummary record with no contributors', () => {
     const summary = (await summariesOf(LANGUAGES_ESUMMARY_XML)).get('34463784');
 
     expect(summary?.authors).toBe('Wintrich J, Berger AK, Bewarder Y, et al.');
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*  Linked notices (#338)                                                     */
+/* -------------------------------------------------------------------------- */
+
+describe('ESummary linked notices (#338)', () => {
+  const summariesOf = async (xml: string) =>
+    new Map((await extractBriefSummaries(parseESummaryXml(xml))).map((s) => [s.pmid, s]));
+
+  /** One version 2.0 record whose `<References>` holds `references` as written. */
+  const withReferences = (references: string) =>
+    `<eSummaryResult><DocumentSummarySet status="OK"><DocumentSummary uid = "1"><Title>T</Title>${references}<DocType>citation</DocType></DocumentSummary></DocumentSummarySet></eSummaryResult>`;
+
+  const reference = (refType: string, pmid = '2', note = '') =>
+    `<Reference><RefSource>J. 2020;1:1.</RefSource><RefType>${refType}</RefType><PMID>${pmid}</PMID>${note ? `<Note>${note}</Note>` : '<Note/>'}</Reference>`;
+
+  const noticesOf = async (references: string) =>
+    (await summariesOf(withReferences(references))).get('1')?.notices;
+
+  it("reads the links that qualify each record, in NCBI's order, as EFetch names them", async () => {
+    const summaries = await summariesOf(NOTICES_ESUMMARY_XML);
+
+    expect(summaries.get('9500320')?.notices).toStrictEqual([
+      {
+        refType: 'RetractionIn',
+        refSource: 'Lancet. 2004 Mar 6;363(9411):750. doi: 10.1016/S0140-6736(04)15715-2.',
+        pmid: '15016483',
+      },
+      {
+        refType: 'RetractionIn',
+        refSource: 'Lancet. 2010 Feb 6;375(9713):445. doi: 10.1016/S0140-6736(10)60175-4.',
+        pmid: '20137807',
+      },
+      {
+        refType: 'ExpressionOfConcernIn',
+        refSource:
+          'Eur J Gastroenterol Hepatol. 2011 Nov;23(11):1082. doi: 10.1097/MEG.0b013e328349d184.',
+        pmid: '21971344',
+      },
+    ]);
+    expect(summaries.get('39624286')?.notices).toStrictEqual([
+      {
+        refType: 'ErratumIn',
+        refSource: 'Heliyon. 2025 Jun 30;11(12):e43572. doi: 10.1016/j.heliyon.2025.e43572.',
+        pmid: '41216527',
+      },
+    ]);
+    expect(summaries.get('42382811')?.notices).toStrictEqual([
+      {
+        refType: 'ErratumIn',
+        refSource: 'GMS J Med Educ. 2026 Aug 07;43(5):Doc70. doi: 10.3205/zma001864.',
+        pmid: '42577679',
+      },
+      {
+        refType: 'CorrectedandRepublishedIn',
+        refSource: 'GMS J Med Educ. 2026 Aug 07;43(5):Doc71. doi: 10.3205/zma001865.',
+        pmid: '42577755',
+      },
+    ]);
+    // A retracted erratum: its `Erratum for` link points at what it corrects.
+    expect(summaries.get('32082300')?.notices).toStrictEqual([
+      {
+        refType: 'RetractionIn',
+        refSource: 'Front Immunol. 2024 Aug 14;15:1474944. doi: 10.3389/fimmu.2024.1474944.',
+        pmid: '39206198',
+      },
+    ]);
+    expect(summaries.get('31844417')?.notices).toStrictEqual([
+      {
+        refType: 'RetractionIn',
+        refSource: 'Cell Mol Biol Lett. 2025 Apr 18;30(1):51. doi: 10.1186/s11658-025-00729-3.',
+        pmid: '40251503',
+      },
+    ]);
+  });
+
+  it.each([
+    ['a retraction notice (`Retraction of`)', '40251503'],
+    ['a withdrawal (`Republished in`, `Retraction of`)', '42670670'],
+    ['a Cochrane review (`Update in`)', '23235679'],
+    ['a commented article (`Comment in`)', '34116029'],
+  ])('gives %s no notices', async (_label, pmid) => {
+    const summary = (await summariesOf(NOTICES_ESUMMARY_XML)).get(pmid);
+
+    expect(summary?.title, pmid).toBeTruthy();
+    expect(summary, pmid).not.toHaveProperty('notices');
+  });
+
+  it('reads a <PMID>0</PMID> as no PMID, and a Note as NCBI wrote it, entities decoded once', async () => {
+    const summaries = await summariesOf(NOTICES_ESUMMARY_XML);
+
+    expect(summaries.get('41604496')?.notices).toStrictEqual([
+      { refType: 'RetractedandRepublishedIn', refSource: 'doi: 10.20945/2359-4292-2023-0097' },
+    ]);
+    expect(summaries.get('23300797')?.notices).toStrictEqual([
+      {
+        refType: 'ErratumIn',
+        refSource:
+          'PLoS One. 2013;8(6). doi:10.1371/annotation/df743c15-c50e-4d00-a24d-510e15f9a73b',
+        note: 'Fuβer, Fabian [corrected to Fußer, Fabian]',
+      },
+    ]);
+  });
+
+  it.each([
+    ['Retraction in', 'RetractionIn'],
+    ['Retracted and republished in', 'RetractedandRepublishedIn'],
+    ['Expression of concern in', 'ExpressionOfConcernIn'],
+    ['Erratum in', 'ErratumIn'],
+    ['Corrected and republished in', 'CorrectedandRepublishedIn'],
+  ])('renames `%s` to %s by the fixed table', async (label, refType) => {
+    expect(await noticesOf(`<References>${reference(label)}</References>`)).toStrictEqual([
+      { refType, refSource: 'J. 2020;1:1.', pmid: '2' },
+    ]);
+  });
+
+  it.each([
+    'Retraction of',
+    'Retracted and republished from',
+    'Expression of concern for',
+    'Erratum for',
+    'Corrected and republished from',
+    'Republished in',
+    'Comment in',
+    'Comment on',
+    'Update in',
+    'Update of',
+    'Summary for patients in',
+    'Original report in',
+    // The renamed form is not ESummary's label, and no case transform applies.
+    'RetractionIn',
+    'retraction in',
+  ])('drops a `%s` link', async (label) => {
+    expect(await noticesOf(`<References>${reference(label)}</References>`)).toBeUndefined();
+  });
+
+  it('reads every wire shape: an empty element, one entry, several', async () => {
+    // `<References/>` parses as an empty string, one `<Reference>` as an object.
+    expect(parseESummaryXml(withReferences('<References/>')).DocumentSummarySet).toMatchObject({
+      DocumentSummary: { References: '' },
+    });
+    expect(await noticesOf('<References/>')).toBeUndefined();
+    expect(await noticesOf('')).toBeUndefined();
+    expect(await noticesOf(`<References>${reference('Erratum in', '7')}</References>`)).toEqual([
+      { refType: 'ErratumIn', refSource: 'J. 2020;1:1.', pmid: '7' },
+    ]);
+    expect(
+      await noticesOf(
+        `<References>${reference('Comment in')}${reference('Erratum in', '0', 'n')}${reference('Retraction in', '9')}</References>`,
+      ),
+    ).toStrictEqual([
+      { refType: 'ErratumIn', refSource: 'J. 2020;1:1.', note: 'n' },
+      { refType: 'RetractionIn', refSource: 'J. 2020;1:1.', pmid: '9' },
+    ]);
+  });
+
+  it('keeps a numeric-looking RefSource and Note as NCBI wrote them', async () => {
+    expect(
+      await noticesOf(
+        '<References><Reference><RefSource>007</RefSource><RefType>Erratum in</RefType><PMID>0</PMID><Note>1.50</Note></Reference></References>',
+      ),
+    ).toStrictEqual([{ refType: 'ErratumIn', refSource: '007', note: '1.50' }]);
   });
 });

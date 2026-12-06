@@ -7,6 +7,11 @@
 
 import type { RequestContext } from '@cyanheads/mcp-ts-core/utils';
 import { logger, requestContextService, withExtra } from '@cyanheads/mcp-ts-core/utils';
+import {
+  CITATION_NOTICE_TYPES,
+  type CitationNotice,
+  type CitationNoticeType,
+} from '../formatting/citation-formatter.js';
 import type {
   ESummaryArticleId,
   ESummaryDocSumOldXml,
@@ -309,6 +314,53 @@ function splitContributors(contributors: XmlESummaryAuthor[]): {
   return { authors: authors.length > 0 ? authors : contributors, editors };
 }
 
+/**
+ * ESummary's label for each `References` link that qualifies the record. A
+ * fixed table, not a case transform: EFetch's `RefType` keeps NCBI's lowercase
+ * `and` (`RetractedandRepublishedIn`). Keyed by the `RefType` so a type added
+ * to {@link CITATION_NOTICE_TYPES} cannot go unmapped. (#338)
+ */
+const ESUMMARY_NOTICE_LABELS = {
+  RetractionIn: 'Retraction in',
+  RetractedandRepublishedIn: 'Retracted and republished in',
+  ExpressionOfConcernIn: 'Expression of concern in',
+  ErratumIn: 'Erratum in',
+  CorrectedandRepublishedIn: 'Corrected and republished in',
+} as const satisfies Record<CitationNoticeType, string>;
+
+const NOTICE_TYPE_BY_LABEL: ReadonlyMap<string, CitationNoticeType> = new Map(
+  CITATION_NOTICE_TYPES.map((type) => [ESUMMARY_NOTICE_LABELS[type], type] as const),
+);
+
+/**
+ * The links of a version 2.0 `References` that qualify the record, in NCBI's
+ * order, as EFetch's `CommentsCorrections` names them. Every other label —
+ * `Comment in`, `Update in`, `Republished in`, and the `… of` / `… for` links a
+ * notice carries back to what it concerns — is left out. `RefSource` and
+ * `Note` arrive as NCBI wrote them (the response handler exempts both from
+ * numeric coercion); a `PMID` is coerced, so NCBI's placeholder `0` arrives as
+ * the number 0 and reads as no PMID, as an empty `<Note/>` reads as no note.
+ * (#338)
+ */
+function readNotices(references: ESummaryDocumentSummary['References']): CitationNotice[] {
+  // `<References/>` parses as an empty string.
+  if (typeof references !== 'object') return [];
+  return ensureArray(references.Reference).flatMap((reference) => {
+    const refType = NOTICE_TYPE_BY_LABEL.get(getText(reference.RefType));
+    if (refType === undefined) return [];
+    const pmid = getOptionalText(reference.PMID);
+    const note = getOptionalText(reference.Note);
+    return [
+      {
+        refType,
+        refSource: getText(reference.RefSource),
+        ...(pmid !== undefined && pmid !== '0' && { pmid }),
+        ...(note !== undefined && { note }),
+      },
+    ];
+  });
+}
+
 function parseSingleDocumentSummary(docSummary: ESummaryDocumentSummary): ParsedBriefSummary {
   const pmid = docSummary['@_uid'];
   const { authors: authorsArray, editors } = splitContributors(
@@ -359,6 +411,7 @@ function parseSingleDocumentSummary(docSummary: ESummaryDocumentSummary): Parsed
   const epubDate = parseNcbiDate(getText(docSummary.EPubDate));
   // A lone code arrives as a scalar, several as a list, both in one batch. (#309)
   const languages = ensureArray(docSummary.Lang?.string).filter(Boolean);
+  const notices = readNotices(docSummary.References);
 
   return {
     pmid: String(pmid),
@@ -376,6 +429,7 @@ function parseSingleDocumentSummary(docSummary: ESummaryDocumentSummary): Parsed
     ...(pmcIdValue && { pmcId: pmcIdValue }),
     ...(pubDate && { pubDate }),
     ...(epubDate && { epubDate }),
+    ...(notices.length > 0 && { notices }),
   };
 }
 

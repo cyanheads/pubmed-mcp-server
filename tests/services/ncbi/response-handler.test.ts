@@ -991,3 +991,50 @@ describe('RegistryNumber is exempt from numeric coercion (#295)', () => {
     );
   });
 });
+
+// ─── ESummary notice RefSource and Note kept as written (#338) ───────────────
+
+describe('an ESummary notice’s RefSource and Note are exempt from numeric coercion (#338)', () => {
+  interface Reference {
+    Note: unknown;
+    PMID: unknown;
+    RefSource: unknown;
+  }
+
+  const parseReferences = (references: string, tail = '') => {
+    const summary = createHandler().parseAndHandleResponse<{
+      eSummaryResult: {
+        DocumentSummarySet: {
+          DocumentSummary: { Note?: unknown; References: { Reference: Reference | Reference[] } };
+        };
+      };
+    }>(
+      `<?xml version="1.0"?><eSummaryResult><DocumentSummarySet status="OK"><DocumentSummary uid = "1"><References>${references}</References>${tail}</DocumentSummary></DocumentSummarySet></eSummaryResult>`,
+      'esummary',
+      { retmode: 'xml' },
+    ).eSummaryResult.DocumentSummarySet.DocumentSummary;
+    return { summary, references: [summary.References.Reference].flat() };
+  };
+
+  const reference = (refSource: string, note: string) =>
+    `<Reference><RefSource>${refSource}</RefSource><RefType>Erratum in</RefType><PMID>0</PMID><Note>${note}</Note></Reference>`;
+
+  it('keeps numeric-looking text as NCBI wrote it', () => {
+    const { references } = parseReferences(
+      reference('007', '1.50') + reference('0x1A', '300460') + reference('1e3', '-0'),
+    );
+
+    expect(references.map((r) => [r.RefSource, r.Note])).toStrictEqual([
+      ['007', '1.50'],
+      ['0x1A', '300460'],
+      ['1e3', '-0'],
+    ]);
+  });
+
+  it('still coerces the PMID beside them and a same-named element elsewhere', () => {
+    const { summary, references } = parseReferences(reference('7', '7'), '<Note>007</Note>');
+
+    expect(references[0]?.PMID).toBe(0);
+    expect(summary.Note).toBe(7);
+  });
+});

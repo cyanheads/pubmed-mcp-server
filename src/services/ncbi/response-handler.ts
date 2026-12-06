@@ -554,22 +554,24 @@ export function flattenInlineMarkup(xml: string): string {
 }
 
 /**
- * Free-text elements matched by path — a linked notice's `RefSource` and `Note`
- * (#178), a databank's `AccessionNumber` (#257), and a substance's
- * `RegistryNumber` (#295): an element of the same name elsewhere keeps the
- * default coercion.
+ * Free-text elements matched by path — a linked notice's `RefSource` and `Note`,
+ * in EFetch's `CommentsCorrections` (#178) and ESummary's `Reference` (#338), a
+ * databank's `AccessionNumber` (#257), and a substance's `RegistryNumber`
+ * (#295): an element of the same name elsewhere keeps the default coercion.
  */
 const VERBATIM_TEXT_JPATHS = new Set([
   'PubmedArticleSet.PubmedArticle.MedlineCitation.CommentsCorrectionsList.CommentsCorrections.RefSource',
   'PubmedArticleSet.PubmedArticle.MedlineCitation.CommentsCorrectionsList.CommentsCorrections.Note',
   'PubmedArticleSet.PubmedArticle.MedlineCitation.Article.DataBankList.DataBank.AccessionNumberList.AccessionNumber',
   'PubmedArticleSet.PubmedArticle.MedlineCitation.ChemicalList.Chemical.RegistryNumber',
+  'eSummaryResult.DocumentSummarySet.DocumentSummary.References.Reference.RefSource',
+  'eSummaryResult.DocumentSummarySet.DocumentSummary.References.Reference.Note',
 ]);
 
 /**
  * Keeps text that must survive exactly as NCBI wrote it out of fast-xml-parser's
- * numeric coercion: `Book/Isbn`, a linked notice's `RefSource` and `Note`, a
- * databank's `AccessionNumber`, and a substance's `RegistryNumber`.
+ * numeric coercion: `Book/Isbn`, a linked notice's `RefSource` and `Note` (EFetch
+ * and ESummary), a databank's `AccessionNumber`, and a substance's `RegistryNumber`.
  *
  * An ISBN-10 can start with a zero (`0309605393`); coerced, it becomes the
  * number 309605393 and the leading digit is gone before any read site sees it,

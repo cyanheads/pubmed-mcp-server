@@ -18,6 +18,10 @@ import {
   LANGUAGES_BY_PMID,
   LANGUAGES_ESUMMARY_XML,
 } from '../../../services/ncbi/parsing/_language-fixtures.js';
+import {
+  NOTICES_ESUMMARY_XML,
+  NOTICES_PMIDS,
+} from '../../../services/ncbi/parsing/_notice-fixtures.js';
 
 /**
  * ESummary version 2.0 for three rows of PMID 31535829's `cited_by` set, fetched
@@ -121,6 +125,18 @@ describe('summaryRow', () => {
     expect(row).not.toHaveProperty('epubDate');
   });
 
+  it('carries the linked notices the parse holds, and none on a row without them (#338)', () => {
+    const notices = [
+      { refType: 'RetractionIn' as const, refSource: 'Lancet. 2004;363:750.', pmid: '15016483' },
+      { refType: 'ErratumIn' as const, refSource: 'PLoS One. 2013;8(6).', note: 'Fixed.' },
+    ];
+    const row = summaryRow({ pmid: '9500320', title: 'T', notices });
+
+    expect(row.notices).toStrictEqual(notices);
+    expect(summaryRowSchema.parse(row)).toStrictEqual(row);
+    expect(summaryRow({ pmid: '9500320', title: 'T' })).not.toHaveProperty('notices');
+  });
+
   it('never carries the full author roster, which only verification reads', () => {
     const row = summaryRow({
       pmid: '1',
@@ -150,6 +166,19 @@ describe('summaryRowSchema', () => {
     }
     expect(pubDate.description).not.toContain('first day');
     expect(epubDate.description).toContain('`YYYY-MM-DD`');
+  });
+
+  it('accepts only the five notice types, and says an absent list can mean ESummary did not describe the record (#338)', () => {
+    const row = (refType: string) => ({
+      pmid: '1',
+      pubmedUrl: 'https://pubmed.ncbi.nlm.nih.gov/1/',
+      notices: [{ refType, refSource: 'J.' }],
+    });
+
+    expect(summaryRowSchema.safeParse(row('RetractedandRepublishedIn')).success).toBe(true);
+    expect(summaryRowSchema.safeParse(row('CommentIn')).success).toBe(false);
+    expect(summaryRowSchema.safeParse(row('Retraction in')).success).toBe(false);
+    expect(summaryRowSchema.shape.notices.description).toContain('ESummary did not describe');
   });
 });
 
@@ -218,6 +247,33 @@ describe('summaryRow over a real ESummary response', () => {
       expect(rows.find((row) => row.pmid === pmid)?.languages, pmid).toEqual(languages);
     }
     expect(rows.find((row) => row.pmid === '99999999')).not.toHaveProperty('languages');
+    for (const row of rows) expect(summaryRowSchema.parse(row)).toStrictEqual(row);
+  });
+
+  it('carries the notices that qualify each record, and none on a record whose links do not (#338)', async () => {
+    const rows = (await extractBriefSummaries(parseESummaryXml(NOTICES_ESUMMARY_XML))).map(
+      summaryRow,
+    );
+    const noticesOf = (pmid: string) =>
+      rows.find((row) => row.pmid === pmid)?.notices?.map((n) => [n.refType, n.pmid]);
+
+    expect(rows.map((row) => row.pmid)).toEqual(NOTICES_PMIDS);
+    expect(noticesOf('9500320')).toEqual([
+      ['RetractionIn', '15016483'],
+      ['RetractionIn', '20137807'],
+      ['ExpressionOfConcernIn', '21971344'],
+    ]);
+    expect(noticesOf('42382811')).toEqual([
+      ['ErratumIn', '42577679'],
+      ['CorrectedandRepublishedIn', '42577755'],
+    ]);
+    expect(noticesOf('41604496')).toEqual([['RetractedandRepublishedIn', undefined]]);
+    for (const pmid of ['40251503', '42670670', '23235679', '34116029']) {
+      expect(
+        rows.find((row) => row.pmid === pmid),
+        pmid,
+      ).not.toHaveProperty('notices');
+    }
     for (const row of rows) expect(summaryRowSchema.parse(row)).toStrictEqual(row);
   });
 });
