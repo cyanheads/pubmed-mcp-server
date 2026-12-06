@@ -19,6 +19,12 @@ import {
   renderedText as visibleText,
 } from '../../../_helpers.js';
 import {
+  MED31844417_NOTICES,
+  NOTICES_BODY,
+  PMC_LOOKUP_BODY,
+  recordedHit,
+} from '../../../services/europe-pmc/_notice-fixtures.js';
+import {
   MED32134616_BOOKSHELF,
   MED42000234_CORE,
   MED43044327_CORE,
@@ -1596,7 +1602,7 @@ describe('pubmedEuropepmcFetchTool preprint server and version links (#328)', ()
     ]);
   });
 
-  it('gives a MED Bookshelf record no server, and relays no erratum or retraction link', async () => {
+  it('gives a MED Bookshelf record no server, and an erratum or retraction link no versionLinks entry', async () => {
     mockFetchRecords.mockResolvedValue([MED32134616_BOOKSHELF, MED42000234_CORE]);
     const result = await runToolContract(pubmedEuropepmcFetchTool, {
       records: [
@@ -1610,9 +1616,12 @@ describe('pubmedEuropepmcFetchTool preprint server and version links (#328)', ()
       expect('preprintServer' in record).toBe(false);
       expect('versionLinks' in record).toBe(false);
     }
+    // Its two `Retraction in` links are notices (#333); its `Erratum for`, which
+    // makes the record itself a notice, is neither.
+    expect(records[1]?.notices?.map((n) => n.epmcId)).toEqual(['42315454', '42527287']);
     const text = contractText(result);
     expect(text).not.toContain('University of Washington');
-    expect(text).not.toMatch(/Preprint|Erratum|Retraction|41775206|42315454/);
+    expect(text).not.toMatch(/Preprint|Erratum|41775206/);
   });
 
   it('counts the server and the links toward maxResponseCharacters', async () => {
@@ -1685,6 +1694,77 @@ describe('pubmedEuropepmcFetchTool preprint server and version links (#328)', ()
     expect(shape.preprintServer.description).toMatch(/`source: PPR`/);
     expect(shape.versionLinks.description).toMatch(
       /`Preprint in` names one preprint record even when several preprint versions link to it/,
+    );
+  });
+});
+
+/**
+ * The reader and the notice block are tabled at their own seams (the reader in
+ * `tests/services/europe-pmc/types.test.ts`, the block through the search tool's
+ * `format()`); these prove the fetch tool's wiring, one case per side. (#333)
+ */
+describe('pubmedEuropepmcFetchTool notices (#333)', () => {
+  beforeEach(() => {
+    mockFetchRecords.mockReset();
+    mockGetEpmc.mockReset();
+    mockGetEpmc.mockReturnValue({ fetchRecords: mockFetchRecords });
+  });
+
+  it('returns PMC/PMC6894134 as MED 31844417 carrying its retraction, on both surfaces', async () => {
+    mockFetchRecords.mockResolvedValue([recordedHit(PMC_LOOKUP_BODY, '31844417')]);
+    const result = await runToolContract(pubmedEuropepmcFetchTool, {
+      records: [{ source: 'PMC', epmcId: 'PMC6894134' }],
+    });
+
+    const { records, notFound } = pubmedEuropepmcFetchTool.output.parse(result.structuredContent);
+    expect(notFound).toBeUndefined();
+    expect(records.map((r) => [r.source, r.epmcId])).toEqual([['MED', '31844417']]);
+    expect(records[0]?.notices).toEqual(MED31844417_NOTICES);
+    expect(contractText(result)).toMatch(
+      /\n### [^\n]+\n\*\*Retracted:\*\* Europe PMC links a retraction notice to this article\.\n- \*\*RetractionIn:\*\* `MED\/40251503` — Cell Mol Biol Lett\. 2025 Apr 18;30\(1\):51\. doi: 10\.1186\/s11658-025-00729-3\.\n\n\*\*Source:\*\* MED \| \*\*EPMC ID:\*\* 31844417\n/,
+    );
+  });
+
+  it('returns no notices for a record whose list carries only a preprint link', async () => {
+    mockFetchRecords.mockResolvedValue([MED43044327_CORE]);
+    const result = await runToolContract(pubmedEuropepmcFetchTool, {
+      records: [{ source: 'MED', epmcId: '43044327' }],
+    });
+
+    const [record] = pubmedEuropepmcFetchTool.output.parse(result.structuredContent).records;
+    expect('notices' in (record ?? {})).toBe(false);
+    expect(contractText(result)).not.toMatch(/\*\*(Retracted|Notices):\*\*/);
+  });
+
+  it('counts the notices toward maxResponseCharacters', async () => {
+    mockFetchRecords.mockResolvedValue([recordedHit(NOTICES_BODY, '9500320')]);
+    const records = [{ source: 'MED' as const, epmcId: '9500320' }];
+    const full = await runToolContract(pubmedEuropepmcFetchTool, { records });
+    const record = pubmedEuropepmcFetchTool.output.parse(full.structuredContent).records[0];
+    if (!record?.notices) throw new Error('notices not returned');
+    const { notices: _notices, ...bare } = record;
+
+    const cut = await runToolContract(pubmedEuropepmcFetchTool, {
+      records,
+      maxResponseCharacters: JSON.stringify(bare).length,
+    });
+    expect(pubmedEuropepmcFetchTool.output.parse(cut.structuredContent).deferred).toMatchObject({
+      deferredCount: 1,
+      nextDeferredCharacters: JSON.stringify(record).length,
+    });
+  });
+
+  it('describes the five types and a notice with no linked record', () => {
+    const shape = pubmedEuropepmcFetchTool.output.shape.records.element.shape;
+    expect(shape.notices.description).toMatch(
+      /RetractionIn, RetractedandRepublishedIn, ExpressionOfConcernIn, ErratumIn, or CorrectedandRepublishedIn/,
+    );
+    // Europe PMC links notices on `MED` records; on another source absence settles nothing.
+    expect(shape.notices.description).toMatch(
+      /Absent when Europe PMC links none: it records these links on `MED` records, so absence on a record from any other source does not show the record has none\.$/,
+    );
+    expect(shape.notices.unwrap().element.shape.epmcId.description).toMatch(
+      /Absent when Europe PMC links no record/,
     );
   });
 });

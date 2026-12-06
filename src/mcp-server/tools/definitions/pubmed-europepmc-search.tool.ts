@@ -38,7 +38,7 @@ import {
   EDAM_PUBMED_ID,
   SCHEMA_SEARCH_ACTION,
 } from './_concepts.js';
-import { epmcRecordFields, epmcRecordLines } from './_europepmc-record.js';
+import { EpmcNoticeSchema, epmcRecordFields, epmcRecordLines } from './_europepmc-record.js';
 import { pageSizeCeiling, pageSizeClampNotice } from './_page-size.js';
 import { europePmcSourceInputSchema } from './_schemas.js';
 import {
@@ -65,6 +65,11 @@ const ABSTRACT_SNIPPET_LIMIT = 400;
  * 1,000 per page. A larger `pageSize` is served at this size. (#232)
  */
 const PAGE_SIZE_CAP = 100;
+
+/** The sources a search reaches only when `sources` names them. */
+const NON_DEFAULT_SOURCES = EUROPEPMC_ALL_SOURCES.filter(
+  (source) => !(EUROPEPMC_DEFAULT_SOURCES as readonly string[]).includes(source),
+);
 
 const VersionLinkSchema = z
   .object({
@@ -177,7 +182,7 @@ export const pubmedEuropepmcSearchTool = tool('pubmed_europepmc_search', {
       .enum(['core', 'lite'])
       .default('core')
       .describe(
-        '`core` returns abstract, IDs, dates, license, and `versionLinks`; `lite` is a smaller payload with the same IDs, title, authors, journal, `preprintServer`, and dates, but no abstract, license, or `versionLinks`.',
+        '`core` returns abstract, IDs, dates, license, `versionLinks`, and `notices`; `lite` is a smaller payload with the same IDs, title, authors, journal, `preprintServer`, and dates, but no abstract, license, `versionLinks`, or `notices`.',
       ),
     sort: z
       .string()
@@ -242,6 +247,12 @@ export const pubmedEuropepmcSearchTool = tool('pubmed_europepmc_search', {
               .optional()
               .describe(
                 "Links between a preprint and its published version, in Europe PMC's order: `Preprint of` on a preprint, naming the published record it became; `Preprint in` on a published record, naming a preprint of it. A published record's `Preprint in` names one preprint record even when several preprint versions link to it, so deduplicate preprints against published records from the preprint side. Not the preprint's own revision history. `resultType: \"core\"` only — absent on `lite` results — and absent on a record with no such link.",
+              ),
+            notices: z
+              .array(EpmcNoticeSchema)
+              .optional()
+              .describe(
+                'Retraction, erratum, and expression-of-concern notices Europe PMC links to this hit, in Europe PMC\'s order, each typed RetractionIn, RetractedandRepublishedIn, ExpressionOfConcernIn, ErratumIn, or CorrectedandRepublishedIn — the names `pubmed_fetch_articles` gives the same links. A link from a record that is itself a notice (`Retraction of`, `Erratum for`), comments, updates, `Republished in`, and preprint links are not notices. An entry carries no `epmcId` when Europe PMC links no record for it. `resultType: "core"` only — absent on `lite` results. Absent when Europe PMC links none: it records these links on `MED` records, so absence on a hit from any other source does not show the hit has none.',
               ),
             isOpenAccess: z
               .boolean()
@@ -411,8 +422,14 @@ export const pubmedEuropepmcSearchTool = tool('pubmed_europepmc_search', {
       );
     }
     if (result.hitCount === 0) {
+      // Without `sources` the default filter scoped the search, so a query
+      // aimed at another source (`SRC:AGR AND wheat`) finds nothing: name the
+      // defaults and the parameter that widens them, never a filter the caller
+      // did not set.
       notices.push(
-        'No results matched your Europe PMC query. Try broadening the query, removing source filters, or running pubmed_spell_check on the term.',
+        input.sources
+          ? 'No results matched your Europe PMC query. Try broadening the query, removing source filters, or running pubmed_spell_check on the term.'
+          : `No results matched your Europe PMC query in the default sources (${EUROPEPMC_DEFAULT_SOURCES.join(', ')}). Pass \`sources\` to search ${NON_DEFAULT_SOURCES.join(' or ')} records, broaden the query, or run pubmed_spell_check on the term.`,
       );
     } else if (hits.length === 0) {
       // A full page that ends the result set still carries a cursor, and it

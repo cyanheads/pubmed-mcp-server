@@ -27,7 +27,7 @@ import {
   EDAM_DATA_RETRIEVAL,
   SCHEMA_SCHOLARLY_ARTICLE,
 } from './_concepts.js';
-import { epmcRecordFields, epmcRecordLines } from './_europepmc-record.js';
+import { EpmcNoticeSchema, epmcRecordFields, epmcRecordLines } from './_europepmc-record.js';
 import { europePmcSourceInputSchema } from './_schemas.js';
 import { escapeMarkdownBlock, escapeMarkdownInline, markdownCodeSpan } from './_text.js';
 
@@ -136,6 +136,12 @@ const FetchedRecordSchema = z
       .optional()
       .describe(
         "Links between a preprint and its published version, in Europe PMC's order: `Preprint of` on a preprint, naming the published record it became; `Preprint in` on a published record, naming a preprint of it. A published record's `Preprint in` names one preprint record even when several preprint versions link to it, so deduplicate preprints against published records from the preprint side. Not the preprint's own revision history. Absent on a record with no such link.",
+      ),
+    notices: z
+      .array(EpmcNoticeSchema)
+      .optional()
+      .describe(
+        "Retraction, erratum, and expression-of-concern notices Europe PMC links to this record, in Europe PMC's order, each typed RetractionIn, RetractedandRepublishedIn, ExpressionOfConcernIn, ErratumIn, or CorrectedandRepublishedIn — the names `pubmed_fetch_articles` gives the same links. A link from a record that is itself a notice (`Retraction of`, `Erratum for`), comments, updates, `Republished in`, and preprint links are not notices. An entry carries no `epmcId` when Europe PMC links no record for it. Absent when Europe PMC links none: it records these links on `MED` records, so absence on a record from any other source does not show the record has none.",
       ),
     isOpenAccess: z
       .boolean()
@@ -293,8 +299,8 @@ export const pubmedEuropepmcFetchTool = tool('pubmed_europepmc_fetch', {
     const hits = await epmc.fetchRecords(input.records, ctx.signal, deadline);
 
     // Normalized as `pubmed_europepmc_search` hits are, the abstract untruncated;
-    // the version links and preprint server are part of the record as served, so
-    // the response budget below counts them.
+    // the version links, notices, and preprint server are part of the record as
+    // served, so the response budget below counts them.
     const resolvedRecords = hits.map((h) => {
       const abstract = h.abstractText ? toDisplayText(h.abstractText) : '';
       return epmcRecordFields(h, abstract ? { abstract } : {});

@@ -8,7 +8,18 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { EuropePmcSearchResponseSchema } from '@/services/europe-pmc/types.js';
 import { bunMarkdown, readCommonMark, renderedText, textBlocks } from '../../../_helpers.js';
+import {
+  LITE_BODY,
+  MED9500320_NOTICES,
+  MED39624286_NOTICES,
+  MED42085213_NOTICES,
+  NO_ID_BODY,
+  NOTICES_BODY,
+  recordedHit,
+  recordedHits,
+} from '../../../services/europe-pmc/_notice-fixtures.js';
 import {
   MED32134616_BOOKSHELF,
   MED42000234_CORE,
@@ -1519,13 +1530,13 @@ describe('pubmedEuropepmcSearchTool page-size clamp (#232)', () => {
     expect(contractText(result)).toContain('(final page)');
   });
 
+  const EMPTY_IN_DEFAULT_SOURCES =
+    'No results matched your Europe PMC query in the default sources (MED, PMC, PPR). Pass `sources` to search PAT or AGR records, broaden the query, or run pubmed_spell_check on the term.';
+  const EMPTY_IN_CALLER_SOURCES =
+    'No results matched your Europe PMC query. Try broadening the query, removing source filters, or running pubmed_spell_check on the term.';
+
   it.each([
-    [
-      'empty-result',
-      page(0, [], 'q'),
-      {},
-      'No results matched your Europe PMC query. Try broadening the query, removing source filters, or running pubmed_spell_check on the term.',
-    ],
+    ['empty-result', page(0, [], 'q'), {}, EMPTY_IN_DEFAULT_SOURCES],
     [
       'date-sort',
       page(5, hits(5), 'q'),
@@ -1542,6 +1553,34 @@ describe('pubmedEuropepmcSearchTool page-size clamp (#232)', () => {
     });
 
     expect(noticeOf(result)).toBe(`${CLAMPED} ${sentence}`);
+  });
+
+  /**
+   * An empty search the default `sources` filter scoped names those sources and
+   * the parameter that widens it — `SRC:AGR AND wheat` matches nothing under
+   * MED, PMC, and PPR — and never blames a source filter the caller did not set.
+   * A caller who did set `sources` keeps the advice to remove it.
+   */
+  it.each([
+    ['no `sources`, naming the default sources', {}, EMPTY_IN_DEFAULT_SOURCES],
+    [
+      'explicit `sources`, even the default three',
+      { sources: ['MED', 'PMC', 'PPR'] },
+      EMPTY_IN_CALLER_SOURCES,
+    ],
+    ['explicit `sources`', { sources: ['AGR'] }, EMPTY_IN_CALLER_SOURCES],
+  ])('words the empty-result notice for %s on both surfaces', async (_label, args, notice) => {
+    mockSearch.mockResolvedValue(
+      page(0, [], '(SRC:AGR AND wheat) AND (SRC:"MED" OR SRC:"PMC" OR SRC:"PPR")'),
+    );
+
+    const result = await runToolContract(pubmedEuropepmcSearchTool, {
+      query: 'SRC:AGR AND wheat',
+      ...args,
+    });
+
+    expect(noticeOf(result)).toBe(notice);
+    expect(contractText(result)).toContain(`> ${notice}`);
   });
 
   it('sends the same request with no notice at the cap itself', async () => {
@@ -1604,7 +1643,7 @@ describe('pubmedEuropepmcSearchTool preprint server and version links (#328)', (
     expect(text).not.toMatch(/Preprint (of|in)/);
   });
 
-  it('gives a MED Bookshelf record no server, and relays no erratum or retraction link', async () => {
+  it('gives a MED Bookshelf record no server, and an erratum or retraction link no versionLinks entry', async () => {
     mockSearch.mockResolvedValue(page(2, [MED32134616_BOOKSHELF, MED42000234_CORE], 'q'));
     const result = await runToolContract(pubmedEuropepmcSearchTool, { query: 'q' });
 
@@ -1613,9 +1652,12 @@ describe('pubmedEuropepmcSearchTool preprint server and version links (#328)', (
       expect('preprintServer' in hit).toBe(false);
       expect('versionLinks' in hit).toBe(false);
     }
+    // Its two `Retraction in` links are notices (#333); its `Erratum for`, which
+    // makes the record itself a notice, is neither.
+    expect(hits[1]?.notices?.map((n) => n.epmcId)).toEqual(['42315454', '42527287']);
     const text = contractText(result);
     expect(text).not.toContain('University of Washington');
-    expect(text).not.toMatch(/Preprint|Erratum|Retraction|41775206|42315454/);
+    expect(text).not.toMatch(/Preprint|Erratum|41775206/);
   });
 
   it('renders every field of each link, escaped as prose, after the identifiers', () => {
@@ -1680,7 +1722,362 @@ describe('pubmedEuropepmcSearchTool preprint server and version links (#328)', (
     );
     expect(shape.versionLinks.description).toMatch(/absent on `lite` results/);
     const resultType = pubmedEuropepmcSearchTool.input.shape.resultType.description;
-    expect(resultType).toMatch(/no abstract, license, or `versionLinks`/);
+    expect(resultType).toMatch(/no abstract, license, `versionLinks`, or `notices`/);
     expect(resultType).toMatch(/`preprintServer`/);
+  });
+});
+
+/**
+ * The reader is tabled at its own seam (`tests/services/europe-pmc/types.test.ts`)
+ * and run on the recorded bodies through the real service in
+ * `europepmc-search-failures.test.ts`; the notice block both tools open a record
+ * with is tabled here, through `format()`. (#333)
+ */
+describe('pubmedEuropepmcSearchTool notices (#333)', () => {
+  beforeEach(() => {
+    mockSearch.mockReset();
+    mockGetEpmc.mockReset();
+    mockGetEpmc.mockReturnValue({ search: mockSearch });
+  });
+
+  /** A hit's lines from its heading through its URL, as `content[]` lays them out. */
+  const hitLines = (text: string, heading: string) => {
+    const lines = text.split('\n');
+    const from = lines.indexOf(`#### ${heading}`);
+    const to = lines.findIndex((line, i) => i > from && line.startsWith('**URL:**'));
+    return lines.slice(from, to + 1);
+  };
+
+  /** Every kind of entry that is not a notice, beside a preprint link. */
+  const EXCLUDED_ONLY = {
+    id: '16225413',
+    source: 'MED',
+    pmid: '16225413',
+    title: 'Duplicate report.',
+    commentCorrectionList: {
+      commentCorrection: [
+        { source: 'MED', id: '16796534', reference: 'J X. 2006;1:2.', type: 'Republished in' },
+        { source: 'MED', id: '1', reference: 'Lancet. 2026', type: 'Comment in' },
+        { source: 'MED', id: '2', reference: 'BMJ. 2026', type: 'Erratum for' },
+        { source: 'MED', id: '3', type: 'ErratumFor' },
+        { source: 'MED', id: '4', type: 'Retraction of' },
+        { source: 'MED', id: '5', type: 'Expression of concern for' },
+        { source: 'MED', id: '6', type: 'Update of' },
+        { source: 'PPR', id: 'PPR9', type: 'Preprint in', note: 'CrossRef Pre-print loader' },
+      ],
+    },
+  };
+
+  it('returns a record whose list holds no notice exactly as before, on both surfaces', async () => {
+    mockSearch.mockResolvedValue(page(1, [EXCLUDED_ONLY], 'q'));
+    const result = await runToolContract(pubmedEuropepmcSearchTool, { query: 'q' });
+
+    expect(result.structuredContent).toMatchObject({
+      hits: [
+        {
+          source: 'MED',
+          epmcId: '16225413',
+          title: 'Duplicate report.',
+          pmid: '16225413',
+          versionLinks: [
+            {
+              type: 'Preprint in',
+              source: 'PPR',
+              epmcId: 'PPR9',
+              note: 'CrossRef Pre-print loader',
+            },
+          ],
+          epmcUrl: 'https://europepmc.org/article/MED/16225413',
+        },
+      ],
+    });
+    const [hit] = (result.structuredContent as { hits: object[] }).hits;
+    expect(Object.keys(hit ?? {})).toEqual([
+      'source',
+      'epmcId',
+      'title',
+      'pmid',
+      'versionLinks',
+      'epmcUrl',
+    ]);
+    expect(hitLines(contractText(result), 'Duplicate report.')).toEqual([
+      '#### Duplicate report.',
+      '**Source:** MED | **EPMC ID:** 16225413',
+      '**PMID:** 16225413',
+      '**Preprint in:** `PPR/PPR9` — Note: CrossRef Pre-print loader',
+      '**URL:** <https://europepmc.org/article/MED/16225413>',
+    ]);
+  });
+
+  it('opens a retracted record with the Europe PMC banner and its entries, on both surfaces', async () => {
+    const hit = recordedHit(NOTICES_BODY, '9500320');
+    mockSearch.mockResolvedValue(page(1, [hit], 'q'));
+    const result = await runToolContract(pubmedEuropepmcSearchTool, { query: 'q' });
+
+    const { hits } = pubmedEuropepmcSearchTool.output.parse(result.structuredContent);
+    expect(hits[0]?.notices).toEqual(MED9500320_NOTICES);
+    expect('versionLinks' in (hits[0] ?? {})).toBe(false);
+
+    const text = contractText(result);
+    const lines = hitLines(
+      text,
+      'Ileal-lymphoid-nodular hyperplasia, non-specific colitis, and pervasive developmental disorder in children.',
+    );
+    expect(lines.slice(1, 6)).toEqual([
+      '**Retracted:** Europe PMC links a retraction notice to this article.',
+      '- **RetractionIn:** `MED/15016483` — Lancet. 2004 Mar 6;363(9411):750. doi: 10.1016/S0140-6736(04)15715-2',
+      '- **RetractionIn:** `MED/20137807` — Lancet. 2010 Feb 6;375(9713):445. doi: 10.1016/S0140-6736(10)60175-4',
+      '- **ExpressionOfConcernIn:** `MED/21971344` — Eur J Gastroenterol Hepatol. 2011 Nov;23(11):1082. doi: 10.1097/MEG.0b013e328349d184',
+      '',
+    ]);
+    expect(lines[6]).toBe('**Source:** MED | **EPMC ID:** 9500320');
+    // None of the 26 `Comment in` entries reaches either surface.
+    expect(text).not.toMatch(/Comment|9500313|15016482/);
+    expect(JSON.stringify(result.structuredContent)).not.toMatch(/Comment|9500313|15016482/);
+  });
+
+  it('opens a corrected record with the plain heading, and no retraction warning', async () => {
+    mockSearch.mockResolvedValue(page(1, [recordedHit(NOTICES_BODY, '39624286')], 'q'));
+    const result = await runToolContract(pubmedEuropepmcSearchTool, { query: 'q' });
+
+    const { hits } = pubmedEuropepmcSearchTool.output.parse(result.structuredContent);
+    expect(hits[0]?.notices).toEqual(MED39624286_NOTICES);
+    const text = contractText(result);
+    expect(text).toContain(
+      '\n**Notices:**\n- **ErratumIn:** `MED/41216527` — Heliyon. 2025 Jun 30;11(12):e43572. doi: 10.1016/j.heliyon.2025.e43572.\n\n**Source:** MED | **EPMC ID:** 39624286\n',
+    );
+    expect(text).not.toContain('**Retracted:**');
+  });
+
+  it('returns an entry with no linked record without an epmcId, naming its source', async () => {
+    mockSearch.mockResolvedValue(page(1, [recordedHit(NO_ID_BODY, '42085213')], 'q'));
+    const result = await runToolContract(pubmedEuropepmcSearchTool, { query: 'q' });
+
+    const { hits } = pubmedEuropepmcSearchTool.output.parse(result.structuredContent);
+    expect(hits[0]?.notices).toEqual(MED42085213_NOTICES);
+    expect('epmcId' in (hits[0]?.notices?.[0] ?? {})).toBe(false);
+    expect(contractText(result)).toContain(
+      '\n**Retracted:** Europe PMC links a retraction notice to this article.\n- **RetractionIn:** MED (no linked record) — 10.1093/ajrccm/aamag106\n\n**Source:** MED',
+    );
+  });
+
+  it('returns no notices on a lite page', async () => {
+    mockSearch.mockResolvedValue(page(35989, recordedHits(LITE_BODY), 'q'));
+    const result = await runToolContract(pubmedEuropepmcSearchTool, {
+      query: 'q',
+      resultType: 'lite',
+    });
+
+    const { hits } = pubmedEuropepmcSearchTool.output.parse(result.structuredContent);
+    expect(hits).toHaveLength(3);
+    expect(hits.filter((h) => 'notices' in h)).toEqual([]);
+    expect(contractText(result)).not.toMatch(/\*\*(Retracted|Notices):\*\*|RetractionIn/);
+  });
+
+  /** One `content[]` hit for a set of notices, through `format()`. */
+  const renderNotices = (notices: unknown[]) =>
+    textBlocks(
+      pubmedEuropepmcSearchTool.format!(
+        pubmedEuropepmcSearchTool.output.parse({
+          hits: [
+            {
+              source: 'MED',
+              epmcId: '7',
+              title: 'Record',
+              notices,
+              epmcUrl: 'https://europepmc.org/article/MED/7',
+            },
+          ],
+          cursorMark: '*',
+          searchUrl: 'https://europepmc.org/search?query=x',
+          totalCount: 1,
+        }),
+      ),
+    )[0]?.text ?? '';
+
+  it.each<[string, object[], string[]]>([
+    [
+      'a retraction-and-republication alone, under the retraction warning',
+      [{ type: 'RetractedandRepublishedIn', source: 'MED', epmcId: '2' }],
+      [
+        '**Retracted:** Europe PMC links a retraction notice to this article.',
+        '- **RetractedandRepublishedIn:** `MED/2`',
+      ],
+    ],
+    [
+      'an expression of concern and an erratum, under the plain heading',
+      [
+        { type: 'ExpressionOfConcernIn', source: 'MED', epmcId: '3', reference: 'J. 2026' },
+        { type: 'CorrectedandRepublishedIn', source: 'MED', epmcId: '4' },
+      ],
+      [
+        '**Notices:**',
+        '- **ExpressionOfConcernIn:** `MED/3` — J. 2026',
+        '- **CorrectedandRepublishedIn:** `MED/4`',
+      ],
+    ],
+    [
+      "an entry's note after its reference, and one with no linked record and nothing else",
+      [
+        { type: 'ErratumIn', source: 'MED', epmcId: '5', reference: 'J. 2026', note: 'Fixed.' },
+        { type: 'RetractionIn', source: 'MED' },
+      ],
+      [
+        '**Retracted:** Europe PMC links a retraction notice to this article.',
+        '- **ErratumIn:** `MED/5` — J. 2026 — Note: Fixed.',
+        '- **RetractionIn:** MED (no linked record)',
+      ],
+    ],
+  ])('renders %s, then a blank line before the identifiers', (_label, notices, expected) => {
+    const lines = hitLines(renderNotices(notices), 'Record');
+    expect(lines.slice(1, expected.length + 1)).toEqual(expected);
+    expect(lines.slice(expected.length + 1, expected.length + 3)).toEqual([
+      '',
+      '**Source:** MED | **EPMC ID:** 7',
+    ]);
+  });
+
+  it('escapes each upstream value as prose and keeps the identifiers their own paragraph', () => {
+    const text = renderNotices([
+      {
+        type: 'ErratumIn',
+        source: 'MED',
+        epmcId: 'a_b_',
+        reference: 'J *Biol* Chem. 2026;1(2):3 <b>x</b>',
+        note: 'Table `2` corrected_',
+      },
+      { type: 'RetractionIn', source: 'M*D', reference: '10.1/_x_' },
+    ]);
+
+    // Read back as plain text: no value opens emphasis, code, or HTML, and the
+    // identifiers stay a paragraph of their own rather than the last item's.
+    expect(readCommonMark(text.slice(text.indexOf('**Retracted:**')))).toBe(
+      [
+        '⟨strong⟩Retracted:⟨/strong⟩ Europe PMC links a retraction notice to this article.',
+        '⟨bullet_list_open⟩',
+        '⟨list_item_open⟩',
+        '⟨strong⟩ErratumIn:⟨/strong⟩ ⟨code_inline:MED/a_b_⟩ — J *Biol* Chem. 2026;1(2):3 <b>x</b> — Note: Table `2` corrected_',
+        '⟨list_item_close⟩',
+        '⟨list_item_open⟩',
+        '⟨strong⟩RetractionIn:⟨/strong⟩ M*D (no linked record) — 10.1/_x_',
+        '⟨list_item_close⟩',
+        '⟨bullet_list_close⟩',
+        '⟨strong⟩Source:⟨/strong⟩ MED | ⟨strong⟩EPMC ID:⟨/strong⟩ 7\n⟨strong⟩URL:⟨/strong⟩ ⟨a href=https://europepmc.org/article/MED/7⟩https://europepmc.org/article/MED/7⟨/a⟩',
+      ].join('\n\n'),
+    );
+  });
+
+  it('describes the five types, a notice with no linked record, `core` only, and the order', () => {
+    const shape = pubmedEuropepmcSearchTool.output.shape.hits.element.shape;
+    const description = shape.notices.description ?? '';
+    for (const type of [
+      'RetractionIn',
+      'RetractedandRepublishedIn',
+      'ExpressionOfConcernIn',
+      'ErratumIn',
+      'CorrectedandRepublishedIn',
+    ]) {
+      expect(description).toContain(type);
+    }
+    expect(description).toMatch(/`resultType: "core"` only — absent on `lite` results/);
+    // Europe PMC links notices on `MED` records; on another source absence settles nothing.
+    expect(description).toMatch(
+      /Absent when Europe PMC links none: it records these links on `MED` records, so absence on a hit from any other source does not show the hit has none\.$/,
+    );
+    expect(description).toMatch(/Europe PMC's order/);
+    const entry = shape.notices.unwrap().element.shape;
+    expect(entry.epmcId.description).toMatch(/Absent when Europe PMC links no record/);
+    expect(entry.type.options).toEqual([
+      'RetractionIn',
+      'RetractedandRepublishedIn',
+      'ExpressionOfConcernIn',
+      'ErratumIn',
+      'CorrectedandRepublishedIn',
+    ]);
+  });
+});
+
+/**
+ * A hit Europe PMC sends with `null` in its optional fields comes back as the
+ * same hit without them, on both surfaces: the boundary schema reads each `null`
+ * as absent, so none reaches the output. (#334)
+ */
+describe('pubmedEuropepmcSearchTool null fields (#334)', () => {
+  beforeEach(() => {
+    mockSearch.mockReset();
+    mockGetEpmc.mockReset();
+    mockGetEpmc.mockReturnValue({ search: mockSearch });
+  });
+
+  /** One hit as the service hands it on, parsed by the boundary schema. */
+  const parsedHit = (hit: Record<string, unknown>) =>
+    [
+      EuropePmcSearchResponseSchema.parse({ hitCount: 1, resultList: { result: [hit] } }).resultList
+        ?.result,
+    ].flat()[0];
+
+  const BARE = { id: 'PPR9', source: 'PPR' };
+  const RETRACTION = { type: 'Retraction in', source: 'MED' };
+
+  it.each([
+    [
+      'top-level',
+      {
+        ...BARE,
+        pmid: null,
+        pmcid: null,
+        doi: null,
+        title: null,
+        authorString: null,
+        journalTitle: null,
+        abstractText: null,
+        pubYear: null,
+        firstPublicationDate: null,
+        license: null,
+        isOpenAccess: null,
+        citedByCount: null,
+        fullTextIdList: null,
+        bookOrReportDetails: null,
+        journalInfo: null,
+        commentCorrectionList: null,
+      },
+      BARE,
+    ],
+    [
+      'nested',
+      {
+        ...BARE,
+        fullTextIdList: { fullTextId: null },
+        bookOrReportDetails: { publisher: null },
+        journalInfo: { journal: { medlineAbbreviation: null, title: null } },
+        commentCorrectionList: {
+          commentCorrection: [{ ...RETRACTION, id: null, reference: null, note: null }],
+        },
+      },
+      { ...BARE, commentCorrectionList: { commentCorrection: [RETRACTION] } },
+    ],
+  ])('returns a hit with %s null fields as the hit without them', async (_label, sent, absent) => {
+    mockSearch
+      .mockResolvedValueOnce(page(1, [parsedHit(sent)], 'q'))
+      .mockResolvedValueOnce(page(1, [parsedHit(absent)], 'q'));
+
+    const nulled = await runToolContract(pubmedEuropepmcSearchTool, { query: 'q' });
+    const expected = await runToolContract(pubmedEuropepmcSearchTool, { query: 'q' });
+
+    expect(nulled.structuredContent).toStrictEqual(expected.structuredContent);
+    expect(contractText(nulled)).toBe(contractText(expected));
+    expect(JSON.stringify(nulled.structuredContent)).not.toContain('null');
+  });
+
+  it('reports no open-access status, DOI, or title when Europe PMC sends each as null', async () => {
+    mockSearch.mockResolvedValue(
+      page(1, [parsedHit({ ...BARE, doi: null, isOpenAccess: null, title: null })], 'q'),
+    );
+
+    const result = await runToolContract(pubmedEuropepmcSearchTool, { query: 'q' });
+
+    expect((result.structuredContent as { hits: unknown[] }).hits).toStrictEqual([
+      { source: 'PPR', epmcId: 'PPR9', epmcUrl: 'https://europepmc.org/article/PPR/PPR9' },
+    ]);
   });
 });

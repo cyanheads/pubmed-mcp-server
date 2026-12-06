@@ -8,7 +8,8 @@
  * tool's outage recovery, Europe PMC's empty `{ version }` envelope, a sort it
  * refuses, the single-source query the search sends, and a 503 on a
  * caller-supplied `cursorMark` — and, on a served page, the preprint server and
- * version links Europe PMC sends (#328).
+ * version links Europe PMC sends (#328) and the retraction, erratum, and
+ * expression-of-concern notices of the recorded bodies (#333).
  * @module tests/mcp-server/tools/definitions/europepmc-search-failures.test
  */
 
@@ -19,6 +20,19 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { EUROPEPMC_SERVICE_ERRORS } from '@/services/error-contracts.js';
 import { readCommonMark, textBlocks } from '../../../_helpers.js';
+import {
+  LITE_BODY,
+  MED9500320_NOTICES,
+  MED31844417_NOTICES,
+  MED35536057_NOTICES,
+  MED39624286_NOTICES,
+  MED42085213_NOTICES,
+  MED42382811_NOTICES,
+  NO_ID_BODY,
+  NOTICES_BODY,
+  PMC_LOOKUP_BODY,
+  recordedSearchBody,
+} from '../../../services/europe-pmc/_notice-fixtures.js';
 import {
   MED43044327_CORE,
   MED43044327_LINK,
@@ -948,5 +962,107 @@ describe('preprint server and version links on a served page (#328)', () => {
     const text = allText(result);
     expect(text).toContain('\n**Preprint server:** bioRxiv\n');
     expect(text).not.toMatch(/Preprint (of|in)/);
+  });
+});
+
+/**
+ * The recorded Europe PMC bodies through the real service, its schema parse
+ * included, to both output surfaces: a five-record `core` page, the lookup of a
+ * record whose only entry has no `id`, and a `PMC` lookup answered by the `MED`
+ * record. The reader and the notice block are tabled at their own seams. (#333)
+ */
+describe('notices on a served page (#333)', () => {
+  const served = (name: string): Reply => ({
+    status: 200,
+    body: JSON.parse(recordedSearchBody(name)),
+  });
+  const RETRACTED = '**Retracted:** Europe PMC links a retraction notice to this article.';
+
+  it('pubmed_europepmc_search returns every record’s notices from a core page on both paths', async () => {
+    stubFetch([served(NOTICES_BODY)]);
+    const result = await search({
+      query:
+        '(EXT_ID:35536057 OR EXT_ID:39624286 OR EXT_ID:9500320 OR EXT_ID:42382811 OR EXT_ID:31844417) AND SRC:MED',
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(sentParams()[0]?.get('resultType')).toBe('core');
+    const { hits } = result.structuredContent as {
+      hits: Array<{ epmcId: string; notices?: unknown[]; versionLinks?: unknown[] }>;
+    };
+    expect(hits.map((h) => [h.epmcId, h.notices])).toEqual([
+      ['42382811', MED42382811_NOTICES],
+      ['39624286', MED39624286_NOTICES],
+      ['35536057', MED35536057_NOTICES],
+      ['31844417', MED31844417_NOTICES],
+      ['9500320', MED9500320_NOTICES],
+    ]);
+    expect(hits.filter((h) => 'versionLinks' in h)).toEqual([]);
+
+    const text = allText(result);
+    // One opening line per record: a warning on the three retracted records.
+    expect(text.match(/^\*\*(Retracted|Notices):\*\*.*$/gm)).toEqual([
+      '**Notices:**',
+      '**Notices:**',
+      RETRACTED,
+      RETRACTED,
+      RETRACTED,
+    ]);
+    expect(text.match(/^- \*\*[A-Za-z]+:\*\* `MED\/\d+`/gm)).toEqual([
+      '- **ErratumIn:** `MED/42577679`',
+      '- **ErratumIn:** `MED/41216527`',
+      '- **RetractionIn:** `MED/36511727`',
+      '- **RetractedandRepublishedIn:** `MED/36942972`',
+      '- **RetractionIn:** `MED/40251503`',
+      '- **RetractionIn:** `MED/15016483`',
+      '- **RetractionIn:** `MED/20137807`',
+      '- **ExpressionOfConcernIn:** `MED/21971344`',
+    ]);
+    expect(text).not.toMatch(/Republished in|Comment in|42577755/);
+  });
+
+  it('pubmed_europepmc_fetch returns MED/42085213’s notice with no epmcId on both paths', async () => {
+    stubFetch([served(NO_ID_BODY)]);
+    const result = await runToolContract(pubmedEuropepmcFetchTool, {
+      records: [{ source: 'MED', epmcId: '42085213' }],
+    });
+
+    expect(result.isError).toBeFalsy();
+    const { records } = result.structuredContent as { records: Array<{ notices?: unknown[] }> };
+    expect(records.map((r) => r.notices)).toEqual([MED42085213_NOTICES]);
+    expect(allText(result)).toContain(
+      `\n${RETRACTED}\n- **RetractionIn:** MED (no linked record) — 10.1093/ajrccm/aamag106\n\n**Source:** MED | **EPMC ID:** 42085213\n`,
+    );
+  });
+
+  it('pubmed_europepmc_fetch answers PMC/PMC6894134 with MED 31844417 and its retraction', async () => {
+    stubFetch([served(PMC_LOOKUP_BODY)]);
+    const result = await runToolContract(pubmedEuropepmcFetchTool, {
+      records: [{ source: 'PMC', epmcId: 'PMC6894134' }],
+    });
+
+    expect(result.isError).toBeFalsy();
+    const structured = result.structuredContent as {
+      records: Array<{ source: string; epmcId: string; notices?: unknown[] }>;
+      notFound?: unknown[];
+    };
+    expect(structured.notFound).toBeUndefined();
+    expect(structured.records.map((r) => [r.source, r.epmcId, r.notices])).toEqual([
+      ['MED', '31844417', MED31844417_NOTICES],
+    ]);
+    expect(allText(result)).toContain(
+      `\n${RETRACTED}\n- **RetractionIn:** \`MED/40251503\` — Cell Mol Biol Lett. 2025 Apr 18;30(1):51. doi: 10.1186/s11658-025-00729-3.\n\n**Source:** MED | **EPMC ID:** 31844417\n`,
+    );
+  });
+
+  it('pubmed_europepmc_search returns no notices from the recorded lite page', async () => {
+    stubFetch([served(LITE_BODY)]);
+    const result = await search({ query: 'PUB_TYPE:"Retracted Publication"', resultType: 'lite' });
+
+    expect(result.isError).toBeFalsy();
+    const { hits } = result.structuredContent as { hits: object[] };
+    expect(hits).toHaveLength(3);
+    expect(hits.filter((h) => 'notices' in h)).toEqual([]);
+    expect(allText(result)).not.toMatch(/\*\*(Retracted|Notices):\*\*/);
   });
 });
