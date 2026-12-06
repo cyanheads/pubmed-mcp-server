@@ -14,7 +14,7 @@ import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mc
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getServerConfig } from '@/config/server-config.js';
-import type { IciteRecord } from '@/services/icite/types.js';
+import type { IciteCitedBy, IciteRecord } from '@/services/icite/types.js';
 import type { ParsedBriefSummary } from '@/services/ncbi/types.js';
 
 import { readCommonMark, textBlocks } from '../../../_helpers.js';
@@ -56,8 +56,16 @@ const mockIciteFetchRecords = vi.fn(
   (_pmids: readonly string[]): Promise<IciteRecord[]> => Promise.resolve([]),
 );
 
+/** iCite's `cited_by` list: no record, so a `cited_by` case rests on ELink and the fallbacks. */
+const mockIciteFetchCitedBy = vi.fn(
+  (): Promise<IciteCitedBy> => Promise.resolve({ kind: 'no_record' }),
+);
+
 vi.mock('@/services/icite/icite-service.js', () => ({
-  getIciteService: () => ({ fetchRecords: mockIciteFetchRecords }),
+  getIciteService: () => ({
+    fetchRecords: mockIciteFetchRecords,
+    fetchCitedBy: mockIciteFetchCitedBy,
+  }),
 }));
 vi.mock('@/services/ncbi/ncbi-service.js', () => ({
   getNcbiService: () => mockGetNcbiService(),

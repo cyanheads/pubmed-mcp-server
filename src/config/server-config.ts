@@ -72,7 +72,9 @@ const ServerConfigSchema = z.object({
     .min(0)
     .max(10)
     .default(3)
-    .describe('Max retry attempts for failed Europe PMC, OpenAlex, and iCite requests'),
+    .describe(
+      'Max retry attempts for failed Europe PMC, OpenAlex, and iCite requests; the iCite request behind pubmed_find_related cited_by makes at most one',
+    ),
   europepmcTimeoutMs: z.coerce
     .number()
     .min(1000)

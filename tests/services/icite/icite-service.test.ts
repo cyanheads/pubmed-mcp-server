@@ -23,6 +23,7 @@ import {
   pubsFrom,
   SAMPLE_ROWS,
   sampleRow,
+  stallingAfterHeaders,
   stubIciteFetch,
 } from './_icite-fixtures.js';
 
@@ -407,6 +408,20 @@ describe('failures and retries', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it('runs the whole ladder on a body that stalls after its 200 headers, ending at the total deadline', async () => {
+    const fetchMock = stubIciteFetch(stallingAfterHeaders);
+    const start = Date.now();
+    const error = await settle(makeService(3).fetchRecords(['23456789'], createMockContext()));
+
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.Timeout,
+      data: { reason: 'icite_deadline_exceeded', deadlineMs: ICITE_DEADLINE_MS },
+    });
+    expect(Date.now() - start).toBe(ICITE_DEADLINE_MS);
+    // The per-request timeout covers the body: each stalled read ends at 20 s.
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
   /**
    * The tool call's deadline, passed down beside the caller's signal: the call runs
    * under it or under iCite's own deadline, whichever leaves less time, and an
@@ -640,6 +655,249 @@ describe('failures and retries', () => {
       expect(starts).toEqual([0, 6_000]);
       expect(Date.now() - t0).toBe(11_000);
     });
+  });
+});
+
+/**
+ * The citing-list request behind `pubmed_find_related` `cited_by` (#339). Rows
+ * 10000001 and 43055705 are live `/pubs` answers under its `fl` list
+ * (2026-12-05): a scored record with ten citers, and a 2026 record iCite counts
+ * no citations for, whose `cited_by` it leaves null.
+ */
+describe('fetchCitedBy', () => {
+  const ROW_10000001 = {
+    _id: '10000001',
+    pmid: 10000001,
+    citation_count: 10,
+    cited_by: [
+      39530364, 10007509, 32728238, 9913185, 21231188, 9054356, 9977700, 27897145, 38681681,
+      36781905,
+    ],
+  };
+  const ROW_43055705 = { _id: '43055705', pmid: 43055705, citation_count: 0, cited_by: null };
+
+  const answering = (row: Record<string, unknown>) =>
+    stubIciteFetch(pubsFrom(new Map([[String(row.pmid), row]])));
+  const citedBy = (pmid: string, signal = new AbortController().signal) =>
+    makeService().fetchCitedBy(pmid, createMockContext(), signal);
+
+  it('sends one GET to /api/pubs for the PMID with its own fl list, leaving the metrics list as it was', async () => {
+    const fetchMock = answering(ROW_10000001);
+    await citedBy('10000001');
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const url = fetchedUrl(fetchMock);
+    expect(`${url.origin}${url.pathname}`).toBe('https://icite.od.nih.gov/api/pubs');
+    expect(url.searchParams.get('pmids')).toBe('10000001');
+    expect(url.searchParams.get('fl')).toBe('pmid,citation_count,cited_by');
+    expect([...url.searchParams.keys()]).toEqual(['pmids', 'fl']);
+  });
+
+  it('lists every citing PMID as a number, in the order iCite sends them', async () => {
+    answering(ROW_10000001);
+    expect(await citedBy('10000001')).toEqual({ kind: 'listed', pmids: ROW_10000001.cited_by });
+  });
+
+  it('reads a digit-string entry as the PMID it spells', async () => {
+    answering({ ...ROW_10000001, cited_by: [39530364, '10007509'] });
+    expect(await citedBy('10000001')).toEqual({ kind: 'listed', pmids: [39530364, 10007509] });
+  });
+
+  it('reads a null cited_by beside citation_count 0 as a record with no citers', async () => {
+    answering(ROW_43055705);
+    expect(await citedBy('43055705')).toEqual({ kind: 'listed', pmids: [] });
+  });
+
+  it.each([
+    ['a nonzero citation_count', { citation_count: 5 }],
+    ['a null citation_count', { citation_count: null }],
+    ['no citation_count', { citation_count: undefined }],
+  ])('leaves the citers unknown when cited_by is null beside %s', async (_label, count) => {
+    answering({ ...ROW_43055705, ...count });
+    expect(await citedBy('43055705')).toEqual({ kind: 'unlisted' });
+  });
+
+  it.each([
+    ['a null entry', [39530364, null]],
+    ['a zero', [39530364, 0]],
+    ['a fraction', [39530364, 1.5]],
+    ['a negative number', [39530364, -5]],
+    ['a number past the PMID ceiling', [39530364, 1_000_000_001]],
+    ['a zero-padded string', [39530364, '010007509']],
+    ['an object', [39530364, { pmid: 10007509 }]],
+    ['a string, not a list', '39530364,10007509'],
+    ['an object, not a list', { 0: 39530364 }],
+  ])(
+    'leaves the citers unknown, never partly listed, when cited_by holds %s',
+    async (_label, list) => {
+      answering({ ...ROW_10000001, cited_by: list });
+      expect(await citedBy('10000001')).toEqual({ kind: 'unlisted' });
+    },
+  );
+
+  it('answers no_record for a PMID absent from iCite’s data', async () => {
+    const fetchMock = stubIciteFetch(() => jsonResponse({ data: [] }));
+    expect(await citedBy('999999999')).toEqual({ kind: 'no_record' });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it.each(['0', '1000000001', '99999999999999999999'])(
+    'answers no_record for %s, a PMID iCite cannot be sent, without a request',
+    async (pmid) => {
+      const fetchMock = stubIciteFetch();
+      expect(await citedBy(pmid)).toEqual({ kind: 'no_record' });
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it('fails as a non-retryable icite_unrequested_record, without retrying, on a record for another PMID', async () => {
+    const fetchMock = stubIciteFetch(() => jsonResponse({ data: [ROW_43055705] }));
+    const error = await makeService(3)
+      .fetchCitedBy('10000001', createMockContext(), new AbortController().signal)
+      .catch((e: unknown) => e);
+
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      data: { reason: 'icite_unrequested_record', retryable: false, unrequestedPmid: '43055705' },
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  /**
+   * A status the retry ladder never repeats keeps the code `fetchWithTimeout` maps it
+   * to, with no service reason stamped: the tool records it as `unclassified_error`
+   * and offers no retry.
+   */
+  it.each([
+    ['403', 403, JsonRpcErrorCode.Forbidden],
+    ['404', 404, JsonRpcErrorCode.NotFound],
+    ['422', 422, JsonRpcErrorCode.ValidationError],
+  ] as const)(
+    'fails at once on an HTTP %s with its mapped code and no reason, sending one request',
+    async (_label, status, code) => {
+      const fetchMock = stubIciteFetch(() => new Response('refused', { status }));
+      const error = await makeService(3)
+        .fetchCitedBy('10000001', createMockContext(), new AbortController().signal)
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(McpError);
+      expect((error as McpError).code).toBe(code);
+      expect((error as McpError).data).toMatchObject({ status });
+      expect((error as McpError).data?.reason).toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  describe('under the shared retry ladder', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    async function settle(call: Promise<unknown>): Promise<unknown> {
+      const outcome = call.then(
+        () => {
+          throw new Error('expected the call to fail');
+        },
+        (error: unknown) => error,
+      );
+      await vi.runAllTimersAsync();
+      return outcome;
+    }
+
+    /**
+     * `pubmed_find_related` waits for this list beside ELink's, so a degraded iCite
+     * gets one retry here however many the metrics request is built for.
+     */
+    it('retries an HTTP 5xx once, though built for more, and reports it as icite_unreachable', async () => {
+      const fetchMock = stubIciteFetch(() => new Response('upstream down', { status: 503 }));
+      const start = Date.now();
+      const error = await settle(
+        makeService(3).fetchCitedBy('10000001', createMockContext(), new AbortController().signal),
+      );
+
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        data: { reason: 'icite_unreachable', retryAttempts: 2, status: 503 },
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      // The one 1 s backoff (jitter pinned to its midpoint).
+      expect(Date.now() - start).toBe(1_000);
+    });
+
+    it('makes no retry when the service is built for none', async () => {
+      const fetchMock = stubIciteFetch(() => new Response('upstream down', { status: 503 }));
+      const error = await settle(
+        makeService(0).fetchCitedBy('10000001', createMockContext(), new AbortController().signal),
+      );
+
+      expect(error).toMatchObject({ data: { reason: 'icite_unreachable', retryAttempts: 1 } });
+      expect(fetchMock).toHaveBeenCalledOnce();
+    });
+
+    it('times out a body that stalls after its 200 headers on both of its attempts, as icite_timed_out', async () => {
+      const fetchMock = stubIciteFetch(stallingAfterHeaders);
+      const start = Date.now();
+      const error = await settle(
+        makeService(3).fetchCitedBy('10000001', createMockContext(), new AbortController().signal),
+      );
+
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.Timeout,
+        data: { reason: 'icite_timed_out', retryAttempts: 2 },
+      });
+      // Two 20 s per-request timeouts, each cutting a stalled body read, and the 1 s backoff.
+      expect(Date.now() - start).toBe(41_000);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('settles a stalled upstream at the time the tool call’s deadline leaves, as icite_deadline_exceeded', async () => {
+      stubIciteFetch(hangingUntilAborted);
+      const start = Date.now();
+      const error = await settle(
+        makeService(3).fetchCitedBy('10000001', createMockContext(), new AbortController().signal, {
+          expiresAt: Date.now() + 25_000,
+          totalMs: 25_000,
+        }),
+      );
+
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.Timeout,
+        data: { reason: 'icite_deadline_exceeded', deadlineMs: 25_000 },
+      });
+      expect(Date.now() - start).toBe(25_000);
+    });
+
+    it('passes an abort of the signal it was handed through as a cancellation, not a deadline', async () => {
+      const controller = new AbortController();
+      const fetchMock = stubIciteFetch(hangingUntilAborted);
+      const call = makeService(3)
+        .fetchCitedBy('10000001', createMockContext(), controller.signal)
+        .catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(100);
+      controller.abort();
+      const error = await call;
+
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(error).toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
+      expect((error as McpError).data?.reason).toBeUndefined();
+    });
+  });
+
+  it('runs under the signal it was handed, not ctx.signal, which an aborted context does not cut short', async () => {
+    const aborted = new AbortController();
+    aborted.abort();
+    answering(ROW_10000001);
+    const result = await makeService().fetchCitedBy(
+      '10000001',
+      createMockContext({ signal: aborted.signal }),
+      new AbortController().signal,
+    );
+    expect(result).toEqual({ kind: 'listed', pmids: ROW_10000001.cited_by });
   });
 });
 

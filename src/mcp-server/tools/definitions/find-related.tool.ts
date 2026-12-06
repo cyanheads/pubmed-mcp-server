@@ -1,7 +1,16 @@
 /**
  * @fileoverview PubMed related articles tool — finds articles related to a
- * source article via a provider chain: NCBI ELink (primary) → Europe PMC →
- * OpenAlex. First success wins; results are never merged across sources.
+ * source article via a provider chain: the primary step → Europe PMC →
+ * OpenAlex. The primary step is NCBI ELink for `similar` and `references`; for
+ * `cited_by` it is NCBI ELink and NIH iCite asked at once, their citing lists
+ * merged into one, each PMID once and newest (largest PMID) first, and kept in
+ * a cache bounded by the bytes its lists hold so later pages of the same PMID
+ * send neither request (`_cited-by.ts`). Once ELink has answered, iCite gets a
+ * short grace more. When one of the two does not answer, the other serves with a
+ * notice naming it; the chain falls back only when neither has a list, or when
+ * ELink fails beside an iCite record of no citers, which cannot stand in for the
+ * citers only ELink lists. Past the primary step, first success wins and results
+ * are never merged across sources (#339).
  * Supports offset pagination on the returned window, sized by `maxResults`
  * (`limit` and `pageSize` accepted as aliases, and `relation` for
  * `relationship`); a `maxResults` past the per-call cap is served at the cap
@@ -23,7 +32,7 @@
  * @module src/mcp-server/tools/definitions/find-related.tool
  */
 
-import { tool, z } from '@cyanheads/mcp-ts-core';
+import { type Context, tool, z } from '@cyanheads/mcp-ts-core';
 import {
   configurationError,
   JsonRpcErrorCode,
@@ -37,8 +46,15 @@ import {
   shareDeadline,
   startCallDeadline,
 } from '@/services/call-deadline.js';
-import { EUROPEPMC_SERVICE_ERRORS, OPENALEX_SERVICE_ERRORS } from '@/services/error-contracts.js';
+import {
+  EUROPEPMC_SERVICE_ERRORS,
+  ICITE_SERVICE_ERRORS,
+  NCBI_SERVICE_ERRORS,
+  OPENALEX_SERVICE_ERRORS,
+} from '@/services/error-contracts.js';
 import { getEuropePmcService } from '@/services/europe-pmc/europe-pmc-service.js';
+import { getIciteService } from '@/services/icite/icite-service.js';
+import type { IciteCitedBy } from '@/services/icite/types.js';
 import { getNcbiService } from '@/services/ncbi/ncbi-service.js';
 import { extractBriefSummaries } from '@/services/ncbi/parsing/esummary-parser.js';
 import { ensureArray } from '@/services/ncbi/parsing/xml-helpers.js';
@@ -48,7 +64,16 @@ import {
   OPENALEX_MAX_UPSTREAM_REQUESTS,
   type OpenAlexRelatedResult,
 } from '@/services/openalex/types.js';
+import {
+  type CitedByLoad,
+  type CitingList,
+  citedByCache,
+  citedByFlights,
+  mergeCitingLists,
+  pmidWindow,
+} from './_cited-by.js';
 import { conceptMeta, EDAM_DATA_RETRIEVAL, SCHEMA_SCHOLARLY_ARTICLE } from './_concepts.js';
+import { noticeLines } from './_notices.js';
 import { pageSizeCeiling, pageSizeClampNotice } from './_page-size.js';
 import { normalizePmid, pmidStringSchema } from './_schemas.js';
 import { summaryRow, summaryRowSchema } from './_summary-row.js';
@@ -81,11 +106,12 @@ function extractValue(field: string | number | { '#text'?: string | number } | u
 
 // ─── Provider result type ─────────────────────────────────────────────────────
 
-type ProviderName = 'ncbi' | 'europepmc' | 'openalex';
+type ProviderName = 'ncbi' | 'icite' | 'europepmc' | 'openalex';
 
 /** Human-facing provider names for notices and recovery hints. */
 const PROVIDER_LABELS: Record<ProviderName, string> = {
   ncbi: 'NCBI',
+  icite: 'NIH iCite',
   europepmc: 'Europe PMC',
   openalex: 'OpenAlex',
 };
@@ -117,10 +143,11 @@ const REASON_BY_CODE = new Map<JsonRpcErrorCode, string>([
 /**
  * Common result shape returned by each provider.
  * `allPmids` is indexed from 0 in PMID-addressable rows, so `offset` slices it
- * directly whichever provider served it.
+ * directly whichever provider served it. A merged `cited_by` list stays numeric
+ * until `pmidWindow` turns the returned page into strings.
  */
 interface ProviderResult {
-  allPmids: string[];
+  allPmids: readonly string[] | Uint32Array;
   /** Rows fetched for this request that carry no PubMed PMID (Europe PMC, OpenAlex). */
   droppedNoPmid?: number;
   /** The provider's paging stopped at its cap before the window was covered. */
@@ -149,15 +176,18 @@ interface CoverageFailure {
 }
 
 /**
- * Declared retryability per reason the two coverage fallbacks can throw, from their
- * service contracts — `europepmc_deadline_exceeded` and `openalex_deadline_exceeded`
- * among them, both retryable.
+ * Declared retryability per reason a provider can throw, from the service contracts:
+ * the two coverage fallbacks — `europepmc_deadline_exceeded` and
+ * `openalex_deadline_exceeded` among them, both retryable — and the two `cited_by`
+ * sources, whose partial-answer notice offers a retry only when one can help.
  */
 const RETRYABLE_BY_REASON = new Map<string, boolean>(
-  [...EUROPEPMC_SERVICE_ERRORS, ...OPENALEX_SERVICE_ERRORS].map((entry) => [
-    entry.reason,
-    entry.retryable,
-  ]),
+  [
+    ...NCBI_SERVICE_ERRORS,
+    ...ICITE_SERVICE_ERRORS,
+    ...EUROPEPMC_SERVICE_ERRORS,
+    ...OPENALEX_SERVICE_ERRORS,
+  ].map((entry) => [entry.reason, entry.retryable]),
 );
 
 /**
@@ -186,12 +216,17 @@ function notReachedReason(count: number): string {
 
 // ─── NCBI provider ────────────────────────────────────────────────────────────
 
+/** An NCBI ELink answer: its neighbors as PMID strings, the source left out. */
+interface NcbiResult extends ProviderResult {
+  allPmids: string[];
+}
+
 async function ncbiProvider(
   pmid: string,
   relationship: 'similar' | 'cited_by' | 'references',
   signal: AbortSignal,
   deadline: CallDeadline,
-): Promise<ProviderResult> {
+): Promise<NcbiResult> {
   const ncbi = getNcbiService();
   const linkName =
     relationship === 'cited_by'
@@ -229,6 +264,192 @@ async function ncbiProvider(
   }
 
   return { allPmids: foundPmids, totalCount: foundPmids.length, source: 'ncbi' };
+}
+
+// ─── cited_by: NCBI ELink merged with NIH iCite ───────────────────────────────
+
+/**
+ * NIH iCite's citing list for `pmid`. Asked inside this call, so a service that
+ * was never initialized fails like any other iCite failure.
+ */
+async function iciteCitedBy(
+  pmid: string,
+  ctx: Context,
+  signal: AbortSignal,
+  deadline: CallDeadline,
+): Promise<IciteCitedBy> {
+  return await getIciteService().fetchCitedBy(pmid, ctx, signal, deadline);
+}
+
+/**
+ * The notice sentence for a citing list one of its two sources did not complete:
+ * the source that did not answer, its reason, what the list may miss, and a retry
+ * offer when a later call can reach it.
+ */
+function partialListNote(failed: ProviderName, served: ProviderName, err: unknown): string {
+  const { reason } = attemptFrom(failed, err);
+  const label = (provider: ProviderName) =>
+    provider === 'ncbi' ? 'NCBI ELink' : PROVIDER_LABELS[provider];
+  const retry = retryableFailure(reason, err)
+    ? ' Retry after a brief delay for the merged list.'
+    : '';
+  return `${label(failed)} did not answer (${reason}); these citing articles are ${label(served)}'s alone and can miss ones ${label(failed)} lists.${retry}`;
+}
+
+/** The notice sentence for an iCite record whose citing list cannot be read. */
+const UNLISTED_NOTE =
+  "NIH iCite holds a record for this article but no citing list this server can read; these citing articles are NCBI ELink's alone.";
+
+/**
+ * How long a `cited_by` load waits for NIH iCite once NCBI ELink has answered,
+ * before serving ELink's list alone with the partial-answer notice. Measured live
+ * in December 2026, a healthy iCite answered the largest citing list found
+ * (14907713: 289,509 citers, 2.3 MB) in 0.9–1.0 s from the request's start and a
+ * typical record's in 0.2–0.4 s, while ELink took 1.3–1.6 s and 0.4 s for the same
+ * records, so iCite has usually answered by the time ELink does. Five seconds is
+ * over four times the slowest healthy answer measured even if ELink answered at
+ * once, and leaves room for the request's one retry to land the largest list (a
+ * fast failure, a backoff of at most 1.25 s, then the answer). A degraded iCite
+ * holds the call at most this long past ELink's answer.
+ */
+const ICITE_GRACE_MS = 5_000;
+
+/** `promise`'s outcome, as `Promise.allSettled` reports it. */
+function settled<T>(promise: Promise<T>): Promise<PromiseSettledResult<T>> {
+  return promise.then(
+    (value) => ({ status: 'fulfilled', value }),
+    (reason: unknown) => ({ status: 'rejected', reason }),
+  );
+}
+
+/**
+ * NIH iCite's outcome for a load whose ELink list has arrived: what `icite` settles to
+ * within {@link ICITE_GRACE_MS}. Once the grace runs out, `cut` aborts the request and,
+ * after the request has ended, it is recorded as `icite_deadline_exceeded` — unless it
+ * delivered its list in that same instant, which is then served.
+ */
+async function iciteWithinGrace(
+  icite: Promise<PromiseSettledResult<IciteCitedBy>>,
+  cut: AbortController,
+): Promise<PromiseSettledResult<IciteCitedBy>> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const graceOver = new Promise<'grace_over'>((resolve) => {
+    timer = setTimeout(() => resolve('grace_over'), ICITE_GRACE_MS);
+  });
+  const first = await Promise.race([icite, graceOver]);
+  clearTimeout(timer);
+  if (first !== 'grace_over') return first;
+  cut.abort();
+  const late = await icite;
+  if (late.status === 'fulfilled') return late;
+  return {
+    status: 'rejected',
+    reason: timeout(`NIH iCite did not answer within ${ICITE_GRACE_MS}ms of NCBI ELink.`, {
+      reason: 'icite_deadline_exceeded',
+      deadlineMs: ICITE_GRACE_MS,
+    }),
+  };
+}
+
+/**
+ * Asks NCBI ELink and NIH iCite for `pmid`'s citing articles at once, under one
+ * `deadline` and `signal`, and merges what they answer (`mergeCitingLists`). Once
+ * ELink's list has arrived, iCite gets {@link ICITE_GRACE_MS} more to answer, then is
+ * cut — its request aborted — and counted as not answering. When ELink fails,
+ * iCite's list is all that is left before the fallbacks, so it gets the step's
+ * whole `deadline`.
+ *
+ * - Both answer → the merged list, `source` `icite` when iCite holds a record and
+ *   `ncbi` when it holds none; cached for later pages.
+ * - One fails → the other's list alone, with a notice naming the one that did not
+ *   answer; not cached. So is ELink's list beside an iCite record whose list
+ *   cannot be read.
+ * - ELink fails and iCite has no list, or lists no citers → no list: the chain falls
+ *   back, recording iCite beside ELink when it failed too.
+ *
+ * An abort of `signal` is never served as a partial answer.
+ */
+async function loadCitedBy(
+  pmid: string,
+  ctx: Context,
+  signal: AbortSignal,
+  deadline: CallDeadline,
+): Promise<CitedByLoad> {
+  // iCite runs under an abort of its own beside the load's, so the grace can end its
+  // request without ending the load.
+  const cut = new AbortController();
+  const elinkPending = settled(ncbiProvider(pmid, 'cited_by', signal, deadline));
+  const icitePending = settled(
+    iciteCitedBy(pmid, ctx, AbortSignal.any([signal, cut.signal]), deadline),
+  );
+  const elink = await elinkPending;
+  const icite =
+    elink.status === 'fulfilled' ? await iciteWithinGrace(icitePending, cut) : await icitePending;
+  signal.throwIfAborted();
+  const sourcePmid = Number(pmid);
+  const iciteList =
+    icite.status === 'fulfilled' && icite.value.kind === 'listed' ? icite.value.pmids : undefined;
+
+  if (elink.status === 'fulfilled') {
+    const elinkPmids = elink.value.allPmids.map(Number);
+    const list: CitingList = {
+      pmids: mergeCitingLists(iciteList ? [iciteList, elinkPmids] : [elinkPmids], sourcePmid),
+      source: iciteList ? 'icite' : 'ncbi',
+    };
+    if (icite.status === 'rejected') {
+      ctx.log.warning('NIH iCite did not answer; serving NCBI ELink citing articles alone', {
+        pmid,
+        err: describeError(icite.reason),
+      });
+      return { list, attempts: [], notes: [partialListNote('icite', 'ncbi', icite.reason)] };
+    }
+    if (icite.value.kind === 'unlisted') return { list, attempts: [], notes: [UNLISTED_NOTE] };
+    citedByCache.set(pmid, list);
+    return { list, attempts: [], notes: [] };
+  }
+
+  // An iCite record with no citers says nothing of the ones only ELink lists, so it
+  // never stands in for ELink's list: the chain falls back as with no list at all.
+  if (iciteList && iciteList.length > 0) {
+    ctx.log.warning('NCBI eLink failed; serving NIH iCite citing articles alone', {
+      pmid,
+      err: describeError(elink.reason),
+    });
+    return {
+      list: { pmids: mergeCitingLists([iciteList], sourcePmid), source: 'icite' },
+      attempts: [],
+      notes: [partialListNote('ncbi', 'icite', elink.reason)],
+    };
+  }
+  const elinkFailed = attemptFrom('ncbi', elink.reason);
+  return {
+    list: undefined,
+    notes: [],
+    attempts:
+      icite.status === 'rejected'
+        ? [elinkFailed, attemptFrom('icite', icite.reason)]
+        : [elinkFailed],
+  };
+}
+
+/**
+ * The `cited_by` primary step: the merged list cached for `pmid` while it is fresh,
+ * otherwise one load shared with every concurrent call for the same PMID. This
+ * call waits under its own signal — its cancellation rejects it alone, never a
+ * call still waiting, and never reads as a partial answer.
+ */
+async function citedByPrimary(
+  pmid: string,
+  ctx: Context,
+  deadline: CallDeadline,
+): Promise<CitedByLoad> {
+  const cached = citedByCache.get(pmid);
+  if (cached) return { list: cached, attempts: [], notes: [] };
+  return await citedByFlights.run(
+    pmid,
+    (signal) => loadCitedBy(pmid, ctx, signal, deadline),
+    ctx.signal,
+  );
 }
 
 // ─── Europe PMC provider ──────────────────────────────────────────────────────
@@ -356,24 +577,33 @@ const RETRYABLE_CODES = new Set<JsonRpcErrorCode>([
 ]);
 
 /**
+ * Whether a later call can clear a provider failure recorded under `reason`: the
+ * retryability its service contract declares, or, with no declared reason, whether
+ * its code is one a later call can clear and the error does not say otherwise
+ * (`data.retryable: false`); any other code — a redirect chain `fetchWithTimeout`
+ * refused, a rejected request — would only repeat. A failure that is not an
+ * `McpError` is treated as transient.
+ */
+function retryableFailure(reason: string, err: unknown): boolean {
+  return (
+    RETRYABLE_BY_REASON.get(reason) ??
+    (err instanceof McpError
+      ? err.data?.retryable !== false && RETRYABLE_CODES.has(err.code)
+      : true)
+  );
+}
+
+/**
  * Record a coverage-fallback failure with its declared reason. A provider off by
  * configuration never recovers on retry; one the deadline never reached is reached
- * by a new call, which starts a deadline of its own. A failure with no declared
- * reason is retryable when its code is one a later call can clear and the error
- * does not say otherwise (`data.retryable: false`); any other code — a redirect
- * chain `fetchWithTimeout` refused, a rejected request — would only repeat. A
- * failure that is not an `McpError` is treated as transient.
+ * by a new call, which starts a deadline of its own; any other failure is as
+ * retryable as {@link retryableFailure} finds it.
  */
 function coverageFailureFrom(provider: 'europepmc' | 'openalex', err: unknown): CoverageFailure {
   const { reason } = attemptFrom(provider, err);
   if (reason === PROVIDER_DISABLED) return { provider, reason, retryable: false };
   if (reason === NOT_REACHED) return { provider, reason, retryable: true };
-  const retryable =
-    RETRYABLE_BY_REASON.get(reason) ??
-    (err instanceof McpError
-      ? err.data?.retryable !== false && RETRYABLE_CODES.has(err.code)
-      : true);
-  return { provider, reason, retryable };
+  return { provider, reason, retryable: retryableFailure(reason, err) };
 }
 
 /** "A", "A or B", "A, B, or C" — the providers a notice may claim answered. */
@@ -473,7 +703,10 @@ function describeError(err: unknown): string {
  * each origin's own failure mode instead of collapsing the chain into one
  * opaque message.
  */
-function attemptFrom(provider: ProviderName, err: unknown): ProviderAttempt {
+function attemptFrom<P extends ProviderName>(
+  provider: P,
+  err: unknown,
+): ProviderAttempt & { provider: P } {
   const reason =
     err instanceof McpError
       ? ((err.data as { reason?: string } | undefined)?.reason ??
@@ -504,7 +737,7 @@ const MAX_RESULTS_CAP = 50;
 
 export const findRelatedTool = tool('pubmed_find_related', {
   description:
-    'Find articles related to a source article — similar content (similar), articles citing this one (cited_by), or articles this one cites (references). Uses NCBI ELink as the primary source; falls back to Europe PMC then OpenAlex when NCBI is unavailable.',
+    "Find articles related to a source article — similar content (similar), articles citing this one (cited_by), or articles this one cites (references). Uses NCBI ELink as the primary source; for cited_by, merges NIH iCite's citing list with ELink's, each PMID once, newest PMID first. Falls back to Europe PMC then OpenAlex when the primary source has no answer.",
   annotations: { readOnlyHint: true, openWorldHint: true },
   _meta: conceptMeta([SCHEMA_SCHOLARLY_ARTICLE, EDAM_DATA_RETRIEVAL]),
   sourceUrl:
@@ -579,13 +812,15 @@ export const findRelatedTool = tool('pubmed_find_related', {
   // content[]; kept out of the domain return.
   enrichment: {
     source: z
-      .enum(['ncbi', 'europepmc', 'openalex'])
-      .describe('Provider that answered this request'),
+      .enum(['ncbi', 'icite', 'europepmc', 'openalex'])
+      .describe(
+        "Provider that answered this request. icite: a cited_by list holding NIH iCite's citing articles, merged with NCBI ELink's whenever ELink answered. ncbi: NCBI ELink's list alone.",
+      ),
     notice: z
       .string()
       .optional()
       .describe(
-        `Guidance when results are empty, a fallback provider answered, offset overshot, a fallback provider could not be reached or was not asked before the call's deadline ran out, upstream rows were excluded for carrying no PubMed PMID, article metadata could not be fetched, or a \`maxResults\` past the per-call cap of ${MAX_RESULTS_CAP} was served at ${MAX_RESULTS_CAP}. Absent on an NCBI result page that needs none of these.`,
+        `Guidance when results are empty, a fallback provider answered, one of the two cited_by sources (NCBI ELink, NIH iCite) did not answer so the list is the other's alone, offset overshot, a fallback provider could not be reached or was not asked before the call's deadline ran out, upstream rows were excluded for carrying no PubMed PMID, article metadata could not be fetched, or a \`maxResults\` past the per-call cap of ${MAX_RESULTS_CAP} was served at ${MAX_RESULTS_CAP}. Absent on an NCBI or iCite result page that needs none of these.`,
       ),
     coverageFailures: z
       .array(
@@ -637,12 +872,16 @@ export const findRelatedTool = tool('pubmed_find_related', {
     // every provider window and the ESummary batch are sized from this applied
     // value, never from the request. (#232)
     const maxResults = Math.min(input.maxResults, MAX_RESULTS_CAP);
+    // A `cited_by` list one of its two sources did not complete says so on every
+    // return path that serves it. (#339)
+    const primaryNotes: string[] = [];
     /**
      * Emits the call's one notice — only the last `ctx.enrich.notice` survives —
-     * with the page-size clamp, when it applied, ahead of the other sentences.
-     * `nextOffset` is named only when results remain past this page.
+     * with the page-size clamp, when it applied, ahead of the other sentences, then
+     * `primaryNotes`. `nextOffset` is named only when results remain past this page.
      */
     const emitNotice = (sentences: string[], nextOffset?: number) => {
+      const notes = [...primaryNotes, ...sentences];
       const all =
         maxResults < input.maxResults
           ? [
@@ -654,16 +893,17 @@ export const findRelatedTool = tool('pubmed_find_related', {
                   ? undefined
                   : `Pass \`offset: ${nextOffset}\` for the next page.`,
               ),
-              ...sentences,
+              ...notes,
             ]
-          : sentences;
+          : notes;
       if (all.length > 0) ctx.enrich.notice(all.join(' '));
     };
 
     // ── Provider chain ──────────────────────────────────────────────────────
-    // Try NCBI first; on failure fall back to Europe PMC then OpenAlex (first
-    // success wins, never merged). A non-PMC `references` source returns an empty
-    // NCBI set rather than throwing — that structural fallback is handled below.
+    // Try the primary step first — NCBI ELink, merged with NIH iCite for
+    // `cited_by`; when it has no answer fall back to Europe PMC then OpenAlex
+    // (first success wins, never merged). A non-PMC `references` source returns an
+    // empty NCBI set rather than throwing — that structural fallback is handled below.
 
     let providerResult: ProviderResult | null = null;
     // Europe PMC's served-but-empty answer, held so a later OpenAlex failure
@@ -683,22 +923,41 @@ export const findRelatedTool = tool('pubmed_find_related', {
     // failure here is carried to the caller instead of logged and dropped.
     const coverageFailures: CoverageFailure[] = [];
 
-    // 1. NCBI (primary). An ESummary always follows an answer, and a fallback a
-    //    failure, so ELink takes a share.
-    try {
-      providerResult = await ncbiProvider(
-        canonicalPmid,
-        input.relationship,
-        ctx.signal,
-        shareDeadline(deadline),
-      );
-    } catch (err) {
-      if (ctx.signal.aborted) throw err;
-      ctx.log.warning('NCBI eLink failed, trying fallback providers', {
-        pmid: input.pmid,
-        err: describeError(err),
-      });
-      attempts.push(attemptFrom('ncbi', err));
+    // 1. The primary step. An ESummary always follows an answer, and a fallback a
+    //    failure, so it takes a share. `cited_by` asks ELink and iCite at once
+    //    under that one share, or answers from the cache with no request.
+    if (input.relationship === 'cited_by') {
+      const primary = await citedByPrimary(canonicalPmid, ctx, shareDeadline(deadline));
+      primaryNotes.push(...primary.notes);
+      attempts.push(...primary.attempts);
+      if (primary.list) {
+        providerResult = {
+          allPmids: primary.list.pmids,
+          totalCount: primary.list.pmids.length,
+          source: primary.list.source,
+        };
+      } else {
+        ctx.log.warning('NCBI eLink and NIH iCite gave no citing list, trying fallback providers', {
+          pmid: input.pmid,
+          attempted: summarizeOutcomes(primary.attempts),
+        });
+      }
+    } else {
+      try {
+        providerResult = await ncbiProvider(
+          canonicalPmid,
+          input.relationship,
+          ctx.signal,
+          shareDeadline(deadline),
+        );
+      } catch (err) {
+        if (ctx.signal.aborted) throw err;
+        ctx.log.warning('NCBI eLink failed, trying fallback providers', {
+          pmid: input.pmid,
+          err: describeError(err),
+        });
+        attempts.push(attemptFrom('ncbi', err));
+      }
     }
 
     // 2. Europe PMC (fallback for cited_by / references only). An empty EPMC
@@ -930,9 +1189,10 @@ export const findRelatedTool = tool('pubmed_find_related', {
     // this reference set was actually checked.
     if (coverageFailures.length > 0) ctx.enrich({ coverageFailures });
 
-    // For NCBI the full neighbor set is in memory; for EPMC/OpenAlex the provider
-    // pre-fetched enough PMID-addressable rows to cover the window.
-    const window = allPmids.slice(input.offset, input.offset + maxResults);
+    // For NCBI and a merged `cited_by` list the full set is in memory; for
+    // EPMC/OpenAlex the provider pre-fetched enough PMID-addressable rows to cover
+    // the window. Only the window becomes PMID strings.
+    const window = pmidWindow(allPmids, input.offset, input.offset + maxResults);
     // The page after this one, for the clamp notice. A fallback that stopped
     // short of the window (`reachCapped`) left rows before it unread, so no
     // continuation is offered past them.
@@ -949,7 +1209,7 @@ export const findRelatedTool = tool('pubmed_find_related', {
         `Offset ${input.offset} exceeds totalCount (${totalCount}). Reset offset to 0 or reduce it below ${totalCount} to page through results.`,
       );
     }
-    if (source !== 'ncbi') {
+    if (source === 'europepmc' || source === 'openalex') {
       const providerName = PROVIDER_LABELS[source];
       const detail =
         source === 'openalex'
@@ -1080,15 +1340,16 @@ export const findRelatedTool = tool('pubmed_find_related', {
         if (a.pmcId)
           identifiers.push(a.pmcUrl ? markdownLink(a.pmcId, a.pmcUrl) : escaped(a.pmcId));
         lines.push(`- ${identifiers.join(' · ')}`);
+        const body: string[] = [];
         // The title and meta lines open a line of the list item, where a
         // leading `#`, `>` or `- ` would start a heading, quote or nested list,
         // so the line start is escaped as well. (#255)
-        if (a.title) lines.push(`  ${escapeMarkdownLineStart(escaped(a.title))}`);
-        if (a.authors) lines.push(`  *${escaped(a.authors)}*`);
-        if (a.editors?.length) lines.push(`  edited by ${escaped(a.editors.join(', '))}`);
+        if (a.title) body.push(`  ${escapeMarkdownLineStart(escaped(a.title))}`);
+        if (a.authors) body.push(`  *${escaped(a.authors)}*`);
+        if (a.editors?.length) body.push(`  edited by ${escaped(a.editors.join(', '))}`);
         // Its own line above the meta line, which stays the item's last (#297):
         // a comma-joined list would read as more meta segments. (#309)
-        if (a.languages?.length) lines.push(`  Language: ${escaped(a.languages.join(', '))}`);
+        if (a.languages?.length) body.push(`  Language: ${escaped(a.languages.join(', '))}`);
         // A Bookshelf record has no journal: its book and publisher stand in
         // for the source so the row still names a venue. (#114)
         const book = [escaped(a.bookTitle), escaped(a.publisherName)].filter(Boolean).join(' — ');
@@ -1099,7 +1360,15 @@ export const findRelatedTool = tool('pubmed_find_related', {
         const meta = [escaped(a.source), book, escaped(docType), escaped(a.pubDate), epub]
           .filter(Boolean)
           .join(', ');
-        if (meta) lines.push(`  ${escapeMarkdownLineStart(meta)}`);
+        if (meta) body.push(`  ${escapeMarkdownLineStart(meta)}`);
+        // A retraction or correction qualifies everything below it, so it leads,
+        // under the identifiers; the blank line after its list keeps the title
+        // and meta lines from reading as lines of its last entry. (#338)
+        if (a.notices?.length) {
+          lines.push(...noticeLines(a.notices).map((line) => `  ${line}`));
+          if (body.length > 0) lines.push('');
+        }
+        lines.push(...body);
       }
     }
     return [{ type: 'text', text: lines.join('\n') }];

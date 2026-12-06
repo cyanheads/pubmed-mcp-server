@@ -16,10 +16,23 @@ import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type {
+  CitedByLoad,
+  CitingListCache,
+  SingleFlight,
+} from '@/mcp-server/tools/definitions/_cited-by.js';
 import type { CallDeadline } from '@/services/call-deadline.js';
+import type { IciteService } from '@/services/icite/icite-service.js';
+import type { IciteCitedBy } from '@/services/icite/types.js';
 import type { ESummaryResult, ParsedBriefSummary } from '@/services/ncbi/types.js';
 
 import { readCommonMark, textBlocks } from '../../../_helpers.js';
+import {
+  hangingUntilAborted,
+  jsonResponse,
+  stallingAfterHeaders,
+  stubIciteFetch,
+} from '../../../services/icite/_icite-fixtures.js';
 import {
   BOOK_ESUMMARY_V1_XML,
   BOOK_ESUMMARY_XML,
@@ -33,6 +46,10 @@ import {
   LANGUAGES_BY_PMID,
   LANGUAGES_ESUMMARY_XML,
 } from '../../../services/ncbi/parsing/_language-fixtures.js';
+import {
+  NOTICES_ESUMMARY_XML,
+  NOTICES_PMIDS,
+} from '../../../services/ncbi/parsing/_notice-fixtures.js';
 
 const mockELink = vi.fn();
 const mockESummary = vi.fn();
@@ -69,8 +86,62 @@ vi.mock('@/services/europe-pmc/europe-pmc-service.js', () => ({
 vi.mock('@/services/openalex/openalex-service.js', () => ({
   getOpenAlexServiceOptional: () => mockGetOaService(),
 }));
+/**
+ * NIH iCite's citing list, the other half of the `cited_by` primary step (#339). It
+ * answers `no_record` unless a test says otherwise, so a `cited_by` test that models
+ * ELink alone is served ELink's list. A test that drives the real `IciteService`, with
+ * only `fetch` stubbed, installs it as `mockIcite.service` (reset before every test).
+ */
+const mockIciteCitedBy = vi.fn(
+  (..._args: [string, unknown, AbortSignal, CallDeadline]): Promise<IciteCitedBy> =>
+    Promise.resolve({ kind: 'no_record' }),
+);
+const mockIcite: { service: Pick<IciteService, 'fetchCitedBy'> | undefined } = {
+  service: undefined,
+};
+vi.mock('@/services/icite/icite-service.js', () => ({
+  getIciteService: () => mockIcite.service ?? { fetchCitedBy: mockIciteCitedBy },
+}));
+/**
+ * A fresh merged-list cache and shared-load registry for every test (set in the
+ * file-level `beforeEach` below), so one test's cached `cited_by` list never answers
+ * another's.
+ */
+const mockCitedBy: {
+  cache?: CitingListCache;
+  flights?: SingleFlight<CitedByLoad>;
+} = {};
+vi.mock('@/mcp-server/tools/definitions/_cited-by.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@/mcp-server/tools/definitions/_cited-by.js')>();
+  return {
+    ...actual,
+    get citedByCache() {
+      return mockCitedBy.cache;
+    },
+    get citedByFlights() {
+      return mockCitedBy.flights;
+    },
+  };
+});
 
 const { findRelatedTool } = await import('@/mcp-server/tools/definitions/find-related.tool.js');
+const citedBy = await import('@/mcp-server/tools/definitions/_cited-by.js');
+const { IciteService: RealIciteService } = await vi.importActual<
+  typeof import('@/services/icite/icite-service.js')
+>('@/services/icite/icite-service.js');
+const { IciteApiClient } = await import('@/services/icite/api-client.js');
+
+beforeEach(() => {
+  mockIcite.service = undefined;
+  mockIciteCitedBy.mockReset();
+  mockIciteCitedBy.mockResolvedValue({ kind: 'no_record' });
+  mockCitedBy.cache = new citedBy.CitingListCache(
+    citedBy.CITED_BY_CACHE_MAX_BYTES,
+    citedBy.CITED_BY_CACHE_TTL_MS,
+  );
+  mockCitedBy.flights = new citedBy.SingleFlight<CitedByLoad>();
+});
 
 /**
  * The real parser, reachable past the module mock above, so a test can drive an
@@ -2713,6 +2784,104 @@ describe('findRelatedTool row languages (issue #309)', () => {
   });
 });
 
+describe('findRelatedTool row notices (issue #338)', () => {
+  beforeEach(() => {
+    mockELink.mockReset();
+    mockESummary.mockReset();
+    mockExtractBriefSummaries.mockReset();
+    mockGetEpmcService.mockReturnValue(epmcService);
+    mockGetOaService.mockReturnValue(oaService);
+    mockELink.mockResolvedValue(eLinkResponse(NOTICES_PMIDS));
+    mockESummary.mockResolvedValue(parseESummaryXml(NOTICES_ESUMMARY_XML));
+    mockExtractBriefSummaries.mockImplementation(realExtractBriefSummaries);
+  });
+
+  const run = async () => {
+    const result = await runToolContract(findRelatedTool, {
+      pmid: '12345',
+      maxResults: NOTICES_PMIDS.length,
+    });
+    const { articles } = result.structuredContent as {
+      articles: { pmid: string; notices?: { refType: string; pmid?: string }[] }[];
+    };
+    return { result, articles, text: contractText(result) };
+  };
+
+  /** A row's lines up to the next row or the end of the list, a blank line inside the row included. */
+  const rowLines = (text: string, pmid: string) => {
+    const lines = text.split('\n');
+    const start = lines.findIndex((line) => line.startsWith(`- **[PMID ${pmid}]`));
+    const rest = lines.slice(start + 1);
+    const end = rest.findIndex(
+      (line, i) => !line.startsWith('  ') && !(line === '' && rest[i + 1]?.startsWith('  ')),
+    );
+    return [lines[start], ...(end === -1 ? rest : rest.slice(0, end))];
+  };
+
+  it('leaves the row of a record no link qualifies as it was, on both surfaces', async () => {
+    const { articles, text } = await run();
+
+    for (const pmid of ['40251503', '42670670', '23235679', '34116029']) {
+      expect(
+        articles.find((a) => a.pmid === pmid),
+        pmid,
+      ).not.toHaveProperty('notices');
+    }
+    expect(rowLines(text, '40251503')).toEqual([
+      '- **[PMID 40251503](<https://pubmed.ncbi.nlm.nih.gov/40251503/>)** · DOI 10.1186/s11658-025-00729-3 · [PMC12008909](<https://pmc.ncbi.nlm.nih.gov/articles/PMC12008909/>)',
+      '  Retraction Note: MicroRNA-582-3p negatively regulates cell proliferation and cell cycle progression in acute myeloid leukemia by targeting cyclin B2.',
+      '  *Li H, Tian X, Wang P*',
+      '  Cell Mol Biol Lett, 2025-04-18, epub 2025-04-18',
+    ]);
+    expect(rowLines(text, '42670670')).toEqual([
+      '- **[PMID 42670670](<https://pubmed.ncbi.nlm.nih.gov/42670670/>)** · DOI 10.1177/10962964261474468',
+      "  WITHDRAWAL-Administrative Duplicate Publication: Surgery Wards Health Caregivers' Knowledge, Attitude, and Practices Regarding the Pre-Operative Shower: A French Multi-Center Descriptive Survey.",
+      '  Surg Infect (Larchmt), 2026-11, epub 2026-08-31',
+    ]);
+    expect(rowLines(text, '23235679')).toEqual([
+      '- **[PMID 23235679](<https://pubmed.ncbi.nlm.nih.gov/23235679/>)** · DOI 10.1002/14651858.CD009662.pub2 · [PMC6885057](<https://pmc.ncbi.nlm.nih.gov/articles/PMC6885057/>)',
+      '  Guidewire-assisted cannulation of the common bile duct for the prevention of post-endoscopic retrograde cholangiopancreatography (ERCP) pancreatitis.',
+      '  *Tse F, Yuan Y, Moayyedi P*',
+      '  Cochrane Database Syst Rev, 2012-12-12, epub 2012-12-12',
+    ]);
+    expect(rowLines(text, '34116029')).toEqual([
+      '- **[PMID 34116029](<https://pubmed.ncbi.nlm.nih.gov/34116029/>)** · DOI 10.1053/j.gastro.2021.05.059 · [PMC7617121](<https://pmc.ncbi.nlm.nih.gov/articles/PMC7617121/>)',
+      "  A Pilot Study on Automatic Three-Dimensional Quantification of Barrett's Esophagus for Risk Stratification and Therapy Monitoring.",
+      '  *Ali S, Bailey A, Ash S*',
+      '  Gastroenterology, 2021-09, epub 2021-06-08',
+    ]);
+  });
+
+  it("opens a retracted record's row on the retraction warning, under its identifiers", async () => {
+    const { articles, text } = await run();
+
+    expect(
+      articles.find((a) => a.pmid === '9500320')?.notices?.map((n) => [n.refType, n.pmid]),
+    ).toEqual([
+      ['RetractionIn', '15016483'],
+      ['RetractionIn', '20137807'],
+      ['ExpressionOfConcernIn', '21971344'],
+    ]);
+    expect(rowLines(text, '9500320')).toEqual([
+      '- **[PMID 9500320](<https://pubmed.ncbi.nlm.nih.gov/9500320/>)** · DOI 10.1016/s0140-6736(97)11096-0',
+      '  **Retracted:** NCBI links a retraction notice to this article.',
+      '  - **RetractionIn:** Lancet. 2004 Mar 6;363(9411):750. doi: 10.1016/S0140-6736(04)15715-2. — PMID 15016483',
+      '  - **RetractionIn:** Lancet. 2010 Feb 6;375(9713):445. doi: 10.1016/S0140-6736(10)60175-4. — PMID 20137807',
+      '  - **ExpressionOfConcernIn:** Eur J Gastroenterol Hepatol. 2011 Nov;23(11):1082. doi: 10.1097/MEG.0b013e328349d184. — PMID 21971344',
+      '',
+      '  Ileal-lymphoid-nodular hyperplasia, non-specific colitis, and pervasive developmental disorder in children.',
+      '  *Wakefield AJ, Murch SH, Anthony A*',
+      '  Lancet, 1998-02-28',
+    ]);
+    // The notice list closes before the title, author and meta lines, which stay
+    // one paragraph of the row rather than lines of its last notice, and the next
+    // row is the next item of the same list.
+    expect(readCommonMark(text)).toContain(
+      '— PMID 21971344\n\n⟨list_item_close⟩\n\n⟨bullet_list_close⟩\n\nIleal-lymphoid-nodular hyperplasia, non-specific colitis, and pervasive developmental disorder in children.\n⟨em⟩Wakefield AJ, Murch SH, Anthony A⟨/em⟩\nLancet, 1998-02-28\n\n⟨list_item_close⟩\n\n⟨list_item_open⟩',
+    );
+  });
+});
+
 /** Every text block of a contract run, joined — the header, the rows, and the trailer. */
 const contractText = (result: Awaited<ReturnType<typeof runToolContract>>) =>
   textBlocks(result.content as ContentBlock[])
@@ -2886,7 +3055,8 @@ describe('findRelatedTool Doc Type rendering (issue #146)', () => {
     const result = await run('chapter');
 
     const { articles } = result.structuredContent as { articles: { docType?: string }[] };
-    expect(articles.map((a) => a.docType)).toEqual(['citation', 'chapter', 'citation']);
+    // A cited_by list is served newest PMID first: 20301425, 222, 111. (#339)
+    expect(articles.map((a) => a.docType)).toEqual(['chapter', 'citation', 'citation']);
   });
 
   it.each(['book', 'report'])('keeps rendering any other value (%s)', async (docType) => {
@@ -3451,11 +3621,12 @@ describe('findRelatedTool call deadline (issue #310)', () => {
         ctx,
       );
 
-      // ELink starts with 50 s left and a later step: half.
-      expect(mockELink.mock.calls[0]?.[1]).toEqual({
-        signal: ctx.signal,
-        deadline: { expiresAt: STARTED_AT + 25_000, totalMs: 25_000 },
-      });
+      // ELink starts with 50 s left and a later step: half. NIH iCite, asked beside it
+      // for cited_by, runs under the same share, on a signal that follows the shared
+      // load's own, which the caller's cancellation aborts (#339, pinned there).
+      const primaryDeadline = { expiresAt: STARTED_AT + 25_000, totalMs: 25_000 };
+      expect(mockELink.mock.calls[0]?.[1].deadline).toEqual(primaryDeadline);
+      expect(mockIciteCitedBy.mock.calls[0]?.[3]).toEqual(primaryDeadline);
       // Europe PMC starts at 10 s with 40 s left, OpenAlex at 14 s with 36 s left:
       // the row ESummary can still follow either.
       expect(mockEpmcCitations.mock.calls[0]?.slice(3)).toEqual([
@@ -3469,7 +3640,6 @@ describe('findRelatedTool call deadline (issue #310)', () => {
       // The row ESummary is the last step: the call's own deadline.
       expect(mockESummary.mock.calls[0]?.[1]).toEqual({ signal: ctx.signal, deadline: CALL });
       for (const signal of [
-        mockELink.mock.calls[0]?.[1].signal,
         mockEpmcCitations.mock.calls[0]?.[3],
         mockOaCitedBy.mock.calls[0]?.[2],
         mockESummary.mock.calls[0]?.[1].signal,
@@ -4046,5 +4216,762 @@ describe('findRelatedTool call deadline (issue #310)', () => {
         expect(mockESummary).not.toHaveBeenCalled();
       },
     );
+  });
+});
+
+/**
+ * `cited_by` from NIH iCite merged with NCBI ELink (#339): both asked at once, their
+ * lists merged into one — each PMID once, the source left out, newest PMID first —
+ * and paged as one order; either one serving alone with a notice when the other does
+ * not answer; the chain falling back only when neither has a list; the merged list
+ * cached so later pages send neither request; and a caller's cancellation never
+ * served as a partial answer, nor failing another call sharing the load.
+ */
+describe('findRelatedTool cited_by from NIH iCite merged with NCBI ELink (issue #339)', () => {
+  /** Part of 32450107's live lists: ELink's in its descending order, iCite's in its own. */
+  const SOURCE = '32450107';
+  const ELINK = ['42986446', '42662508', '41867879', '33283178', '33280011'];
+  const ICITE = [36463213, 32754147, 42662508, 35598114, 41867879];
+  const UNION = [
+    '42986446',
+    '42662508',
+    '41867879',
+    '36463213',
+    '35598114',
+    '33283178',
+    '33280011',
+    '32754147',
+  ];
+
+  const icitDown = (reason = 'icite_unreachable', retryable?: boolean) =>
+    new McpError(JsonRpcErrorCode.ServiceUnavailable, 'NIH iCite request failed', {
+      reason,
+      ...(retryable === undefined ? {} : { retryable }),
+    });
+  const elinkDown = () =>
+    new McpError(JsonRpcErrorCode.ServiceUnavailable, 'NCBI down', {
+      reason: 'ncbi_unreachable',
+    });
+
+  beforeEach(() => {
+    mockELink.mockReset();
+    mockELink.mockResolvedValue(eLinkResponse(ELINK, 'pubmed_pubmed_citedin'));
+    mockIciteCitedBy.mockResolvedValue({ kind: 'listed', pmids: ICITE });
+    mockESummary.mockReset();
+    mockESummary.mockResolvedValue({ eSummaryResult: {} });
+    mockExtractBriefSummaries.mockReset();
+    mockExtractBriefSummaries.mockResolvedValue([]);
+    mockEpmcCitations.mockReset();
+    mockEpmcCitations.mockResolvedValue({ pmids: ['201'], hitCount: 1, droppedNoPmid: 0 });
+    mockOaCitedBy.mockReset();
+    mockOaCitedBy.mockResolvedValue({ pmids: ['402'], totalCount: 1 });
+    mockGetEpmcService.mockReturnValue(epmcService);
+    mockGetOaService.mockReturnValue(oaService);
+  });
+
+  const run = (args: Record<string, unknown> = {}, signal?: AbortSignal) => {
+    const ctx = createMockContext({ errors: findRelatedTool.errors, ...(signal && { signal }) });
+    const result = findRelatedTool.handler(
+      findRelatedTool.input.parse({ pmid: SOURCE, relationship: 'cited_by', ...args }),
+      ctx,
+    );
+    return { ctx, result };
+  };
+  const pmidsOf = (result: Awaited<ReturnType<typeof findRelatedTool.handler>>) =>
+    result.articles.map((a) => a.pmid);
+
+  describe('both sources answer', () => {
+    it('serves the union, each PMID once, newest first, with source icite and no notice, on both surfaces', async () => {
+      const result = await runToolContract(findRelatedTool, {
+        pmid: SOURCE,
+        relationship: 'cited_by',
+        maxResults: 50,
+      });
+
+      const structured = result.structuredContent as {
+        articles: { pmid: string }[];
+        notice?: string;
+        source: string;
+        totalCount: number;
+      };
+      expect(structured.articles.map((a) => a.pmid)).toEqual(UNION);
+      expect(structured.totalCount).toBe(8);
+      expect(structured.source).toBe('icite');
+      expect(structured.notice).toBeUndefined();
+      const text = contractText(result);
+      expect(text).toContain('**Returned:** 8 of 8 | **Offset:** 0');
+      expect(text).toContain('**Source:** `icite`');
+      expect(text.indexOf('PMID 42986446')).toBeLessThan(text.indexOf('PMID 36463213'));
+      expect(text.indexOf('PMID 36463213')).toBeLessThan(text.indexOf('PMID 32754147'));
+    });
+
+    it('asks both at once with the canonical source PMID and one deadline share', async () => {
+      await run({ pmid: '0032450107' }).result;
+
+      expect(mockELink.mock.calls[0]?.[0]).toMatchObject({
+        id: SOURCE,
+        linkname: 'pubmed_pubmed_citedin',
+      });
+      const [pmid, , , deadline] = mockIciteCitedBy.mock.calls[0] ?? [];
+      expect(pmid).toBe(SOURCE);
+      expect(deadline).toBe(mockELink.mock.calls[0]?.[1].deadline);
+    });
+
+    it('leaves the source PMID out of iCite’s list', async () => {
+      mockIciteCitedBy.mockResolvedValue({ kind: 'listed', pmids: [Number(SOURCE), ...ICITE] });
+      const result = await run({ maxResults: 50 }).result;
+
+      expect(pmidsOf(result)).toEqual(UNION);
+      expect(result.totalCount).toBe(8);
+    });
+
+    it('makes every offset page a slice of the one merged order', async () => {
+      const pages = [];
+      for (const offset of [0, 3, 6])
+        pages.push(pmidsOf(await run({ maxResults: 3, offset }).result));
+
+      expect(pages).toEqual([UNION.slice(0, 3), UNION.slice(3, 6), UNION.slice(6)]);
+    });
+
+    it('notes an offset past the end of the merged list', async () => {
+      const { ctx, result } = run({ offset: 8 });
+
+      expect(pmidsOf(await result)).toEqual([]);
+      expect(getEnrichment(ctx).notice).toBe(
+        'Offset 8 exceeds totalCount (8). Reset offset to 0 or reduce it below 8 to page through results.',
+      );
+    });
+
+    it('serves a later page of the same PMID from the cache, sending no ELink or iCite request', async () => {
+      await run({ maxResults: 3 }).result;
+      const { ctx, result } = run({ maxResults: 3, offset: 3 });
+
+      expect(pmidsOf(await result)).toEqual(UNION.slice(3, 6));
+      expect(getEnrichment(ctx).source).toBe('icite');
+      expect(mockELink).toHaveBeenCalledOnce();
+      expect(mockIciteCitedBy).toHaveBeenCalledOnce();
+      expect(mockESummary).toHaveBeenCalledTimes(2);
+    });
+
+    it('caches per PMID: another source PMID sends its own requests', async () => {
+      await run().result;
+      await run({ pmid: '31535829' }).result;
+
+      expect(mockELink).toHaveBeenCalledTimes(2);
+      expect(mockIciteCitedBy).toHaveBeenCalledTimes(2);
+    });
+
+    it('merges a record iCite counts no citers for as an empty list, still reporting icite', async () => {
+      mockIciteCitedBy.mockResolvedValue({ kind: 'listed', pmids: [] });
+      const { ctx, result } = run({ maxResults: 50 });
+
+      expect(pmidsOf(await result)).toEqual(ELINK);
+      expect(getEnrichment(ctx).source).toBe('icite');
+      expect(getEnrichment(ctx).notice).toBeUndefined();
+    });
+
+    it('serves zero citers from an iCite record with none and an empty ELink set, without the source check', async () => {
+      mockIciteCitedBy.mockResolvedValue({ kind: 'listed', pmids: [] });
+      mockELink.mockResolvedValue(eLinkResponse([], 'pubmed_pubmed_citedin'));
+      const { ctx, result } = run();
+
+      expect(await result).toMatchObject({ articles: [], totalCount: 0 });
+      expect(getEnrichment(ctx).source).toBe('icite');
+      expect(getEnrichment(ctx).notice).toBeUndefined();
+      expect(mockESummary).not.toHaveBeenCalled();
+    });
+
+    it('serves ELink’s list alone, as ncbi with no notice, for a PMID iCite has no record for, and caches it', async () => {
+      mockIciteCitedBy.mockResolvedValue({ kind: 'no_record' });
+      const { ctx, result } = run({ maxResults: 50 });
+
+      expect(pmidsOf(await result)).toEqual(ELINK);
+      expect(getEnrichment(ctx).source).toBe('ncbi');
+      expect(getEnrichment(ctx).notice).toBeUndefined();
+      await run({ offset: 2 }).result;
+      expect(mockELink).toHaveBeenCalledOnce();
+    });
+
+    it('serves ELink’s list alone, with a notice, beside an iCite record whose list cannot be read, and does not cache it', async () => {
+      mockIciteCitedBy.mockResolvedValue({ kind: 'unlisted' });
+      const { ctx, result } = run({ maxResults: 50 });
+
+      expect(pmidsOf(await result)).toEqual(ELINK);
+      expect(getEnrichment(ctx).source).toBe('ncbi');
+      expect(getEnrichment(ctx).notice).toBe(
+        "NIH iCite holds a record for this article but no citing list this server can read; these citing articles are NCBI ELink's alone.",
+      );
+      await run().result;
+      expect(mockELink).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('one source does not answer', () => {
+    it('serves ELink’s list when iCite fails, as ncbi, with a notice naming iCite, on both surfaces', async () => {
+      mockIciteCitedBy.mockRejectedValue(icitDown());
+      const result = await runToolContract(findRelatedTool, {
+        pmid: SOURCE,
+        relationship: 'cited_by',
+        maxResults: 50,
+      });
+
+      const structured = result.structuredContent as {
+        articles: { pmid: string }[];
+        notice?: string;
+        source: string;
+      };
+      const notice =
+        "NIH iCite did not answer (icite_unreachable); these citing articles are NCBI ELink's alone and can miss ones NIH iCite lists. Retry after a brief delay for the merged list.";
+      expect(structured.articles.map((a) => a.pmid)).toEqual(ELINK);
+      expect(structured.source).toBe('ncbi');
+      expect(structured.notice).toBe(notice);
+      expect(contractText(result)).toContain(`> ${notice}`);
+      expect(mockEpmcCitations).not.toHaveBeenCalled();
+    });
+
+    it('offers no retry when iCite’s failure is one a retry repeats', async () => {
+      mockIciteCitedBy.mockRejectedValue(icitDown('icite_unrequested_record', false));
+      const { ctx, result } = run();
+      await result;
+
+      expect(getEnrichment(ctx).notice).toBe(
+        "NIH iCite did not answer (icite_unrequested_record); these citing articles are NCBI ELink's alone and can miss ones NIH iCite lists.",
+      );
+    });
+
+    it('serves iCite’s list when ELink fails, as icite, with a notice naming ELink, never asking a fallback', async () => {
+      mockELink.mockRejectedValue(elinkDown());
+      const { ctx, result } = run({ maxResults: 50 });
+
+      expect(pmidsOf(await result)).toEqual([
+        '42662508',
+        '41867879',
+        '36463213',
+        '35598114',
+        '32754147',
+      ]);
+      expect(getEnrichment(ctx).source).toBe('icite');
+      expect(getEnrichment(ctx).notice).toBe(
+        "NCBI ELink did not answer (ncbi_unreachable); these citing articles are NIH iCite's alone and can miss ones NCBI ELink lists. Retry after a brief delay for the merged list.",
+      );
+      expect(mockEpmcCitations).not.toHaveBeenCalled();
+      expect(mockOaCitedBy).not.toHaveBeenCalled();
+    });
+
+    /**
+     * An iCite record with no citers says nothing of the ELink-only citers the failed
+     * ELink would have listed, so it never stands in for ELink's list: the chain asks
+     * Europe PMC, then OpenAlex, as it does with no iCite list at all.
+     */
+    it('falls back to Europe PMC when ELink fails and iCite counts no citers, never serving zero from iCite', async () => {
+      mockELink.mockRejectedValue(elinkDown());
+      mockIciteCitedBy.mockResolvedValue({ kind: 'listed', pmids: [] });
+      const { ctx, result } = run();
+
+      expect(await result).toMatchObject({ articles: [{ pmid: '201' }], totalCount: 1 });
+      expect(getEnrichment(ctx).source).toBe('europepmc');
+      expect(getEnrichment(ctx).notice).toBe(
+        'NCBI eLink unavailable — related articles served by Europe PMC (citations index).',
+      );
+      expect(mockEpmcCitations).toHaveBeenCalledOnce();
+    });
+
+    it('fails as all_providers_failed listing no iCite attempt when ELink fails, iCite counts no citers, and both fallbacks fail', async () => {
+      mockELink.mockRejectedValue(elinkDown());
+      mockIciteCitedBy.mockResolvedValue({ kind: 'listed', pmids: [] });
+      mockEpmcCitations.mockRejectedValue(
+        new McpError(JsonRpcErrorCode.ServiceUnavailable, 'EPMC down', {
+          reason: 'europepmc_unreachable',
+        }),
+      );
+      mockOaCitedBy.mockRejectedValue(
+        new McpError(JsonRpcErrorCode.ServiceUnavailable, 'OpenAlex down', {
+          reason: 'openalex_unreachable',
+        }),
+      );
+
+      const error = await rejection(
+        findRelatedTool.input.parse({ pmid: SOURCE, relationship: 'cited_by' }),
+        createMockContext({ errors: findRelatedTool.errors }),
+      );
+
+      // iCite answered — with no citers — so it is no failed attempt.
+      expect(failureData(error).attempted.map((a) => a.provider)).toEqual([
+        'ncbi',
+        'europepmc',
+        'openalex',
+      ]);
+    });
+
+    it('keeps the notice on the empty-ELink path when iCite fails there', async () => {
+      mockIciteCitedBy.mockRejectedValue(icitDown());
+      mockELink.mockResolvedValue(eLinkResponse([], 'pubmed_pubmed_citedin'));
+      mockExtractBriefSummaries.mockResolvedValue([{ pmid: SOURCE, title: 'Source' }]);
+      const { ctx, result } = run();
+
+      expect(await result).toMatchObject({ articles: [], totalCount: 0 });
+      expect(getEnrichment(ctx).source).toBe('ncbi');
+      expect(String(getEnrichment(ctx).notice)).toMatch(/^NIH iCite did not answer/);
+    });
+
+    it.each([
+      ['iCite fails', () => mockIciteCitedBy.mockRejectedValue(icitDown())],
+      ['ELink fails', () => mockELink.mockRejectedValue(elinkDown())],
+    ])('does not cache the list when %s: the next page asks both again', async (_label, fail) => {
+      fail();
+      await run().result;
+      await run({ offset: 2 }).result;
+
+      expect(mockELink).toHaveBeenCalledTimes(2);
+      expect(mockIciteCitedBy).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('neither source has a list', () => {
+    it.each([
+      ['iCite fails too', () => mockIciteCitedBy.mockRejectedValue(icitDown())],
+      ['iCite has no record', () => mockIciteCitedBy.mockResolvedValue({ kind: 'no_record' })],
+      [
+        'iCite’s list cannot be read',
+        () => mockIciteCitedBy.mockResolvedValue({ kind: 'unlisted' }),
+      ],
+    ])('falls back to Europe PMC when ELink fails and %s', async (_label, icite) => {
+      mockELink.mockRejectedValue(elinkDown());
+      icite();
+      const { ctx, result } = run();
+
+      expect(pmidsOf(await result)).toEqual(['201']);
+      expect(getEnrichment(ctx).source).toBe('europepmc');
+      expect(getEnrichment(ctx).notice).toBe(
+        'NCBI eLink unavailable — related articles served by Europe PMC (citations index).',
+      );
+    });
+
+    it('fails as all_providers_failed listing ELink and iCite beside the fallbacks when every provider fails', async () => {
+      mockELink.mockRejectedValue(elinkDown());
+      mockIciteCitedBy.mockRejectedValue(icitDown());
+      mockEpmcCitations.mockRejectedValue(
+        new McpError(JsonRpcErrorCode.ServiceUnavailable, 'EPMC down', {
+          reason: 'europepmc_unreachable',
+        }),
+      );
+      mockOaCitedBy.mockRejectedValue(
+        new McpError(JsonRpcErrorCode.ServiceUnavailable, 'OpenAlex down', {
+          reason: 'openalex_unreachable',
+        }),
+      );
+
+      const error = await rejection(
+        findRelatedTool.input.parse({ pmid: SOURCE, relationship: 'cited_by' }),
+        createMockContext({ errors: findRelatedTool.errors }),
+      );
+
+      expect(failureData(error).reason).toBe('all_providers_failed');
+      expect(failureData(error).attempted).toEqual([
+        { provider: 'ncbi', reason: 'ncbi_unreachable', message: 'NCBI down' },
+        { provider: 'icite', reason: 'icite_unreachable', message: 'NIH iCite request failed' },
+        { provider: 'europepmc', reason: 'europepmc_unreachable', message: 'EPMC down' },
+        { provider: 'openalex', reason: 'openalex_unreachable', message: 'OpenAlex down' },
+      ]);
+      expect(failureData(error).recovery?.hint).toBe(
+        'Providers attempted: NCBI (ncbi_unreachable), NIH iCite (icite_unreachable), Europe PMC (europepmc_unreachable), OpenAlex (openalex_unreachable). Retry the transient failures after a brief delay.',
+      );
+    });
+  });
+
+  describe('caller cancellation', () => {
+    const cancellation = () => {
+      const controller = new AbortController();
+      const reason = new DOMException('The caller cancelled the request.', 'AbortError');
+      return { controller, reason };
+    };
+
+    it('rethrows a cancellation that lands on iCite, never serving ELink’s list as a partial answer', async () => {
+      const { controller, reason } = cancellation();
+      mockIciteCitedBy.mockImplementation(() => {
+        controller.abort(reason);
+        return Promise.reject(reason);
+      });
+
+      await expect(run({}, controller.signal).result).rejects.toBe(reason);
+      expect(mockESummary).not.toHaveBeenCalled();
+      expect(mockEpmcCitations).not.toHaveBeenCalled();
+      // Nothing was cached: the next call asks both again.
+      await run().result;
+      expect(mockIciteCitedBy).toHaveBeenCalledTimes(2);
+    });
+
+    it('aborts the shared load the cancelled caller was its only waiter for', async () => {
+      const { controller, reason } = cancellation();
+      mockELink.mockImplementation(
+        (_params: unknown, options: { signal: AbortSignal }) =>
+          new Promise((_resolve, reject) => {
+            options.signal.addEventListener('abort', () => reject(options.signal.reason), {
+              once: true,
+            });
+          }),
+      );
+      const { result } = run({}, controller.signal);
+      await vi.waitFor(() => expect(mockELink).toHaveBeenCalledOnce());
+      controller.abort(reason);
+
+      await expect(result).rejects.toBe(reason);
+      expect(mockELink.mock.calls[0]?.[1].signal.aborted).toBe(true);
+      expect(mockIciteCitedBy.mock.calls[0]?.[2].aborted).toBe(true);
+    });
+
+    it('lets a call sharing the load finish when the other caller cancels', async () => {
+      const { controller, reason } = cancellation();
+      let answer: (value: unknown) => void = () => {};
+      mockELink.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            answer = resolve;
+          }),
+      );
+      const cancelled = run({}, controller.signal);
+      const kept = run({ maxResults: 50 });
+      await vi.waitFor(() => expect(mockELink).toHaveBeenCalledOnce());
+
+      controller.abort(reason);
+      await expect(cancelled.result).rejects.toBe(reason);
+      expect(mockELink.mock.calls[0]?.[1].signal.aborted).toBe(false);
+      expect(mockIciteCitedBy.mock.calls[0]?.[2].aborted).toBe(false);
+
+      answer(eLinkResponse(ELINK, 'pubmed_pubmed_citedin'));
+      expect(pmidsOf(await kept.result)).toEqual(UNION);
+      expect(getEnrichment(kept.ctx).source).toBe('icite');
+      expect(mockELink).toHaveBeenCalledOnce();
+      expect(mockIciteCitedBy).toHaveBeenCalledOnce();
+    });
+  });
+
+  /**
+   * A degraded NIH iCite beside an ELink that answers, through the real `IciteService`
+   * (its status mapping, its one-retry ladder, its deadline) with only `fetch` stubbed
+   * for the iCite host. Once ELink has answered, the call waits for iCite at most a 5 s
+   * grace, then serves ELink's list with the partial-answer notice, the cut request
+   * aborted. The fake clock pins how long each failure class holds the call; ELink
+   * answers at once unless a test says otherwise, so that is the time past ELink.
+   */
+  describe('a degraded NIH iCite beside an answering ELink', () => {
+    const GRACE_MS = 5_000;
+    /** iCite's record for the source, as `/pubs` serves it under the citing-list `fl`. */
+    const ICITE_RECORD = {
+      data: [{ pmid: Number(SOURCE), citation_count: ICITE.length, cited_by: ICITE }],
+    };
+    let random: { mockRestore: () => void };
+    /** The signal of each request iCite was sent, in order. */
+    let signals: AbortSignal[];
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      // Jitter at its midpoint: a 1 s first backoff, exactly.
+      random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+      // The values `initIciteService` reads by default: a 20 s request timeout, 3 retries.
+      mockIcite.service = new RealIciteService(new IciteApiClient(), 20_000, 3);
+      signals = [];
+    });
+
+    afterEach(() => {
+      random.mockRestore();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    });
+
+    /** Stubs iCite's `fetch` with `respond`, recording each request's signal. */
+    const icite = (
+      respond: (url: URL, init: RequestInit | undefined) => Response | Promise<Response>,
+    ) =>
+      stubIciteFetch((url, init) => {
+        if (init?.signal) signals.push(init.signal);
+        return respond(url, init);
+      });
+
+    /** iCite's record for the source `ms` after the request, unless the request aborts first. */
+    const answeringAfter = (ms: number) => (_url: URL, init: RequestInit | undefined) =>
+      new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => resolve(jsonResponse(ICITE_RECORD)), ms);
+        init?.signal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer);
+            reject(init.signal?.reason);
+          },
+          { once: true },
+        );
+      });
+
+    const status =
+      (code: number, headers: Record<string, string> = {}) =>
+      () =>
+        new Response('iCite refused the request', { status: code, headers });
+
+    const partialNotice = (reason: string, retry: boolean) =>
+      `NIH iCite did not answer (${reason}); these citing articles are NCBI ELink's alone and can miss ones NIH iCite lists.${retry ? ' Retry after a brief delay for the merged list.' : ''}`;
+
+    /** Runs one `cited_by` call to settlement on the fake clock, and how long it took. */
+    async function settle() {
+      const ctx = createMockContext({ errors: findRelatedTool.errors });
+      const startedAt = Date.now();
+      let settledAfterMs = Number.NaN;
+      const call = Promise.resolve(
+        findRelatedTool.handler(
+          findRelatedTool.input.parse({ pmid: SOURCE, relationship: 'cited_by', maxResults: 50 }),
+          ctx,
+        ),
+      ).finally(() => {
+        settledAfterMs = Date.now() - startedAt;
+      });
+      await vi.runAllTimersAsync();
+      const result = await call;
+      return { enrichment: getEnrichment(ctx), result, settledAfterMs };
+    }
+
+    it.each([
+      {
+        label: 'an HTTP 503 twice',
+        respond: status(503),
+        reason: 'icite_unreachable',
+        retry: true,
+        heldMs: 1_000,
+        requests: 2,
+      },
+      {
+        label: 'an HTTP 504 twice',
+        respond: status(504),
+        reason: 'icite_timed_out',
+        retry: true,
+        heldMs: 1_000,
+        requests: 2,
+      },
+      {
+        label: 'with a network failure twice',
+        respond: () => Promise.reject(new TypeError('fetch failed')),
+        reason: 'icite_unreachable',
+        retry: true,
+        heldMs: 1_000,
+        requests: 2,
+      },
+      {
+        label: 'an HTML page with status 200 twice',
+        respond: () =>
+          new Response('<html><body>Checking your browser</body></html>', {
+            status: 200,
+            headers: { 'content-type': 'text/html' },
+          }),
+        reason: 'icite_invalid_response',
+        retry: true,
+        heldMs: 1_000,
+        requests: 2,
+      },
+      {
+        label: 'an HTTP 429 asking for a 2 s wait, twice',
+        respond: status(429, { 'retry-after': '2' }),
+        reason: 'rate_limited',
+        retry: true,
+        heldMs: 2_000,
+        requests: 2,
+      },
+      {
+        label: 'an HTTP 429 asking for a wait past the grace',
+        respond: status(429, { 'retry-after': '10' }),
+        reason: 'icite_deadline_exceeded',
+        retry: true,
+        heldMs: GRACE_MS,
+        requests: 1,
+      },
+      {
+        label: 'with no headers',
+        respond: hangingUntilAborted,
+        reason: 'icite_deadline_exceeded',
+        retry: true,
+        heldMs: GRACE_MS,
+        requests: 1,
+      },
+      {
+        label: 'with a body that stalls after its 200 headers',
+        respond: stallingAfterHeaders,
+        reason: 'icite_deadline_exceeded',
+        retry: true,
+        heldMs: GRACE_MS,
+        requests: 1,
+      },
+      {
+        label: 'an HTTP 403',
+        respond: status(403),
+        reason: 'unclassified_error',
+        retry: false,
+        heldMs: 0,
+        requests: 1,
+      },
+      {
+        label: 'an HTTP 404',
+        respond: status(404),
+        reason: 'unclassified_error',
+        retry: false,
+        heldMs: 0,
+        requests: 1,
+      },
+      {
+        label: 'an HTTP 422',
+        respond: status(422),
+        reason: 'unclassified_error',
+        retry: false,
+        heldMs: 0,
+        requests: 1,
+      },
+      {
+        label: 'with a record for another PMID',
+        respond: () => jsonResponse({ data: [{ pmid: 1, citation_count: 0, cited_by: null }] }),
+        reason: 'icite_unrequested_record',
+        retry: false,
+        heldMs: 0,
+        requests: 1,
+      },
+    ])(
+      'serves ELink’s list with the partial notice when iCite answers $label: $reason, held $heldMs ms',
+      async ({ respond, reason, retry, heldMs, requests }) => {
+        const fetchMock = icite(respond);
+        const { enrichment, result, settledAfterMs } = await settle();
+
+        expect(result.articles.map((a) => a.pmid)).toEqual(ELINK);
+        expect(result.totalCount).toBe(ELINK.length);
+        expect(enrichment.source).toBe('ncbi');
+        expect(enrichment.notice).toBe(partialNotice(reason, retry));
+        expect(settledAfterMs).toBe(heldMs);
+        expect(fetchMock).toHaveBeenCalledTimes(requests);
+      },
+    );
+
+    it.each([
+      ['with no headers', hangingUntilAborted],
+      ['with a body that stalls after its 200 headers', stallingAfterHeaders],
+    ] as const)(
+      'aborts the iCite request the grace cuts, at the grace, when iCite answers %s',
+      async (_label, respond) => {
+        icite(respond);
+        let settled = false;
+        const call = Promise.resolve(
+          findRelatedTool.handler(
+            findRelatedTool.input.parse({ pmid: SOURCE, relationship: 'cited_by' }),
+            createMockContext({ errors: findRelatedTool.errors }),
+          ),
+        ).finally(() => {
+          settled = true;
+        });
+
+        await vi.advanceTimersByTimeAsync(GRACE_MS - 1);
+        expect(settled).toBe(false);
+        expect(signals[0]?.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toBe(true);
+        expect(signals).toHaveLength(1);
+        expect(signals[0]?.aborted).toBe(true);
+        await call;
+      },
+    );
+
+    it('waits for a healthy iCite that answers inside the grace, serving the merged list', async () => {
+      icite(answeringAfter(GRACE_MS - 1));
+      const { enrichment, result, settledAfterMs } = await settle();
+
+      expect(result.articles.map((a) => a.pmid)).toEqual(UNION);
+      expect(enrichment.source).toBe('icite');
+      expect(enrichment.notice).toBeUndefined();
+      expect(settledAfterMs).toBe(GRACE_MS - 1);
+    });
+
+    it('cuts an iCite that would answer just past the grace, serving ELink’s list', async () => {
+      icite(answeringAfter(GRACE_MS + 1));
+      const { enrichment, result, settledAfterMs } = await settle();
+
+      expect(result.articles.map((a) => a.pmid)).toEqual(ELINK);
+      expect(enrichment.source).toBe('ncbi');
+      expect(enrichment.notice).toBe(partialNotice('icite_deadline_exceeded', true));
+      expect(settledAfterMs).toBe(GRACE_MS);
+      expect(signals[0]?.aborted).toBe(true);
+    });
+
+    it('counts the grace from ELink’s answer, not from the call’s start', async () => {
+      icite(hangingUntilAborted);
+      mockELink.mockImplementation(
+        () =>
+          new Promise((resolve) =>
+            setTimeout(() => resolve(eLinkResponse(ELINK, 'pubmed_pubmed_citedin')), 3_000),
+          ),
+      );
+      const { enrichment, settledAfterMs } = await settle();
+
+      expect(settledAfterMs).toBe(3_000 + GRACE_MS);
+      expect(enrichment.notice).toBe(partialNotice('icite_deadline_exceeded', true));
+    });
+
+    it('carries the grace-cut notice in content[] as in structuredContent', async () => {
+      icite(hangingUntilAborted);
+      const call = runToolContract(findRelatedTool, {
+        pmid: SOURCE,
+        relationship: 'cited_by',
+        maxResults: 50,
+      });
+      await vi.runAllTimersAsync();
+      const result = await call;
+
+      const notice = partialNotice('icite_deadline_exceeded', true);
+      expect((result.structuredContent as { notice?: string }).notice).toBe(notice);
+      expect(contractText(result)).toContain(`> ${notice}`);
+    });
+
+    it('remembers no grace cut: the next call asks iCite afresh and waits its grace again', async () => {
+      const fetchMock = icite(hangingUntilAborted);
+      await settle();
+      const { settledAfterMs } = await settle();
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(mockELink).toHaveBeenCalledTimes(2);
+      expect(settledAfterMs).toBe(GRACE_MS);
+    });
+
+    it('falls back to Europe PMC 1 s in when ELink fails and iCite answers 503 on its one retry', async () => {
+      icite(status(503));
+      mockELink.mockRejectedValue(elinkDown());
+      const { enrichment, result, settledAfterMs } = await settle();
+
+      expect(result.articles.map((a) => a.pmid)).toEqual(['201']);
+      expect(enrichment.source).toBe('europepmc');
+      expect(settledAfterMs).toBe(1_000);
+    });
+
+    it('rethrows a cancellation that lands during the grace, never serving ELink’s list, and aborts the iCite request', async () => {
+      icite(hangingUntilAborted);
+      const controller = new AbortController();
+      const reason = new DOMException('The caller cancelled the request.', 'AbortError');
+      const call = Promise.resolve(
+        findRelatedTool.handler(
+          findRelatedTool.input.parse({ pmid: SOURCE, relationship: 'cited_by' }),
+          createMockContext({ errors: findRelatedTool.errors, signal: controller.signal }),
+        ),
+      );
+      const outcome = call.then(
+        () => 'served',
+        (error: unknown) => error,
+      );
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      controller.abort(reason);
+
+      expect(await outcome).toBe(reason);
+      expect(signals[0]?.aborted).toBe(true);
+      expect(mockESummary).not.toHaveBeenCalled();
+    });
+  });
+
+  it('leaves similar and references on ELink alone, never asking iCite', async () => {
+    mockELink.mockResolvedValue(eLinkResponse(['101', '102']));
+    await run({ relationship: 'similar' }).result;
+    mockELink.mockResolvedValue(eLinkResponse(['301'], 'pubmed_pubmed_refs'));
+    await run({ relationship: 'references' }).result;
+
+    expect(mockIciteCitedBy).not.toHaveBeenCalled();
   });
 });

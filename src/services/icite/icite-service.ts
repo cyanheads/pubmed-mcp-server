@@ -1,8 +1,10 @@
 /**
- * @fileoverview NIH iCite service behind `pubmed_fetch_citation_metrics`: one
+ * @fileoverview NIH iCite service behind `pubmed_fetch_citation_metrics` (a batch
+ * of metrics records) and `pubmed_find_related` (one record's citing PMIDs): one
  * `/pubs` request per call, retried on transient failures within a total
- * deadline, its records normalized and checked against the PMIDs sent — a
- * record for a PMID not sent fails as `icite_unrequested_record`, unretried.
+ * deadline — the citing-list request at most once — its records checked against
+ * the PMIDs sent — a record for a PMID not sent fails as
+ * `icite_unrequested_record`, unretried.
  *
  * The total deadline is iCite's own, or the time the tool call has left when
  * that is less. Its expiry ends the call as `icite_deadline_exceeded`. Once the
@@ -30,8 +32,18 @@ import { logger, requestContextService, withRetry } from '@cyanheads/mcp-ts-core
 
 import { getServerConfig } from '@/config/server-config.js';
 import { type CallDeadline, upstreamBound } from '@/services/call-deadline.js';
-import { IciteApiClient } from './api-client.js';
-import { ICITE_DEADLINE_MS, type IciteRawRecord, type IciteRecord } from './types.js';
+import { IciteApiClient, type PubsRecord } from './api-client.js';
+import {
+  ICITE_CITED_BY_FIELDS,
+  ICITE_CITED_BY_MAX_RETRIES,
+  ICITE_DEADLINE_MS,
+  ICITE_FIELDS,
+  ICITE_MAX_PMID,
+  type IciteCitedBy,
+  type IciteCitedByRawRecord,
+  type IciteRawRecord,
+  type IciteRecord,
+} from './types.js';
 
 const CANONICAL_PMID_RE = /^[1-9]\d*$/;
 
@@ -113,6 +125,57 @@ function normalizeRecord(raw: IciteRawRecord): IciteRecord | undefined {
   };
 }
 
+/**
+ * A citing-list entry as the PMID it names: a positive integer no larger than
+ * {@link ICITE_MAX_PMID}, or the canonical digit string of one (iCite sends
+ * integers). `undefined` for anything else.
+ */
+function citingPmid(entry: unknown): number | undefined {
+  const pmid =
+    typeof entry === 'number'
+      ? entry
+      : typeof entry === 'string' && CANONICAL_PMID_RE.test(entry)
+        ? Number(entry)
+        : undefined;
+  return pmid !== undefined && Number.isSafeInteger(pmid) && pmid > 0 && pmid <= ICITE_MAX_PMID
+    ? pmid
+    : undefined;
+}
+
+/**
+ * A record's citing list. iCite leaves `cited_by` null rather than `[]` when it
+ * counts no citations, so null beside `citation_count: 0` is an empty list; null
+ * beside any other count, or a list holding anything that is not a PMID, leaves
+ * the citers unknown — never an empty list, and never a partial one.
+ */
+function citedByOf(raw: IciteCitedByRawRecord): IciteCitedBy {
+  const list = raw.cited_by;
+  if (list == null) {
+    return raw.citation_count === 0 ? { kind: 'listed', pmids: [] } : { kind: 'unlisted' };
+  }
+  if (!Array.isArray(list)) return { kind: 'unlisted' };
+  const pmids: number[] = [];
+  for (const entry of list) {
+    const pmid = citingPmid(entry);
+    if (pmid === undefined) return { kind: 'unlisted' };
+    pmids.push(pmid);
+  }
+  return { kind: 'listed', pmids };
+}
+
+/**
+ * The failure for a record whose PMID this call did not send. The same PMID list
+ * draws the same answer, so the error carries `retryable: false` itself — the
+ * framework fills in only the contract's recovery hint on a service throw, not
+ * its `retryable`.
+ */
+function unrequestedRecord(pmid: unknown): McpError {
+  return serviceUnavailable(
+    `NIH iCite answered with a record for PMID ${String(pmid)}, which this call did not request.`,
+    { reason: 'icite_unrequested_record', retryable: false, unrequestedPmid: String(pmid) },
+  );
+}
+
 const OPERATION = 'NIH iCite /pubs';
 
 /** The reason a failure the attempts stopped on is reported under, by its code, when it carries none. */
@@ -192,16 +255,14 @@ export class IciteService {
   ) {}
 
   /**
-   * Fetch the iCite records for `pmids` in one request. `pmids` must be
+   * Fetch the iCite metrics records for `pmids` in one request. `pmids` must be
    * distinct canonical PMIDs no larger than `ICITE_MAX_PMID` — iCite answers a
    * list with no PMID it accepts with its first 1,000 records instead.
    *
    * Records come back in iCite's order, one per PMID it knows; a PMID it does
    * not know is absent, with no error. A record for a PMID the call did not
    * send fails the call as `icite_unrequested_record`, unretried and marked
-   * `retryable: false` — repeating the request repeats the answer. The mark is
-   * set here because the framework fills in only the contract's recovery hint
-   * on a service throw, not its `retryable`.
+   * `retryable: false` — repeating the request repeats the answer.
    *
    * The call runs under {@link ICITE_DEADLINE_MS}, or under the time `deadline` has
    * left when that is less; a `deadline` already spent sends nothing and fails as
@@ -212,51 +273,103 @@ export class IciteService {
     ctx: Context,
     deadline?: CallDeadline,
   ): Promise<IciteRecord[]> {
-    const bound = upstreamBound(ICITE_DEADLINE_MS, deadline);
-    if (bound.spent && !ctx.signal.aborted) throw deadlineExceeded(bound.deadlineMs);
-
-    let loopSignal: AbortSignal | undefined;
-    let raw: IciteRawRecord[];
-    try {
-      raw = await withRetry(
-        ({ signal }) => {
-          loopSignal = signal;
-          /**
-           * The deadline's expiry reaches the request through `signal`. The per-request
-           * timeout stays uncapped: a timer shortened to the time left would fire at the
-           * deadline's own instant and could be read as an ordinary timeout.
-           */
-          return this.client.fetchPubs(pmids, this.timeoutMs, ctx, signal);
-        },
-        {
-          maxRetries: this.maxRetries,
-          deadlineMs: bound.remainingMs,
-          operation: OPERATION,
-          context: ctx,
-          signal: ctx.signal,
-        },
-      );
-    } catch (error: unknown) {
-      if (ctx.signal.aborted) throw error;
-      // The caller is ruled out, so the loop's signal has aborted only if the deadline fired.
-      throw toServiceError(error, loopSignal?.aborted === true, bound.deadlineMs);
-    }
-
+    const raw: IciteRawRecord[] = await this.requestPubs(
+      pmids,
+      ICITE_FIELDS,
+      this.maxRetries,
+      ctx,
+      ctx.signal,
+      deadline,
+    );
     const requested = new Set(pmids);
     return raw.map((entry) => {
       const record = normalizeRecord(entry);
-      if (!record || !requested.has(record.pmid)) {
-        throw serviceUnavailable(
-          `NIH iCite answered with a record for PMID ${String(entry.pmid)}, which this call did not request.`,
-          {
-            reason: 'icite_unrequested_record',
-            retryable: false,
-            unrequestedPmid: String(entry.pmid),
-          },
-        );
-      }
+      if (!record || !requested.has(record.pmid)) throw unrequestedRecord(entry.pmid);
       return record;
     });
+  }
+
+  /**
+   * Fetch the PMIDs of the articles iCite lists as citing `pmid`, a canonical PMID,
+   * in one request with its own `fl` list ({@link ICITE_CITED_BY_FIELDS}). A PMID
+   * iCite cannot be sent — `0`, or past `ICITE_MAX_PMID` — is answered `no_record`
+   * without a request; so is one iCite has no record for. The list keeps iCite's
+   * order, which is no PMID order.
+   *
+   * Runs under the same deadline and failure reasons as {@link fetchRecords}, a
+   * record for another PMID failing as `icite_unrequested_record`, but makes at
+   * most {@link ICITE_CITED_BY_MAX_RETRIES} retry. `signal` stands in for
+   * `ctx.signal`, which supplies only the log context: an abort of `signal` passes
+   * through unchanged, so a load shared by several tool calls can run under an
+   * abort of its own.
+   */
+  async fetchCitedBy(
+    pmid: string,
+    ctx: Context,
+    signal: AbortSignal,
+    deadline?: CallDeadline,
+  ): Promise<IciteCitedBy> {
+    if (!CANONICAL_PMID_RE.test(pmid) || Number(pmid) > ICITE_MAX_PMID)
+      return { kind: 'no_record' };
+    const raw: IciteCitedByRawRecord[] = await this.requestPubs(
+      [pmid],
+      ICITE_CITED_BY_FIELDS,
+      Math.min(this.maxRetries, ICITE_CITED_BY_MAX_RETRIES),
+      ctx,
+      signal,
+      deadline,
+    );
+    let record: IciteCitedByRawRecord | undefined;
+    for (const entry of raw) {
+      if (String(entry.pmid) !== pmid) throw unrequestedRecord(entry.pmid);
+      record = entry;
+    }
+    return record ? citedByOf(record) : { kind: 'no_record' };
+  }
+
+  /**
+   * One `/pubs` request for `pmids` and `fields`, retried up to `maxRetries` times on
+   * transient failures under {@link ICITE_DEADLINE_MS} or the time `deadline` has
+   * left, whichever is less. A spent `deadline` sends nothing and fails as
+   * `icite_deadline_exceeded`; an abort of `signal` passes through unchanged; every
+   * other failure is mapped by {@link toServiceError}.
+   */
+  private async requestPubs(
+    pmids: readonly string[],
+    fields: readonly string[],
+    maxRetries: number,
+    ctx: Context,
+    signal: AbortSignal,
+    deadline: CallDeadline | undefined,
+  ): Promise<PubsRecord[]> {
+    const bound = upstreamBound(ICITE_DEADLINE_MS, deadline);
+    if (bound.spent && !signal.aborted) throw deadlineExceeded(bound.deadlineMs);
+
+    let loopSignal: AbortSignal | undefined;
+    try {
+      return await withRetry(
+        ({ signal: attemptSignal }) => {
+          loopSignal = attemptSignal;
+          /**
+           * The deadline's expiry reaches the request through `attemptSignal`. The
+           * per-request timeout stays uncapped: a timer shortened to the time left would
+           * fire at the deadline's own instant and could be read as an ordinary timeout.
+           */
+          return this.client.fetchPubs(pmids, fields, this.timeoutMs, ctx, attemptSignal);
+        },
+        {
+          maxRetries,
+          deadlineMs: bound.remainingMs,
+          operation: OPERATION,
+          context: ctx,
+          signal,
+        },
+      );
+    } catch (error: unknown) {
+      if (signal.aborted) throw error;
+      // The caller is ruled out, so the loop's signal has aborted only if the deadline fired.
+      throw toServiceError(error, loopSignal?.aborted === true, bound.deadlineMs);
+    }
   }
 }
 

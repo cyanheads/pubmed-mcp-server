@@ -83,3 +83,21 @@ export function hangingUntilAborted(_url: URL, init: RequestInit | undefined): P
     signal.addEventListener('abort', () => reject(signal.reason), { once: true });
   });
 }
+
+/**
+ * A fetch whose 200 headers arrive at once and whose body sends one chunk, then
+ * neither another nor its end. Like a real `fetch`, the body errors with the
+ * request signal's reason when that signal aborts.
+ */
+export function stallingAfterHeaders(_url: URL, init: RequestInit | undefined): Response {
+  const signal = init?.signal;
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"data":[{"pmid":'));
+        signal?.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+      },
+    }),
+    { status: 200, headers: { 'content-type': 'application/json' } },
+  );
+}

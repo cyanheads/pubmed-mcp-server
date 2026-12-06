@@ -10,11 +10,13 @@
 export const ICITE_API_BASE = 'https://icite.od.nih.gov/api';
 
 /**
- * The `fl` allowlist every request sends. iCite drops a misspelled field name
- * without an error, and a request naming no valid field answers with a larger
- * default record, so the list is fixed here and pinned by a test. `cited_by_clin`,
- * the clinical citing PMIDs, is counted on every record and returned on request;
- * the unbounded `cited_by` and `references` arrays are never requested.
+ * The `fl` allowlist the metrics request sends. iCite drops a misspelled field
+ * name without an error, and a request naming no valid field answers with a
+ * larger default record, so the list is fixed here and pinned by a test.
+ * `cited_by_clin`, the clinical citing PMIDs, is counted on every record and
+ * returned on request. The unbounded `cited_by` array is not on it: only
+ * {@link ICITE_CITED_BY_FIELDS} requests it, for `pubmed_find_related`, which
+ * pages it. `references` is never requested.
  */
 export const ICITE_FIELDS = [
   'pmid',
@@ -40,6 +42,13 @@ export const ICITE_FIELDS = [
 ] as const;
 
 /**
+ * The `fl` allowlist of the citing-list request: the record's PMID, its citation
+ * count, and every citing PMID. `citation_count` tells a record with no citers,
+ * whose `cited_by` iCite leaves null, from one whose list is missing.
+ */
+export const ICITE_CITED_BY_FIELDS = ['pmid', 'citation_count', 'cited_by'] as const;
+
+/**
  * Largest PMID sent to iCite. iCite reads a `pmids` value it does not accept as
  * a PMID — `0`, or a number as large as 2,147,483,647 — as no PMID at all, and a
  * request left with none answers with its first 1,000 records from PMID 1. It
@@ -54,6 +63,14 @@ export const ICITE_MAX_PMID = 1_000_000_000;
  * so the retry ladder settles inside a client's 60-second request timeout.
  */
 export const ICITE_DEADLINE_MS = 50_000;
+
+/**
+ * Most retries the citing-list request makes, whatever the configured count.
+ * `pubmed_find_related` waits for that list beside NCBI ELink's, so a degraded
+ * iCite gets one second chance rather than a ladder of backoffs the call would sit
+ * through; the metrics request keeps the configured count.
+ */
+export const ICITE_CITED_BY_MAX_RETRIES = 1;
 
 /** A record as iCite serves it under {@link ICITE_FIELDS}. Every metric can be null or absent. */
 export interface IciteRawRecord {
@@ -78,6 +95,28 @@ export interface IciteRawRecord {
   title?: unknown;
   year?: unknown;
 }
+
+/** A record as iCite serves it under {@link ICITE_CITED_BY_FIELDS}. */
+export interface IciteCitedByRawRecord {
+  citation_count?: unknown;
+  cited_by?: unknown;
+  pmid: number | string;
+}
+
+/**
+ * What iCite holds on one PMID's citing articles.
+ *
+ * - `listed` — the record and its citing PMIDs, in iCite's order (no PMID order).
+ *   Empty when iCite counts no citations: it leaves `cited_by` null beside a
+ *   `citation_count` of 0.
+ * - `no_record` — iCite has no record for the PMID.
+ * - `unlisted` — iCite has the record, but its `cited_by` is null beside a count
+ *   other than 0, or holds a value that is not a PMID: its citers are unknown.
+ */
+export type IciteCitedBy =
+  | { readonly kind: 'listed'; readonly pmids: readonly number[] }
+  | { readonly kind: 'no_record' }
+  | { readonly kind: 'unlisted' };
 
 /**
  * One iCite record, normalized: camelCase names, a null or absent upstream
