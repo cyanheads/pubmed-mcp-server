@@ -17,7 +17,9 @@
  * in `output` so `format()` can state it in the header beside the returned
  * count. A summary is the brief-summary row `pubmed_find_related` returns too
  * (`_summary-row.ts`), and its `docType` is rendered only when it marks
- * something other than an ordinary journal article (`citation`).
+ * something other than an ordinary journal article (`citation`). A summary
+ * carrying linked retraction or correction notices opens on them, under its
+ * heading.
  * @module src/mcp-server/tools/definitions/search-articles.tool
  */
 
@@ -43,6 +45,7 @@ import {
   EDAM_PUBMED_ID,
   SCHEMA_SEARCH_ACTION,
 } from './_concepts.js';
+import { noticeLines } from './_notices.js';
 import { pageSizeCeiling, pageSizeClampNotice } from './_page-size.js';
 import { type SummaryRow, summaryRow, summaryRowSchema } from './_summary-row.js';
 import {
@@ -408,9 +411,122 @@ function eSearchSpelling(word: string): string {
   return word.toLowerCase().replace(TERM_PUNCTUATION, ' ').trim();
 }
 
+/** A character that ends a word of an unquoted term in a `QueryTranslation`. */
+const TERM_DELIMITERS = new Set(' ,()[]"');
+
+/**
+ * The author and investigator terms an ESearch `QueryTranslation` holds
+ * unquoted (`smith, jd[Author]`), each as its words: split at spaces and
+ * commas, lowercased, and kept once per word order. ESearch writes a quoted
+ * phrase it mapped to an author or investigator this way, never quoted, and
+ * uppercases its operators. A term's text runs to its tag from the start, a
+ * parenthesis, an operator (`AND`, `OR`, `NOT`), or the previous tag, and a
+ * term holding a quoted run is not unquoted. Only the tags ESearch writes,
+ * `[Author]` and `[Investigator]`, count; any other (`[Author - First]`, `[Date
+ * - Publication]`, `[All Fields]`, a caller's `[au]` in a translation ESearch
+ * kept as sent) and the text inside a tag's brackets never supply a term. One
+ * pass, linear in `queryTranslation`: an unclosed `[` or `"` runs to its end.
+ * (#335)
+ */
+function authorTerms(queryTranslation: string): string[][] {
+  const terms = new Map<string, string[]>();
+  /** The current term's words so far, or `undefined` once it holds a quoted run. */
+  let words: string[] | undefined = [];
+  let wordStart = -1;
+  let tagStart = -1;
+  let quoted = false;
+  for (let i = 0; i < queryTranslation.length; i++) {
+    const char = queryTranslation.charAt(i);
+    if (quoted) {
+      if (char === '"') quoted = false;
+      continue;
+    }
+    if (tagStart >= 0) {
+      if (char === ']') {
+        const tag = queryTranslation.slice(tagStart, i);
+        if ((tag === 'Author' || tag === 'Investigator') && words?.length) {
+          terms.set(words.join(' '), words);
+        }
+        words = [];
+        tagStart = -1;
+      }
+      continue;
+    }
+    if (!TERM_DELIMITERS.has(char)) {
+      if (wordStart < 0) wordStart = i;
+      continue;
+    }
+    if (wordStart >= 0) {
+      const word = queryTranslation.slice(wordStart, i);
+      wordStart = -1;
+      if (word === 'AND' || word === 'OR' || word === 'NOT') words = [];
+      else words?.push(word.toLowerCase());
+    }
+    if (char === '"') {
+      quoted = true;
+      words = undefined;
+    } else if (char === '[') {
+      tagStart = i + 1;
+    } else if (char !== ' ' && char !== ',') {
+      words = [];
+    }
+  }
+  return [...terms.values()];
+}
+
+/** Where {@link partitionQuotedPhrases} sorts a phrase. */
+type PhraseVerdict = 'searchedAsWords' | 'matchedNothing' | 'undetermined';
+
+/**
+ * A check of whether an author or investigator term ({@link authorTerms})
+ * holds only words of a phrase, given as its parts in ESearch's spelling:
+ * `searchedAsWords` when one does, `matchedNothing` when none does. A term
+ * holding a word none of `partsList` holds is dropped; any other is filed under
+ * its word the fewest of them hold, so a phrase reads only the terms filed under
+ * its own parts and stops at the first that fits. A worst-case input still has
+ * no linear index, so the word checks, made in call order, stop at `budget`,
+ * proportional to the input: a phrase they leave unsettled while terms remain
+ * filed under its parts is `undetermined`, never reported as matching nothing.
+ * (#335)
+ */
+function authorTermCheck(
+  partsList: readonly ReadonlySet<string>[],
+  queryTranslation: string,
+  budget: number,
+): (parts: ReadonlySet<string>) => PhraseVerdict {
+  const phrasesHolding = new Map<string, number>();
+  for (const parts of partsList) {
+    for (const part of parts) phrasesHolding.set(part, (phrasesHolding.get(part) ?? 0) + 1);
+  }
+  const termsByWord = new Map<string, string[][]>();
+  for (const term of authorTerms(queryTranslation)) {
+    let key = '';
+    let fewest = Number.POSITIVE_INFINITY;
+    for (const word of term) {
+      const holding = phrasesHolding.get(word) ?? 0;
+      if (holding < fewest) [key, fewest] = [word, holding];
+    }
+    if (fewest === 0) continue;
+    const filed = termsByWord.get(key);
+    if (filed) filed.push(term);
+    else termsByWord.set(key, [term]);
+  }
+  let checks = budget;
+  return (parts) => {
+    for (const part of parts) {
+      for (const term of termsByWord.get(part) ?? []) {
+        checks -= term.length;
+        if (checks < 0) return 'undetermined';
+        if (term.every((word) => parts.has(word))) return 'searchedAsWords';
+      }
+    }
+    return 'matchedNothing';
+  };
+}
+
 /**
  * The phrases ESearch lists in `QuotedPhraseNotFound` (decoded, as quoted),
- * split by what it did with each. PubMed searches an untagged phrase outside
+ * sorted by what it did with each. PubMed searches an untagged phrase outside
  * its phrase index as separate words, dropping any it cannot map to a term; a
  * phrase none of whose words it could search is kept whole in the
  * `QueryTranslation` and matches nothing, or is dropped from an OR. So an
@@ -418,41 +534,67 @@ function eSearchSpelling(word: string): string {
  * while at least one of its words, in ESearch's spelling
  * ({@link eSearchSpelling}), appears in a term quoted there: on its own, or
  * inside a longer unit ESearch mapped it with (`"b cell zzqxw"` runs as `"b
- * lymphocytes"[MeSH Terms] OR … OR "b cell"[All Fields]`). Absence alone is not
- * the test: `"zzqxw yyqzv" OR heart` runs `heart` alone. ESearch never searches
- * a tagged phrase as words, so one listed matched nothing. Each list keeps
- * ESearch's order. Linear in the phrases and the translation: one pass builds
- * its quoted terms and their words, read only once an untagged phrase needs
- * them, and each word is one lookup per part. (#325)
+ * lymphocytes"[MeSH Terms] OR … OR "b cell"[All Fields]`). It was also searched
+ * as words when an author or investigator term, which ESearch writes unquoted,
+ * holds only words of it (`"smith jd zzqxw"` runs as `smith, jd[Author] OR …`):
+ * a caller's author clause holding any word outside the phrase never counts.
+ * Absence alone is not the test: `"zzqxw yyqzv" OR heart` runs `heart` alone.
+ * ESearch never searches a tagged phrase as words, so one listed matched
+ * nothing. A phrase whose author terms were not all checked
+ * ({@link authorTermCheck}) is `undetermined`, a list present only when it holds
+ * one. Each list keeps ESearch's order. Linear in the phrases and the
+ * translation: one pass builds its quoted terms and their words, read only once
+ * an untagged phrase needs them, each word is one lookup per part, and the
+ * author terms are read only for a phrase neither rule above settles. (#325,
+ * #335)
  *
  * @internal exported for direct unit tests
  */
 export function partitionQuotedPhrases(
   phrases: string[],
   queryTranslation: string,
-): { searchedAsWords: string[]; matchedNothing: string[] } {
+): { searchedAsWords: string[]; matchedNothing: string[]; undetermined?: string[] } {
   let quoted: ReturnType<typeof quotedTerms> | undefined;
-  const searchedAsWords: string[] = [];
-  const matchedNothing: string[] = [];
-  for (const phrase of phrases) {
-    const words = quotedPhraseText(phrase);
-    if (words !== undefined) {
-      quoted ??= quotedTerms(queryTranslation);
-      const { terms, words: termWords } = quoted;
-      const loosened =
-        !terms.has(words.toLowerCase()) &&
-        words.split(/\s+/).some((word) => {
-          const spelled = eSearchSpelling(word);
-          return spelled !== '' && spelled.split(' ').every((part) => termWords.has(part));
-        });
-      if (loosened) {
-        searchedAsWords.push(phrase);
-        continue;
-      }
+  const sorted: { phrase: string; verdict: PhraseVerdict }[] = phrases.map((phrase) => ({
+    phrase,
+    verdict: 'matchedNothing',
+  }));
+  /** Untagged phrases absent from the translation with no word in a quoted term, as parts. */
+  const pending: { entry: (typeof sorted)[number]; parts: ReadonlySet<string> }[] = [];
+  let pendingLength = 0;
+  for (const entry of sorted) {
+    const words = quotedPhraseText(entry.phrase);
+    if (words === undefined) continue;
+    quoted ??= quotedTerms(queryTranslation);
+    const { terms, words: termWords } = quoted;
+    if (terms.has(words.toLowerCase())) continue;
+    const spelled = words
+      .split(/\s+/)
+      .map(eSearchSpelling)
+      .filter((word) => word !== '');
+    if (spelled.some((word) => word.split(' ').every((part) => termWords.has(part)))) {
+      entry.verdict = 'searchedAsWords';
+    } else {
+      pending.push({ entry, parts: new Set(spelled.flatMap((word) => word.split(' '))) });
+      pendingLength += entry.phrase.length;
     }
-    matchedNothing.push(phrase);
   }
-  return { searchedAsWords, matchedNothing };
+  if (pending.length > 0) {
+    const check = authorTermCheck(
+      pending.map(({ parts }) => parts),
+      queryTranslation,
+      queryTranslation.length + pendingLength,
+    );
+    for (const { entry, parts } of pending) entry.verdict = check(parts);
+  }
+  const lists: Record<PhraseVerdict, string[]> = {
+    searchedAsWords: [],
+    matchedNothing: [],
+    undetermined: [],
+  };
+  for (const { phrase, verdict } of sorted) lists[verdict].push(phrase);
+  const { searchedAsWords, matchedNothing, undetermined } = lists;
+  return { searchedAsWords, matchedNothing, ...(undetermined.length > 0 && { undetermined }) };
 }
 
 /**
@@ -466,6 +608,16 @@ function searchedAsWordsNotice(phrases: string[]): string {
   const sentence = `PubMed did not find ${quoteClauses(phrases)} in its phrase index, so it dropped ${one ? 'the' : 'their'} quotes and searched each word it could map to a term on its own; the results are not limited to ${one ? 'that phrase' : 'those phrases'}.`;
   const searches = proximitySearches(phrases);
   return searches.length > 0 ? `${sentence} ${proximitySearchAdvice(searches)}` : sentence;
+}
+
+/**
+ * The sentence for the quoted phrases left `undetermined`
+ * ({@link partitionQuotedPhrases}): outside PubMed's phrase index, as ESearch
+ * reports, with neither of the other two claimed. Not a clause that matched
+ * nothing, so it leaves the empty-result guidance in place. (#335)
+ */
+function undeterminedPhrasesNotice(phrases: string[]): string {
+  return `PubMed did not find ${quoteClauses(phrases)} in its phrase index; whether it then searched a phrase's words on their own or matched nothing for it was not determined. Search a phrase alone to see how PubMed ran it.`;
 }
 
 /**
@@ -488,7 +640,10 @@ function windowNotice(unreachable: number): string {
  * - Phrases PubMed matched nothing for, advised by each clause's field (#294),
  *   with a proximity search for a tagged phrase that takes one (#325)
  * - Quoted phrases PubMed searched as separate words, so the results are not
- *   limited to them, with the proximity search to use instead (#325)
+ *   limited to them, with the proximity search to use instead (#325), among
+ *   them a phrase it mapped to an author or investigator (#335)
+ * - Quoted phrases outside the phrase index whose handling was not determined,
+ *   with neither of those claimed (#335)
  * - No matches at all (suggest spell-check / removing filters, #330)
  * - Pagination overshoot (offset ≥ totalCount)
  * - A page reaching PubMed's 9,999-record window with matches left past it,
@@ -500,7 +655,8 @@ function windowNotice(unreachable: number): string {
  * The one precedence rule: an unmatched phrase names the exact clause that
  * returned nothing, so it replaces the generic empty-result guidance, which
  * would only guess across every filter the request might have set. A phrase
- * searched as separate words did return its words' matches, so it is not one.
+ * searched as separate words did return its words' matches, so it is not one,
+ * and neither is one whose handling was not determined.
  */
 function buildNotice(args: {
   totalCount: number;
@@ -560,7 +716,7 @@ function buildNotice(args: {
   // decode leaves `&amp;` behind. One more single pass quotes the clause as the
   // caller wrote it, and spells it as the translation does; unquoted phrases
   // are split at those characters and never carry one. (#273)
-  const { searchedAsWords, matchedNothing } = partitionQuotedPhrases(
+  const { searchedAsWords, matchedNothing, undetermined } = partitionQuotedPhrases(
     (warningList?.QuotedPhraseNotFound ?? []).map(decodeHtmlEntities),
     queryTranslation,
   );
@@ -571,6 +727,7 @@ function buildNotice(args: {
   ];
   notices.push(...unmatchedClauseNotices(unmatchedPhrases, language));
   if (searchedAsWords.length > 0) notices.push(searchedAsWordsNotice(searchedAsWords));
+  if (undetermined) notices.push(undeterminedPhrasesNotice(undetermined));
 
   if (totalCount === 0) {
     if (unmatchedPhrases.length === 0) {
@@ -1158,6 +1315,10 @@ export const searchArticlesTool = tool('pubmed_search_articles', {
         // Render-time only — `structuredContent.summaries[].title` keeps the
         // plain-text value the eSummary parser produced. (#102)
         lines.push(`\n#### ${escapeMarkdownInline(s.title ?? s.pmid)}`);
+        // A retraction or correction qualifies everything below it, so it
+        // leads; the blank line after the list keeps the fields from reading as
+        // lines of its last entry. (#338)
+        if (s.notices?.length) lines.push('', ...noticeLines(s.notices), '');
         lines.push(`**PMID:** ${s.pmid}`);
         // Every eSummary string below is escaped the same way (#255), with the
         // paragraph escape: these lines form one paragraph, where a lone

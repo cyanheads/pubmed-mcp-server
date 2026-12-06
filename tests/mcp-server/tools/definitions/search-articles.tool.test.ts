@@ -34,6 +34,10 @@ import {
   LANGUAGES_BY_PMID,
   LANGUAGES_ESUMMARY_XML,
 } from '../../../services/ncbi/parsing/_language-fixtures.js';
+import {
+  NOTICES_ESUMMARY_XML,
+  NOTICES_PMIDS,
+} from '../../../services/ncbi/parsing/_notice-fixtures.js';
 
 const mockESearch = vi.fn();
 const mockESummary = vi.fn();
@@ -2307,6 +2311,75 @@ describe('searchArticlesTool', () => {
       expect(description).toContain('searched as separate words');
       expect(description).toContain('proximity');
     });
+
+    describe('a phrase ESearch mapped to an author or investigator (issue #335)', () => {
+      /** How ESearch ran `"smith jd zzqxw"`, as captured on 2026-12-05. */
+      const SMITH_JD = 'smith, jd[Author] OR smith jd[Author] OR smith jd[Investigator]';
+      const SMITH_JD_NOTICE = `${searchedAsWords('`"smith jd zzqxw"`')} ${proximity('`"smith jd zzqxw"[tiab:~0]`')}`;
+
+      it('says PubMed searched the words of a phrase it mapped to an author, at its 1,873 hits (step 1)', async () => {
+        mockESearch.mockResolvedValue(
+          eSearchResultOf(phraseXml(1873, SMITH_JD, ['"smith jd zzqxw"'])),
+        );
+        const { notice, text } = await noticeOf({ query: '"smith jd zzqxw"', maxResults: 0 });
+
+        expect(notice).toBe(SMITH_JD_NOTICE);
+        expect(text).toContain(notice);
+        expect(notice).not.toContain('contributed no results');
+      });
+
+      it('follows it with the guidance for a query with filters when nothing matched (step 2)', async () => {
+        mockESearch.mockResolvedValue(
+          eSearchResultOf(
+            phraseXml(0, `(${SMITH_JD}) AND 1900/01/01:1901/12/31[Date - Publication]`, [
+              '"smith jd zzqxw"',
+            ]),
+          ),
+        );
+        const { notice, text } = await noticeOf({
+          query: '"smith jd zzqxw"',
+          dateRange: { minDate: '1900', maxDate: '1901' },
+          maxResults: 0,
+        });
+
+        expect(notice).toBe(
+          `${SMITH_JD_NOTICE} No results matched your query with the applied filters. If a query term may be misspelled, run pubmed_spell_check; otherwise try removing filters (e.g. dateRange, publicationTypes, meshTerms), broadening dates, or verifying author/journal spelling.`,
+        );
+        expect(text).toContain(notice);
+        expect(notice).not.toContain('contributed no results');
+      });
+
+      it('claims neither for a phrase whose terms were not all checked, and keeps the empty-result guidance', async () => {
+        // Author terms of `a`, eight words of `a` and `b`, then `b`, each filed
+        // under `a`: every `"a g xN"` phrase holds `a` and fits none of them
+        // before it reaches `g`, while the `"g b yN"` phrases fit `g` first. The
+        // checks run out partway through the `"a g xN"` phrases, so the last of
+        // them are left undetermined.
+        const terms = Array.from(
+          { length: 64 },
+          (_, i) =>
+            `a ${i.toString(2).padStart(8, '0').replaceAll('0', 'a ').replaceAll('1', 'b ')}b[Author]`,
+        );
+        const bPhrases = Array.from({ length: 40 }, (_, i) => `"g b y${i}"`);
+        const aPhrases = Array.from({ length: 40 }, (_, i) => `"a g x${i}"`);
+        mockESearch.mockResolvedValue(
+          eSearchResultOf(
+            phraseXml(0, [...terms, 'g[Author]'].join(' OR '), [...bPhrases, ...aPhrases]),
+          ),
+        );
+        const { notice, text } = await noticeOf({
+          query: [...bPhrases, ...aPhrases].join(' OR '),
+          maxResults: 0,
+        });
+
+        expect(notice.startsWith('PubMed did not find `"g b y0"`, `"g b y1"`')).toBe(true);
+        expect(notice).toMatch(
+          /; the results are not limited to those phrases\. .*PubMed did not find (`"a g x\d+"`, )*`"a g x39"` in its phrase index; whether it then searched a phrase's words on their own or matched nothing for it was not determined\. Search a phrase alone to see how PubMed ran it\. No results matched your query\. Try running pubmed_spell_check for a suggested correction or broaden the query\.$/,
+        );
+        expect(notice).not.toContain('contributed no results');
+        expect(text).toContain(notice);
+      });
+    });
   });
 
   describe('notice composition across signals (issues #95, #96, #97)', () => {
@@ -4497,12 +4570,44 @@ describe('partitionQuotedPhrases — which phrases ESearch searched as words (is
       ).join('');
 
     /**
+     * Times `partitionQuotedPhrases` over `span`, doubling, each size checked by
+     * `verify` and against the absolute bound before the next runs, with the
+     * first size timed again beside it so a core switch between readings cannot
+     * skew the ratio.
+     */
+    const expectLinear = (
+      span: typeof FULL,
+      build: (n: number) => [string[], string],
+      verify: (phrases: string[], sorted: ReturnType<typeof partitionQuotedPhrases>) => void,
+    ) => {
+      const [basePhrases, baseTranslation] = build(span.from);
+      const baselines: number[] = [];
+      let largest = 0;
+      for (let n = span.from; n <= span.to; n *= 2) {
+        const [phrases, translation] = build(n);
+        verify(phrases, partitionQuotedPhrases(phrases, translation));
+        baselines.push(
+          cpuMsPerCall(span.from, () => partitionQuotedPhrases(basePhrases, baseTranslation)),
+        );
+        largest = cpuMsPerCall(n, () => partitionQuotedPhrases(phrases, translation));
+        expect(largest).toBeLessThan(200);
+      }
+      // Linear work grows 64× across the span; quadratic grows 4096×. The least
+      // growth over the baselines read beside each size is the one asserted.
+      expect(largest / Math.max(...baselines, 0.0005)).toBeLessThan(256);
+    };
+
+    /**
      * Worst cases for the translation's term split and set, the phrase check,
      * the word split, and the punctuation pattern — many words against few
      * terms, many distinct terms, long terms sharing a prefix, quotes
      * throughout, a punctuation run inside a word, many phrases — then the two
-     * line-break shapes. Half of each size is phrase text, half translation;
-     * the digit run and the term-heavy shapes carry the full 5k–320k span.
+     * line-break shapes, and the same for the author-term scan (#335): an
+     * unclosed tag, empty author tags, many distinct author terms, runs of
+     * operators and commas, one long author term, and the two line-break shapes
+     * inside one. Half of each size is phrase text, half translation, except
+     * the author-term shapes, which put it in the translation; the digit run
+     * and the term-heavy shapes carry the full 5k–320k span.
      */
     it.each<
       [
@@ -4579,30 +4684,212 @@ describe('partitionQuotedPhrases — which phrases ESearch searched as words (is
         (n) => [[`"${'  \r\n'.repeat(n / 8)}a"`], `"${'  \r\n'.repeat(n / 8)}"`],
         (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
       ],
+      [
+        'an unclosed tag',
+        FULL,
+        (n) => [['"zzqxw yyqzv"'], '['.repeat(n)],
+        (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
+      ],
+      [
+        'a word and an unclosed tag, repeated',
+        FULL,
+        (n) => [['"zzqxw yyqzv"'], 'a['.repeat(n / 2)],
+        (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
+      ],
+      [
+        'an author tag holding no term, repeated',
+        FULL,
+        (n) => [['"zzqxw yyqzv"'], '[Author]'.repeat(n / 8)],
+        (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
+      ],
+      [
+        'many distinct author terms, one of them inside the phrase',
+        FULL,
+        (n) => [
+          ['"w7 zzqxw"'],
+          Array.from({ length: n / 25 }, (_, i) => `w${i}, zzqxw[Author] OR `).join(''),
+        ],
+        (phrases) => ({ searchedAsWords: phrases, matchedNothing: [] }),
+      ],
+      [
+        'an operator run before an author term',
+        FULL,
+        (n) => [['"zzqxw yyqzv"'], `${'AND '.repeat(n / 4)}zzqxw[Author]`],
+        (phrases) => ({ searchedAsWords: phrases, matchedNothing: [] }),
+      ],
+      [
+        'a comma run before an author term',
+        FULL,
+        (n) => [['"zzqxw yyqzv"'], `${','.repeat(n)}zzqxw[Author]`],
+        (phrases) => ({ searchedAsWords: phrases, matchedNothing: [] }),
+      ],
+      [
+        'one long author term',
+        FULL,
+        (n) => [['"zzqxw yyqzv"'], `${'zzqxw '.repeat(n / 6)}yyqzv[Author]`],
+        (phrases) => ({ searchedAsWords: phrases, matchedNothing: [] }),
+      ],
+      [
+        'one long line ending in a break, in an author term',
+        FULL,
+        (n) => [['"y zzqxw"'], `${'§1 x'.repeat(n / 4)}\ny[Author]`],
+        (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
+      ],
+      [
+        'line breaks throughout an author term',
+        FULL,
+        (n) => [['"y zzqxw"'], `${'  \r\n'.repeat(n / 4)}y[Author]`],
+        (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
+      ],
     ])(
       'scales linearly over 64×: %s',
       (_label, span, build, outcome) => {
-        // Doubling over the span, each size checked against the outcome and the
-        // absolute bound before the next runs, with the first size timed again
-        // beside it so a core switch between readings cannot skew the ratio.
-        const [basePhrases, baseTranslation] = build(span.from);
-        const baselines: number[] = [];
-        let largest = 0;
-        for (let n = span.from; n <= span.to; n *= 2) {
-          const [phrases, translation] = build(n);
-          expect(partitionQuotedPhrases(phrases, translation)).toEqual(outcome(phrases));
-          baselines.push(
-            cpuMsPerCall(span.from, () => partitionQuotedPhrases(basePhrases, baseTranslation)),
-          );
-          largest = cpuMsPerCall(n, () => partitionQuotedPhrases(phrases, translation));
-          expect(largest).toBeLessThan(200);
-        }
-        // Linear work grows 64× across the span; quadratic grows 4096×. The least
-        // growth over the baselines read beside each size is the one asserted.
-        expect(largest / Math.max(...baselines, 0.0005)).toBeLessThan(256);
+        expectLinear(span, build, (phrases, sorted) => expect(sorted).toEqual(outcome(phrases)));
       },
       0,
     );
+
+    it('scales linearly over 64× with author terms no phrase holds whole, filed under a word many phrases hold', () => {
+      // Each term is `a`, sixteen words of `a` and `b`, then `b`: distinct,
+      // filed under `a`, which every `"a xN"` phrase holds without `b`. The
+      // `"b yN"` phrases hold `b` and no term is filed under their words, so
+      // they settle first; then the checks run out partway through the `"a
+      // xN"` phrases, which are left undetermined, never matching nothing.
+      expectLinear(
+        FULL,
+        (n) => {
+          const terms = Array.from(
+            { length: Math.floor(n / 2 / 47) },
+            (_, i) =>
+              `a ${i.toString(2).padStart(16, '0').replaceAll('0', 'a ').replaceAll('1', 'b ')}b[Author]`,
+          );
+          const each = Math.floor(n / 40);
+          return [
+            [
+              ...Array.from({ length: each }, (_, i) => `"b y${i}"`),
+              ...Array.from({ length: each }, (_, i) => `"a x${i}"`),
+            ],
+            terms.join(' OR '),
+          ];
+        },
+        (phrases, { searchedAsWords, matchedNothing, undetermined = [] }) => {
+          expect(searchedAsWords).toEqual([]);
+          expect([...matchedNothing, ...undetermined]).toEqual(phrases);
+          expect(matchedNothing.at(-1)).toMatch(/^"a x\d+"$/);
+          expect(undetermined.at(-1)).toBe(phrases.at(-1));
+        },
+      );
+    }, 0);
+  });
+});
+
+describe('partitionQuotedPhrases — a phrase ESearch mapped to an author or investigator (issue #335)', () => {
+  /** How ESearch ran `"smith jd zzqxw"`, as captured. */
+  const SMITH_JD = 'smith, jd[Author] OR smith jd[Author] OR smith jd[Investigator]';
+  const HEART =
+    '"heart"[MeSH Terms] OR "heart"[All Fields] OR "hearts"[All Fields] OR "heart s"[All Fields]';
+  const searched = (phrases: string[]) => ({ searchedAsWords: phrases, matchedNothing: [] });
+  const nothing = (phrases: string[]) => ({ searchedAsWords: [], matchedNothing: phrases });
+
+  // Each translation as ESearch wrote it on 2026-12-05: a phrase it loosened
+  // into author or investigator terms, which it writes unquoted, lowercased,
+  // punctuation as spaces, and in any word order.
+  it.each([
+    ['initials after the surname', ['"smith jd zzqxw"'], SMITH_JD],
+    ['in capitals, as ESearch lowercases it', ['"Smith JD Zzqxw"'], SMITH_JD],
+    [
+      'a surname and one initial, inverted in one term',
+      ['"smith j zzqxw"'],
+      'j, smith[Investigator] OR smith j[Author] OR smith j[Investigator]',
+    ],
+    ['initials before the surname, reordered', ['"jd smith zzqxw"'], 'smith, jd[Author]'],
+    [
+      'an apostrophe, written as a space',
+      ['"o\'brien jd zzqxw"'],
+      'o brien, jd[Author] OR o brien jd[Author]',
+    ],
+    [
+      'a three-word name',
+      ['"smith john d zzqxw"'],
+      'smith, john d[Author] OR smith john d[Author]',
+    ],
+    [
+      // ESearch folds diacritics in the phrase it lists too: `"garcía-lópez jd
+      // zzqxw"` comes back as `"garcia-lopez jd zzqxw"`, `"dvořák jd zzqxw"` as
+      // `"dvorak jd zzqxw"`.
+      'diacritics, folded in the list and the terms alike',
+      ['"garcia-lopez jd zzqxw"', '"dvorak jd zzqxw"'],
+      'garcia lopez, jd[Author] OR garcia lopez jd[Author] OR dvorak, jd[Author] OR dvorak jd[Author] OR dvorak jd[Investigator]',
+    ],
+    [
+      'a comma inside the phrase',
+      ['"smith, jd zzqxw"'],
+      'smith, jd[Author] OR smith, jd[Author] OR smith, jd[Investigator]',
+    ],
+    [
+      'ANDed with a term, its terms in parentheses',
+      ['"smith jd zzqxw"'],
+      `(${SMITH_JD}) AND (${HEART})`,
+    ],
+    [
+      'ORed with another phrase mapped the same way, each after an operator',
+      ['"smith jd zzqxw"', '"jones ab zzqxw"'],
+      `${SMITH_JD} OR jones, ab[Author] OR jones ab[Author] OR jones ab[Investigator]`,
+    ],
+    [
+      'beside a date range',
+      ['"smith jd zzqxw"'],
+      `(${SMITH_JD}) AND 2020/01/01:2021/12/31[Date - Publication]`,
+    ],
+    [
+      'beside the dateRange filter, at 0 hits',
+      ['"smith jd zzqxw"'],
+      `(${SMITH_JD}) AND 1900/01/01:1901/12/31[Date - Publication]`,
+    ],
+  ])(
+    'counts a phrase mapped to an author as searched as words: %s',
+    (_label, phrases, queryTranslation) => {
+      expect(partitionQuotedPhrases(phrases, queryTranslation)).toEqual(searched(phrases));
+    },
+  );
+
+  it.each([
+    ['kept whole', ['"zzqxw yyqzv"'], '"zzqxw yyqzv"'],
+    [
+      'kept whole beside a caller’s author clause holding none of its words',
+      ['"zzqxw yyqzv"'],
+      '"zzqxw yyqzv" AND smith jd[au]',
+    ],
+    [
+      'dropped beside a caller’s author clause that matched, holding none of its words',
+      ['"zzqxw yyqzv"'],
+      `${HEART} OR smith, jd[Author] OR smith jd[Author]`,
+    ],
+    [
+      'whose words an author term holds only some of',
+      ['"smith zzqxw yyqzv"'],
+      'smith, jd[Author] OR smith jd[Author]',
+    ],
+    ['holding an operator word, which no term holds', ['"zzqxw or yyqzv"'], HEART],
+    ['tagged Title/Abstract', ['"smith jd zzqxw"[tiab]'], '"smith jd zzqxw"[tiab]'],
+    ['tagged All Fields', ['"smith jd zzqxw"[all]'], '"smith jd zzqxw"[all]'],
+    ['beside a first-author term', ['"smith jd zzqxw"'], 'smith jd[Author - First]'],
+    ['beside a date term', ['"2020 zzqxw"'], '2020[Date - Publication]'],
+    ['beside the text of another tag', ['"smith jd zzqxw"'], 'smith[jd][Author]'],
+    [
+      'beside an author term holding a quoted run',
+      ['"smith jd zzqxw"'],
+      '"heart" smith jd[Author]',
+    ],
+  ])('keeps a phrase %s as matching nothing', (_label, phrases, queryTranslation) => {
+    expect(partitionQuotedPhrases(phrases, queryTranslation)).toEqual(nothing(phrases));
+  });
+
+  it('sorts a phrase mapped to an author apart from one ESearch dropped from the OR', () => {
+    expect(partitionQuotedPhrases(['"smith jd zzqxw"', '"zzqxw yyqzv"'], SMITH_JD)).toEqual({
+      searchedAsWords: ['"smith jd zzqxw"'],
+      matchedNothing: ['"zzqxw yyqzv"'],
+    });
   });
 });
 
@@ -4723,6 +5010,159 @@ describe('searchArticlesTool summary languages (issue #309)', () => {
     expect(summaries.find((s) => s.pmid === '99999999')).not.toHaveProperty('languages');
     expect(blockOf('99999999')).not.toBe('');
     expect(blockOf('99999999')).not.toContain('**Language:**');
+  });
+});
+
+describe('searchArticlesTool summary notices (issue #338)', () => {
+  beforeEach(() => {
+    mockESearch.mockReset();
+    mockESummary.mockReset();
+    mockExtractBriefSummaries.mockReset();
+    mockExtractBriefSummaries.mockImplementation(realExtractBriefSummaries);
+    mockESearch.mockResolvedValue({
+      count: NOTICES_PMIDS.length,
+      idList: NOTICES_PMIDS,
+      retmax: 20,
+      retstart: 0,
+      queryTranslation: 'x',
+    });
+    mockESummary.mockResolvedValue(parseESummaryXml(NOTICES_ESUMMARY_XML));
+  });
+
+  const search = async () => {
+    const result = await runToolContract(searchArticlesTool, {
+      query: 'x',
+      summaryCount: NOTICES_PMIDS.length,
+    });
+    const { summaries } = result.structuredContent as {
+      summaries: { pmid: string; notices?: unknown[] }[];
+    };
+    const blocks = contractText(result).split('\n#### ').slice(1);
+    const blockOf = (pmid: string) => blocks.find((b) => b.includes(`**PMID:** ${pmid}\n`)) ?? '';
+    return { summaries, blockOf };
+  };
+
+  it('leaves the row of a record no link qualifies as it was, on both surfaces', async () => {
+    const { summaries, blockOf } = await search();
+
+    for (const pmid of ['40251503', '42670670', '23235679', '34116029']) {
+      expect(
+        summaries.find((s) => s.pmid === pmid),
+        pmid,
+      ).not.toHaveProperty('notices');
+    }
+    expect(blockOf('40251503')).toBe(
+      [
+        'Retraction Note: MicroRNA-582-3p negatively regulates cell proliferation and cell cycle progression in acute myeloid leukemia by targeting cyclin B2.',
+        '**PMID:** 40251503',
+        '**Authors:** Li H, Tian X, Wang P',
+        '**Source:** Cell Mol Biol Lett',
+        '**Published:** 2025-04-18',
+        '**Epub:** 2025-04-18',
+        '**DOI:** 10.1186/s11658-025-00729-3',
+        '**PMCID:** PMC12008909',
+        '**PubMed:** <https://pubmed.ncbi.nlm.nih.gov/40251503/>',
+        '**PMC:** <https://pmc.ncbi.nlm.nih.gov/articles/PMC12008909/>',
+        '',
+      ].join('\n'),
+    );
+    expect(blockOf('42670670')).toBe(
+      [
+        "WITHDRAWAL-Administrative Duplicate Publication: Surgery Wards Health Caregivers' Knowledge, Attitude, and Practices Regarding the Pre-Operative Shower: A French Multi-Center Descriptive Survey.",
+        '**PMID:** 42670670',
+        '**Source:** Surg Infect (Larchmt)',
+        '**Published:** 2026-11',
+        '**Epub:** 2026-08-31',
+        '**DOI:** 10.1177/10962964261474468',
+        '**PubMed:** <https://pubmed.ncbi.nlm.nih.gov/42670670/>',
+        '',
+      ].join('\n'),
+    );
+    expect(blockOf('23235679')).toBe(
+      [
+        'Guidewire-assisted cannulation of the common bile duct for the prevention of post-endoscopic retrograde cholangiopancreatography (ERCP) pancreatitis.',
+        '**PMID:** 23235679',
+        '**Authors:** Tse F, Yuan Y, Moayyedi P',
+        '**Source:** Cochrane Database Syst Rev',
+        '**Published:** 2012-12-12',
+        '**Epub:** 2012-12-12',
+        '**DOI:** 10.1002/14651858.CD009662.pub2',
+        '**PMCID:** PMC6885057',
+        '**PubMed:** <https://pubmed.ncbi.nlm.nih.gov/23235679/>',
+        '**PMC:** <https://pmc.ncbi.nlm.nih.gov/articles/PMC6885057/>',
+        '',
+      ].join('\n'),
+    );
+    expect(blockOf('34116029')).toBe(
+      [
+        "A Pilot Study on Automatic Three-Dimensional Quantification of Barrett's Esophagus for Risk Stratification and Therapy Monitoring.",
+        '**PMID:** 34116029',
+        '**Authors:** Ali S, Bailey A, Ash S',
+        '**Source:** Gastroenterology',
+        '**Published:** 2021-09',
+        '**Epub:** 2021-06-08',
+        '**DOI:** 10.1053/j.gastro.2021.05.059',
+        '**PMCID:** PMC7617121',
+        '**PubMed:** <https://pubmed.ncbi.nlm.nih.gov/34116029/>',
+        '**PMC:** <https://pmc.ncbi.nlm.nih.gov/articles/PMC7617121/>',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it("opens a retracted record's row on the retraction warning, ahead of its fields", async () => {
+    const { summaries, blockOf } = await search();
+
+    expect(summaries.find((s) => s.pmid === '9500320')?.notices).toStrictEqual([
+      {
+        refType: 'RetractionIn',
+        refSource: 'Lancet. 2004 Mar 6;363(9411):750. doi: 10.1016/S0140-6736(04)15715-2.',
+        pmid: '15016483',
+      },
+      {
+        refType: 'RetractionIn',
+        refSource: 'Lancet. 2010 Feb 6;375(9713):445. doi: 10.1016/S0140-6736(10)60175-4.',
+        pmid: '20137807',
+      },
+      {
+        refType: 'ExpressionOfConcernIn',
+        refSource:
+          'Eur J Gastroenterol Hepatol. 2011 Nov;23(11):1082. doi: 10.1097/MEG.0b013e328349d184.',
+        pmid: '21971344',
+      },
+    ]);
+    expect(blockOf('9500320')).toBe(
+      [
+        'Ileal-lymphoid-nodular hyperplasia, non-specific colitis, and pervasive developmental disorder in children.',
+        '',
+        '**Retracted:** NCBI links a retraction notice to this article.',
+        '- **RetractionIn:** Lancet. 2004 Mar 6;363(9411):750. doi: 10.1016/S0140-6736(04)15715-2. — PMID 15016483',
+        '- **RetractionIn:** Lancet. 2010 Feb 6;375(9713):445. doi: 10.1016/S0140-6736(10)60175-4. — PMID 20137807',
+        '- **ExpressionOfConcernIn:** Eur J Gastroenterol Hepatol. 2011 Nov;23(11):1082. doi: 10.1097/MEG.0b013e328349d184. — PMID 21971344',
+        '',
+        '**PMID:** 9500320',
+        '**Authors:** Wakefield AJ, Murch SH, Anthony A',
+        '**Source:** Lancet',
+        '**Published:** 1998-02-28',
+        '**DOI:** 10.1016/s0140-6736(97)11096-0',
+        '**PubMed:** <https://pubmed.ncbi.nlm.nih.gov/9500320/>',
+        '',
+      ].join('\n'),
+    );
+    // The notice list closes before the fields, which stay a paragraph of their
+    // own rather than lines of the last notice.
+    expect(readCommonMark(`#### ${blockOf('9500320')}`)).toContain(
+      '⟨bullet_list_close⟩\n\n⟨strong⟩PMID:⟨/strong⟩ 9500320\n',
+    );
+  });
+
+  it('opens an erratum-only row on the notice heading, with no retraction warning', async () => {
+    const { blockOf } = await search();
+
+    expect(blockOf('39624286')).toContain(
+      'Byzantine attacks.\n\n**Notices:**\n- **ErratumIn:** Heliyon. 2025 Jun 30;11(12):e43572. doi: 10.1016/j.heliyon.2025.e43572. — PMID 41216527\n\n**PMID:** 39624286\n',
+    );
+    expect(blockOf('39624286')).not.toContain('**Retracted:**');
   });
 });
 
