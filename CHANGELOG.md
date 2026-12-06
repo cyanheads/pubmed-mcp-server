@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [2.12.6](changelog/2.12.x/2.12.6.md) — 2026-12-05
+
+Retraction, erratum, and expression-of-concern notices on search summaries, related-article rows, Europe PMC records, and PMC full text; pubmed_find_related cited_by merges NIH iCite's citing list with ELink's; APA cites ahead-of-print records as advance online publications.
+
 ## [2.12.5](changelog/2.12.x/2.12.5.md) — 2026-12-03
 
 Opt-in usage reports (off unless MCP_USAGE_REPORTING=true), MeSH record links in pubmed_lookup_mesh, indexing and publication status in pubmed_fetch_articles, and preprint version links on Europe PMC records; a PMID past 2^53 keeps its exact digits through the ID Converter.

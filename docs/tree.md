@@ -1,6 +1,6 @@
 # pubmed-mcp-server - Directory Structure
 
-Generated on: 2026-12-03 12:45:27
+Generated on: 2026-12-06 04:57:01
 
 ```text
 pubmed-mcp-server/
@@ -174,6 +174,7 @@ pubmed-mcp-server/
 │   │   └── tools/
 │   │       └── definitions/
 │   │           ├── _budget.ts
+│   │           ├── _cited-by.ts
 │   │           ├── _concepts.ts
 │   │           ├── _europepmc-record.ts
 │   │           ├── _notices.ts
@@ -236,7 +237,8 @@ pubmed-mcp-server/
 │   │   ├── doi.ts
 │   │   ├── error-contracts.ts
 │   │   ├── fetch-redaction.ts
-│   │   └── markdown-escape.ts
+│   │   ├── markdown-escape.ts
+│   │   └── null-as-absent.ts
 │   └── index.ts
 ├── tests/
 │   ├── config/
@@ -347,6 +349,7 @@ pubmed-mcp-server/
 │   │   └── tools/
 │   │       └── definitions/
 │   │           ├── _budget.test.ts
+│   │           ├── _cited-by.test.ts
 │   │           ├── _fuzz-helpers.ts
 │   │           ├── _mesh-esummary-fixtures.ts
 │   │           ├── _outline-shares.test.ts
@@ -385,6 +388,19 @@ pubmed-mcp-server/
 │   │           └── zero-padded-pmid.test.ts
 │   ├── services/
 │   │   ├── europe-pmc/
+│   │   │   ├── fixtures/
+│   │   │   │   ├── citations-empty.json
+│   │   │   │   ├── citations-errmsg.json
+│   │   │   │   ├── citations.json
+│   │   │   │   ├── references-none.json
+│   │   │   │   ├── references.json
+│   │   │   │   ├── search-core-notices.json
+│   │   │   │   ├── search-core-pmc-lookup.json
+│   │   │   │   ├── search-core-single-no-id-entry.json
+│   │   │   │   ├── search-core-zero.json
+│   │   │   │   ├── search-errmsg.json
+│   │   │   │   └── search-lite.json
+│   │   │   ├── _notice-fixtures.ts
 │   │   │   ├── _preprint-fixtures.ts
 │   │   │   ├── europe-pmc-abstract.test.ts
 │   │   │   ├── europe-pmc-service.test.ts
@@ -404,6 +420,7 @@ pubmed-mcp-server/
 │   │   │   │   ├── _entity-fixtures.ts
 │   │   │   │   ├── _investigator-fixtures.ts
 │   │   │   │   ├── _language-fixtures.ts
+│   │   │   │   ├── _notice-fixtures.ts
 │   │   │   │   ├── _pagination-fixtures.ts
 │   │   │   │   ├── _status-fixtures.ts
 │   │   │   │   ├── _suffix-fixtures.ts
@@ -429,6 +446,12 @@ pubmed-mcp-server/
 │   │   │   ├── response-handler.test.ts
 │   │   │   └── transient-500-retry.test.ts
 │   │   ├── openalex/
+│   │   │   ├── fixtures/
+│   │   │   │   ├── cited-by-empty.json
+│   │   │   │   ├── cited-by.json
+│   │   │   │   ├── resolve.json
+│   │   │   │   ├── work-sparse.json
+│   │   │   │   └── work.json
 │   │   │   └── openalex-service.test.ts
 │   │   ├── unpaywall/
 │   │   │   ├── fixtures/
