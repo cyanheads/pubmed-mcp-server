@@ -2405,11 +2405,14 @@ describe('APA and MLA escape the record text they carry as Markdown (#263)', () 
   });
 });
 
-// An article published ahead of print with no volume yet is cited in APA 7's
-// advance-online form; one already placed in a volume, and every other status,
-// cites as an issue article. (#332)
+// An article published ahead of print with no volume yet omits provisional
+// issue, pagination, and non-DOI locators across all five styles, takes APA's
+// advance-online label and Vancouver's `Epub ahead of print.` note; one already
+// placed in a volume, every other status, and Bookshelf records stay unchanged.
+// (#332, #341)
 
-describe('APA advance online publication (#332)', () => {
+describe('ahead-of-print without volume (#332, #341)', () => {
+  const ALL_STYLES = ['apa', 'mla', 'bibtex', 'ris', 'vancouver'] as const;
   const record = (xml: string): ParsedArticle => {
     const parsed = parseArticleSet(parseArticleSetXml(articleSetXml(xml)))[0];
     if (!parsed) throw new Error('fixture did not parse');
@@ -2423,72 +2426,230 @@ describe('APA advance online publication (#332)', () => {
         status === null ? '' : `<PublicationStatus>${status}</PublicationStatus>`,
       ),
     );
-  /** PMID 43055705: `aheadofprint`, no volume or issue, `MedlinePgn` 111214. */
+  /** PMID 43055705: `aheadofprint`, no volume or issue, `MedlinePgn` 111214, `pii` ELocationID. */
   const tadesse = () => record(AHEAD_OF_PRINT_XML);
+  /** PMID 43140378: `aheadofprint`, no volume, provisional `1-8`, question-mark title. */
+  const barnesAheadOfPrint: ParsedArticle = {
+    recordType: 'journal-article',
+    pmid: '43140378',
+    publicationStatus: 'aheadofprint',
+    title:
+      'How can online dashboards aid clinicians in reducing inappropriate direct oral anticoagulant dosing to reduce thromboembolic risks?',
+    authors: [
+      { lastName: 'Barnes', firstName: 'Geoffrey D', initials: 'GD' },
+      { lastName: 'Allen', firstName: 'Arthur', initials: 'A' },
+      { lastName: 'Lanham', firstName: 'Michael S M', initials: 'MSM' },
+      { lastName: 'Spoutz', firstName: 'Patrick', initials: 'P' },
+    ],
+    journalInfo: {
+      title: 'Expert review of hematology',
+      isoAbbreviation: 'Expert Rev Hematol',
+      pages: '1-8',
+      publicationDate: { year: '2026', month: 'Dec', day: '05' },
+    },
+    doi: '10.1080/17474086.2026.2774548',
+  };
+  /** PMID 43140366: `aheadofprint`, no volume, provisional SAGE DOI-suffix pagination. */
+  const perezAheadOfPrint: ParsedArticle = {
+    recordType: 'journal-article',
+    pmid: '43140366',
+    publicationStatus: 'aheadofprint',
+    title:
+      "Transdiagnostic Approach to Women's Psychopathology: Latent Profiles and Associations With Intimate Partner Violence.",
+    authors: [
+      { lastName: 'Pérez-Cámara', firstName: 'N', initials: 'N' },
+      { lastName: 'Sánchez-García', firstName: 'M', initials: 'M' },
+      { lastName: 'Hidalgo-Ruzzante', firstName: 'N', initials: 'N' },
+      { lastName: 'Pérez-García', firstName: 'M', initials: 'M' },
+      { lastName: 'Díaz-Batanero', firstName: 'C', initials: 'C' },
+    ],
+    journalInfo: {
+      title: 'Journal of interpersonal violence',
+      isoAbbreviation: 'J Interpers Violence',
+      pages: '8862605261506644',
+      publicationDate: { year: '2026', month: 'Dec', day: '05' },
+    },
+    doi: '10.1177/08862605261506644',
+  };
+  /** PMID 36584276: `aheadofprint` WITH an assigned volume (`17`), issue (`2`), and pages (`1012-21`). */
+  const mcCandlerWithVolume: ParsedArticle = {
+    recordType: 'journal-article',
+    pmid: '36584276',
+    publicationStatus: 'aheadofprint',
+    title:
+      'Phosphine-Stabilized Hidden Ground States in Gold Clusters Investigated via a Aun(PH3)m Database.',
+    authors: [
+      { lastName: 'McCandler', firstName: 'Caitlin A', initials: 'CA' },
+      { lastName: 'Dahl', firstName: 'Jakob C', initials: 'JC' },
+      { lastName: 'Persson', firstName: 'Kristin A', initials: 'KA' },
+    ],
+    journalInfo: {
+      title: 'ACS nano',
+      isoAbbreviation: 'ACS Nano',
+      volume: '17',
+      issue: '2',
+      pages: '1012-21',
+      publicationDate: { year: '2022', month: 'Dec', day: '30' },
+    },
+    doi: '10.1021/acsnano.2c07223',
+  };
   const CURATED = '<MedlineCitation Status="MEDLINE" Owner="NLM" IndexingMethod="Curated">';
 
-  it('leaves a record that is not ahead of print as an issue article', () => {
-    const issueArticle =
-      'Tadesse, A. (2026). Overview of Cardiac Cirrhosis. *JACC. Case Reports*, 111214. https://doi.org/10.1016/j.jaccas.2026.111214';
-    for (const status of ['ppublish', 'epublish', null]) {
+  it('leaves records that are not ahead of print unchanged across all five styles', () => {
+    const ppublish = aheadOfPrintAs('ppublish');
+    expect(formatApa(ppublish)).toBe(
+      'Tadesse, A. (2026). Overview of Cardiac Cirrhosis. *JACC. Case Reports*, 111214. https://doi.org/10.1016/j.jaccas.2026.111214',
+    );
+    expect(formatMla(ppublish)).toBe(
+      'Tadesse, Abilo. "Overview of Cardiac Cirrhosis." *JACC. Case Reports*, 2026, p. 111214. https://doi.org/10.1016/j.jaccas.2026.111214.',
+    );
+    expect(formatVancouver(ppublish)).toBe(
+      'Tadesse A. Overview of Cardiac Cirrhosis. JACC Case Rep. 2026:111214. doi: 10.1016/j.jaccas.2026.111214',
+    );
+    expect(formatBibtex(ppublish)).toContain('pages    = {111214}');
+    expect(formatRis(ppublish)).toContain('\nSP  - 111214\n');
+
+    for (const status of ['epublish', null]) {
       const article = aheadOfPrintAs(status);
       expect(article.publicationStatus).toBe(status ?? undefined);
-      expect(formatApa(article), String(status)).toBe(issueArticle);
+      for (const style of ALL_STYLES) {
+        expect(formatCitation(article, style), `${String(status)}/${style}`).toBe(
+          formatCitation(ppublish, style),
+        );
+      }
     }
   });
 
-  it('cites an ahead-of-print record that carries a volume as it is cited today', () => {
+  it('cites ahead-of-print records that carry a volume identically to print across all five styles (PMIDs 42474064, 36584276)', () => {
     const withVolume = record(withStatus('42474064', CURATED, 'aheadofprint'));
+    const inPrint = record(withStatus('42474064', CURATED, 'ppublish'));
     expect(withVolume.publicationStatus).toBe('aheadofprint');
     expect(withVolume.journalInfo?.volume).toBe('30');
-    const apa = formatApa(withVolume);
-    expect(apa).toBe(formatApa(record(withStatus('42474064', CURATED, 'ppublish'))));
-    expect(apa).toContain('*30*(57)');
-    expect(apa).not.toContain('Advance online publication');
-  });
-
-  it('leaves a Bookshelf record marked ahead of print unchanged', () => {
-    const chapter = record(GENEREVIEWS_CHAPTER_XML);
-    const { publicationStatus: _status, ...unmarked } = chapter;
-    expect(formatApa({ ...chapter, publicationStatus: 'aheadofprint' })).toBe(formatApa(unmarked));
-  });
-
-  it('leaves every other style as it renders the same record in print', () => {
-    for (const style of ['mla', 'bibtex', 'ris', 'vancouver'] as const) {
-      expect(formatCitation(tadesse(), style), style).toBe(
-        formatCitation(aheadOfPrintAs('ppublish'), style),
+    for (const style of ALL_STYLES) {
+      expect(formatCitation(withVolume, style), `42474064/${style}`).toBe(
+        formatCitation(inPrint, style),
       );
+      expect(formatCitation(mcCandlerWithVolume, style), `36584276/${style}`).toBe(
+        formatCitation({ ...mcCandlerWithVolume, publicationStatus: 'ppublish' }, style),
+      );
+    }
+    expect(formatApa(withVolume)).toContain('*30*(57)');
+    expect(formatApa(withVolume)).not.toContain('Advance online publication');
+    expect(formatVancouver(mcCandlerWithVolume)).toContain('2022;17(2):1012-21.');
+    expect(formatVancouver(mcCandlerWithVolume)).not.toContain('Epub ahead of print');
+    expect(formatMla(mcCandlerWithVolume)).toContain('vol. 17, no. 2, 2022, pp. 1012-21.');
+    expect(formatBibtex(mcCandlerWithVolume)).toContain('pages   = {1012-1021}');
+    expect(formatRis(mcCandlerWithVolume)).toContain('SP  - 1012\nEP  - 1021');
+  });
+
+  it('leaves Bookshelf chapter and whole-book records marked ahead of print unchanged across all five styles', () => {
+    for (const xml of [GENEREVIEWS_CHAPTER_XML, ADA_WHOLE_BOOK_XML]) {
+      const bookRecord = record(xml);
+      const { publicationStatus: _status, ...unmarked } = bookRecord;
+      const marked = { ...bookRecord, publicationStatus: 'aheadofprint' };
+      for (const style of ALL_STYLES) {
+        expect(formatCitation(marked, style), `${bookRecord.recordType}/${style}`).toBe(
+          formatCitation(unmarked, style),
+        );
+      }
     }
   });
 
-  it('ends the journal on Advance online publication, with no locator (PMID 43055705)', () => {
-    expect(formatApa(tadesse())).toBe(
+  it('omits provisional pagination and pii locator across all five styles (PMID 43055705)', () => {
+    const article = tadesse();
+    expect(article.journalInfo?.pages).toBe('111214');
+    expect(article.journalInfo?.elocationId).toBe('S2666-0849(26)04374-3');
+    expect(article.journalInfo?.elocationIdType).toBe('pii');
+
+    expect(formatApa(article)).toBe(
       'Tadesse, A. (2026). Overview of Cardiac Cirrhosis. *JACC. Case Reports*. Advance online publication. https://doi.org/10.1016/j.jaccas.2026.111214',
     );
+    expect(formatMla(article)).toBe(
+      'Tadesse, Abilo. "Overview of Cardiac Cirrhosis." *JACC. Case Reports*, 2026. https://doi.org/10.1016/j.jaccas.2026.111214.',
+    );
+    expect(formatVancouver(article)).toBe(
+      'Tadesse A. Overview of Cardiac Cirrhosis. JACC Case Rep. 2026. doi: 10.1016/j.jaccas.2026.111214. Epub ahead of print.',
+    );
+    const bibtex = formatBibtex(article);
+    expect(bibtex).not.toMatch(/^\s*(volume|number|pages|eid|note)\s*=/m);
+    expect(bibtex).not.toContain('S2666-0849');
+    expect(bibtex).toContain('doi      = {10.1016/j.jaccas.2026.111214}');
+    const ris = formatRis(article);
+    expect(ris).not.toMatch(/^(VL|IS|SP|EP|C7|N1)\s+-/m);
+    expect(ris).not.toContain('S2666-0849');
+    expect(ris).toContain('\nDO  - 10.1016/j.jaccas.2026.111214\n');
   });
 
-  it('drops provisional pagination and an issue alike', () => {
+  it('omits provisional page ranges and DOI-suffix pagination across all styles (PMIDs 43140378, 43140366)', () => {
+    expect(formatMla(barnesAheadOfPrint)).toBe(
+      'Barnes, Geoffrey D., et al. "How can online dashboards aid clinicians in reducing inappropriate direct oral anticoagulant dosing to reduce thromboembolic risks?" *Expert Review of Hematology*, 2026. https://doi.org/10.1080/17474086.2026.2774548.',
+    );
+    expect(formatVancouver(barnesAheadOfPrint)).toBe(
+      'Barnes GD, Allen A, Lanham MSM, Spoutz P. How can online dashboards aid clinicians in reducing inappropriate direct oral anticoagulant dosing to reduce thromboembolic risks? Expert Rev Hematol. 2026. doi: 10.1080/17474086.2026.2774548. Epub ahead of print.',
+    );
+    expect(formatBibtex(barnesAheadOfPrint)).not.toMatch(/^\s*(number|pages|eid|note)\s*=/m);
+    expect(formatBibtex(barnesAheadOfPrint)).not.toContain('1-8');
+    expect(formatRis(barnesAheadOfPrint)).not.toMatch(/^(IS|SP|EP|C7|N1)\s+-/m);
+    expect(formatRis(barnesAheadOfPrint)).not.toContain('1-8');
+
+    expect(formatMla(perezAheadOfPrint)).toBe(
+      'Pérez-Cámara, N., et al. "Transdiagnostic Approach to Women\'s Psychopathology: Latent Profiles and Associations With Intimate Partner Violence." *Journal of Interpersonal Violence*, 2026. https://doi.org/10.1177/08862605261506644.',
+    );
+    expect(formatVancouver(perezAheadOfPrint)).toBe(
+      "Pérez-Cámara N, Sánchez-García M, Hidalgo-Ruzzante N, Pérez-García M, Díaz-Batanero C. Transdiagnostic Approach to Women's Psychopathology: Latent Profiles and Associations With Intimate Partner Violence. J Interpers Violence. 2026. doi: 10.1177/08862605261506644. Epub ahead of print.",
+    );
+    const perezBibtex = formatBibtex(perezAheadOfPrint);
+    expect(perezBibtex).not.toMatch(/^\s*(number|pages|eid|note)\s*=/m);
+    expect(perezBibtex).toContain('doi     = {10.1177/08862605261506644}');
+    const perezRis = formatRis(perezAheadOfPrint);
+    expect(perezRis).not.toMatch(/^(IS|SP|EP|C7|N1)\s+-/m);
+    expect(perezRis).toContain('\nDO  - 10.1177/08862605261506644\n');
+  });
+
+  it('drops provisional issue, pagination, and non-DOI elocationId with no pages across all five styles', () => {
+    const base = tadesse();
     const provisional: ParsedArticle = {
-      ...tadesse(),
-      journalInfo: { ...tadesse().journalInfo, issue: '4', pages: '8862605261506644' },
+      ...base,
+      journalInfo: { ...base.journalInfo, issue: '4', pages: '8862605261506644' },
     };
-    expect(formatApa(provisional)).toBe(formatApa(tadesse()));
-    const { pages: _pages, ...unpaginated } = tadesse().journalInfo ?? {};
-    const articleNumbered: ParsedArticle = {
-      ...tadesse(),
-      journalInfo: { ...unpaginated, elocationId: 'e2400512' },
+    const { pages: _pages, ...unpaginated } = base.journalInfo ?? {};
+    const issueAndLocatorOnly: ParsedArticle = {
+      ...base,
+      journalInfo: {
+        ...unpaginated,
+        issue: '4',
+        elocationId: 'e2400512',
+        elocationIdType: 'pii',
+      },
     };
-    expect(formatApa(articleNumbered)).toBe(formatApa(tadesse()));
+    for (const style of ALL_STYLES) {
+      expect(formatCitation(provisional, style), `provisional/${style}`).toBe(
+        formatCitation(base, style),
+      );
+      expect(formatCitation(issueAndLocatorOnly, style), `locatorOnly/${style}`).toBe(
+        formatCitation(base, style),
+      );
+    }
+    expect(formatMla(issueAndLocatorOnly)).not.toMatch(/no\.|art\./);
+    expect(formatVancouver(issueAndLocatorOnly)).not.toContain('pii:');
+    expect(formatBibtex(issueAndLocatorOnly)).not.toMatch(/^\s*(number|eid)\s*=/m);
+    expect(formatRis(issueAndLocatorOnly)).not.toMatch(/^(IS|C7)\s+-/m);
   });
 
-  it('ends at Advance online publication. when the record has no DOI', () => {
+  it('renders cleanly without a DOI in APA, MLA, and Vancouver', () => {
     const { doi: _doi, ...noDoi } = tadesse();
     expect(formatApa(noDoi)).toBe(
       'Tadesse, A. (2026). Overview of Cardiac Cirrhosis. *JACC. Case Reports*. Advance online publication.',
     );
+    expect(formatMla(noDoi)).toBe(
+      'Tadesse, Abilo. "Overview of Cardiac Cirrhosis." *JACC. Case Reports*, 2026.',
+    );
+    expect(formatVancouver(noDoi)).toBe(
+      'Tadesse A. Overview of Cardiac Cirrhosis. JACC Case Rep. 2026. Epub ahead of print.',
+    );
   });
 
-  it('still follows the DOI with the retraction parenthetical', () => {
+  it('places Vancouver Epub ahead of print. before Retraction in: / Erratum in: notices and preserves APA retraction parenthetical', () => {
     const retracted: ParsedArticle = {
       ...tadesse(),
       commentsCorrections: [
@@ -2497,6 +2658,24 @@ describe('APA advance online publication (#332)', () => {
     };
     expect(formatApa(retracted)).toBe(
       'Tadesse, A. (2026). Overview of Cardiac Cirrhosis. *JACC. Case Reports*. Advance online publication. https://doi.org/10.1016/j.jaccas.2026.111214 (Retraction published JACC Case Rep. 2027;9(1):1)',
+    );
+    expect(formatVancouver(retracted)).toBe(
+      'Tadesse A. Overview of Cardiac Cirrhosis. JACC Case Rep. 2026. doi: 10.1016/j.jaccas.2026.111214. Epub ahead of print. Retraction in: JACC Case Rep. 2027;9(1):1.',
+    );
+
+    const erratum: ParsedArticle = {
+      ...tadesse(),
+      commentsCorrections: [
+        { refType: 'ErratumIn', refSource: 'JACC Case Rep. 2027;9(1):2.', pmid: '2' },
+      ],
+    };
+    expect(formatVancouver(erratum)).toBe(
+      'Tadesse A. Overview of Cardiac Cirrhosis. JACC Case Rep. 2026. doi: 10.1016/j.jaccas.2026.111214. Epub ahead of print. Erratum in: JACC Case Rep. 2027;9(1):2.',
+    );
+
+    const { doi: _doi, ...retractedNoDoi } = retracted;
+    expect(formatVancouver(retractedNoDoi)).toBe(
+      'Tadesse A. Overview of Cardiac Cirrhosis. JACC Case Rep. 2026. Epub ahead of print. Retraction in: JACC Case Rep. 2027;9(1):1.',
     );
   });
 

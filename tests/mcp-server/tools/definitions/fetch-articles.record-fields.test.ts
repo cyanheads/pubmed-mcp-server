@@ -844,19 +844,19 @@ describe("the record's indexing and publication status (#327)", () => {
     expect(structured.deferred.nextDeferredCharacters).toBe(JSON.stringify(article).length);
   });
 
-  it('cites the ahead-of-print PMID 43055705 in APA as an advance online publication and leaves every other pubmed_format_citations style as it was', async () => {
-    // APA 7 cites an article with no volume yet as an advance online publication (#332).
+  it('cites the ahead-of-print PMID 43055705 without provisional pagination across all five pubmed_format_citations styles', async () => {
+    // Ahead-of-print records with no volume omit provisional pagination and pii locators
+    // across all five styles, with APA's advance-online note and Vancouver's Epub note (#332, #341).
     const apa =
       'Tadesse, A. (2026). Overview of Cardiac Cirrhosis. *JACC. Case Reports*. Advance online publication. https://doi.org/10.1016/j.jaccas.2026.111214';
     const mla =
-      'Tadesse, Abilo. "Overview of Cardiac Cirrhosis." *JACC. Case Reports*, 2026, p. 111214. https://doi.org/10.1016/j.jaccas.2026.111214.';
+      'Tadesse, Abilo. "Overview of Cardiac Cirrhosis." *JACC. Case Reports*, 2026. https://doi.org/10.1016/j.jaccas.2026.111214.';
     const bibtex = [
       '@article{pmid43055705,',
       '  author   = {{Tadesse}, Abilo},',
       '  title    = {{Overview of Cardiac Cirrhosis}},',
       '  journal  = {JACC. Case reports},',
       '  year     = {2026},',
-      '  pages    = {111214},',
       '  issn     = {2666-0849},',
       '  doi      = {10.1016/j.jaccas.2026.111214},',
       '  pmid     = {43055705},',
@@ -870,7 +870,6 @@ describe("the record's indexing and publication status (#327)", () => {
       'JF  - JACC. Case reports',
       'JO  - JACC Case Rep',
       'PY  - 2026',
-      'SP  - 111214',
       'SN  - 2666-0849',
       'DO  - 10.1016/j.jaccas.2026.111214',
       'AN  - 43055705',
@@ -884,7 +883,7 @@ describe("the record's indexing and publication status (#327)", () => {
       'ER  - ',
     ].join('\n');
     const vancouver =
-      'Tadesse A. Overview of Cardiac Cirrhosis. JACC Case Rep. 2026:111214. doi: 10.1016/j.jaccas.2026.111214';
+      'Tadesse A. Overview of Cardiac Cirrhosis. JACC Case Rep. 2026. doi: 10.1016/j.jaccas.2026.111214. Epub ahead of print.';
 
     stage(AHEAD_OF_PRINT_XML);
     const result = await runToolContract(formatCitationsTool, {

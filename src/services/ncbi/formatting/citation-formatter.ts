@@ -61,6 +61,21 @@ function isBookRecord(article: ParsedArticle): article is BookRecord {
   return article.recordType !== 'journal-article' && article.book !== undefined;
 }
 
+/**
+ * Whether a journal article is published ahead of print with no assigned
+ * volume (`PublicationStatus` `aheadofprint`, no `volume`). Any `issue`,
+ * `pages`, or non-DOI `elocationId` on such a record is provisional and is
+ * omitted across all five citation styles; Bookshelf records and articles
+ * already placed in a volume are unaffected. (#332, #341)
+ */
+function isAheadOfPrintWithoutVolume(article: ParsedArticle): boolean {
+  return (
+    !isBookRecord(article) &&
+    article.publicationStatus === 'aheadofprint' &&
+    !article.journalInfo?.volume
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -950,7 +965,7 @@ export function formatApa(article: ParsedArticle): string {
   if (journal?.title) {
     const name = citedJournalName(journal.title, journal.isoAbbreviation);
     const journalPart: MarkdownPiece[] = [{ italic: titleCaseJournal(name, APA_MINOR_WORDS) }];
-    if (article.publicationStatus === 'aheadofprint' && !journal.volume) {
+    if (isAheadOfPrintWithoutVolume(article)) {
       // APA 7 §10.1 example 7: an article whose volume is not yet assigned is an
       // advance online publication. Any issue or pagination the record carries is
       // provisional (`1-8`, a DOI suffix) and is not cited. (#332)
@@ -1055,7 +1070,10 @@ function formatMlaBook(article: BookRecord): string {
  * ```
  * Last, First, et al. "Title." *Journal*, vol. 12, no. 3, 2024, pp. 45-67. DOI.
  * ```
- * A Bookshelf record routes to {@link formatMlaBook}.
+ * A record ahead of print (`publicationStatus` `aheadofprint`) with no volume
+ * omits provisional issue, pages, and article number (`*Journal*, Year.` before
+ * any DOI; MLA 9 has no advance-online label). A Bookshelf record routes to
+ * {@link formatMlaBook}.
  */
 export function formatMla(article: ParsedArticle): string {
   if (isBookRecord(article)) return formatMlaBook(article);
@@ -1081,10 +1099,11 @@ export function formatMla(article: ParsedArticle): string {
     const name = citedJournalName(journal.title, journal.isoAbbreviation);
     detailParts.push({ italic: titleCaseJournal(name, MLA_MINOR_WORDS) });
 
+    const aheadOfPrint = isAheadOfPrintWithoutVolume(article);
     if (journal.volume) {
       detailParts.push(`vol. ${journal.volume}`);
     }
-    if (journal.issue) {
+    if (!aheadOfPrint && journal.issue) {
       detailParts.push(`no. ${journal.issue}`);
     }
 
@@ -1093,15 +1112,17 @@ export function formatMla(article: ParsedArticle): string {
       detailParts.push(year);
     }
 
-    // MLA 9 codifies no article-number form; citation guides converge on
-    // "art. <value>" in the page position.
-    const number = articleNumber(journal);
-    if (number) {
-      detailParts.push(`art. ${number}`);
-    } else if (journal.pages) {
-      // MLA 9 §6.56: "p." for a single page, "pp." for a range
-      const isRange = /[-\u2013\u2014]/.test(journal.pages);
-      detailParts.push(`${isRange ? 'pp.' : 'p.'} ${journal.pages}`);
+    if (!aheadOfPrint) {
+      // MLA 9 codifies no article-number form; citation guides converge on
+      // "art. <value>" in the page position.
+      const number = articleNumber(journal);
+      if (number) {
+        detailParts.push(`art. ${number}`);
+      } else if (journal.pages) {
+        // MLA 9 §6.56: "p." for a single page, "pp." for a range
+        const isRange = /[-\u2013\u2014]/.test(journal.pages);
+        detailParts.push(`${isRange ? 'pp.' : 'p.'} ${journal.pages}`);
+      }
     }
 
     parts.push([...joinPieces(detailParts, ', '), '.']);
@@ -1131,6 +1152,8 @@ export function formatMla(article: ParsedArticle): string {
  *   ...
  * }
  * ```
+ * A record ahead of print (`publicationStatus` `aheadofprint`) with no volume
+ * omits `number`, `pages`, and `eid` (no `note` field).
  */
 export function formatBibtex(article: ParsedArticle): string {
   const key = `pmid${article.pmid}`;
@@ -1187,20 +1210,23 @@ export function formatBibtex(article: ParsedArticle): string {
     fields.push(['volume', escapeBibtex(journal.volume)]);
   }
 
-  // Number (issue)
-  if (journal?.issue) {
-    fields.push(['number', escapeBibtex(journal.issue)]);
-  }
+  // Number (issue), pages, and article number — omitted when ahead of print
+  // with no volume, where issue, pagination, and non-DOI locators are provisional. (#341)
+  if (!isAheadOfPrintWithoutVolume(article)) {
+    if (journal?.issue) {
+      fields.push(['number', escapeBibtex(journal.issue)]);
+    }
 
-  // Pages, each range written in full (#228) — or, with no pagination,
-  // biblatex's `eid` for the article number. Classic BibTeX has no
-  // article-number field and overloading `pages` is imprecise; `eid` is broadly
-  // supported (acmart included).
-  if (journal?.pages) {
-    fields.push(['pages', escapeBibtex(expandPageRanges(journal.pages))]);
-  } else if (!book) {
-    const locator = articleLocator(journal);
-    if (locator) fields.push(['eid', escapeBibtex(locator)]);
+    // Pages, each range written in full (#228) — or, with no pagination,
+    // biblatex's `eid` for the article number. Classic BibTeX has no
+    // article-number field and overloading `pages` is imprecise; `eid` is broadly
+    // supported (acmart included).
+    if (journal?.pages) {
+      fields.push(['pages', escapeBibtex(expandPageRanges(journal.pages))]);
+    } else if (!book) {
+      const locator = articleLocator(journal);
+      if (locator) fields.push(['eid', escapeBibtex(locator)]);
+    }
   }
 
   // ISSN, or a book's ISBNs — a book commonly carries a print and an
@@ -1273,6 +1299,8 @@ function formatNameRis(person: ParsedArticleAuthor): string {
  *
  * Each tag is 2 characters, followed by two spaces, a dash, two spaces, then the value.
  * Record ends with `ER  - ` (trailing spaces per spec).
+ * A record ahead of print (`publicationStatus` `aheadofprint`) with no volume
+ * omits `IS`, `SP`, `EP`, and `C7` (no `N1` field).
  */
 export function formatRis(article: ParsedArticle): string {
   const lines: string[] = [];
@@ -1325,19 +1353,22 @@ export function formatRis(article: ParsedArticle): string {
   const ownDate = chapterDate(article);
   if (ownDate) tag('DA', formatDateRis(ownDate));
 
-  // Volume & Issue
+  // Volume, issue, and pages / article number — IS, SP, EP, and C7 are omitted
+  // when ahead of print with no volume, where they are provisional. (#341)
   tag('VL', journal?.volume);
-  tag('IS', journal?.issue);
+  if (!isAheadOfPrintWithoutVolume(article)) {
+    tag('IS', journal?.issue);
 
-  // Pages — the first page and the last, written in full ({@link splitPages}).
-  // With no pagination, the article number goes on `C7` (the attested RIS
-  // convention for Article Number), never on SP/EP, which hold absolute pages.
-  if (journal?.pages) {
-    const { start, end } = splitPages(journal.pages);
-    tag('SP', start);
-    tag('EP', end);
-  } else if (!book) {
-    tag('C7', articleLocator(journal));
+    // Pages — the first page and the last, written in full ({@link splitPages}).
+    // With no pagination, the article number goes on `C7` (the attested RIS
+    // convention for Article Number), never on SP/EP, which hold absolute pages.
+    if (journal?.pages) {
+      const { start, end } = splitPages(journal.pages);
+      tag('SP', start);
+      tag('EP', end);
+    } else if (!book) {
+      tag('C7', articleLocator(journal));
+    }
   }
 
   // SN carries the ISSN for a serial and the ISBN for a book; a book with both
@@ -1492,8 +1523,12 @@ const VANCOUVER_NOTE_LABELS: Partial<Record<CitationNoticeType, string>> = {
  * (`583-9`, `1637-1645` → `1637-45`; {@link elidePageRanges}); the DOI carries no trailing
  * period so it stays copy-pasteable, unless a note follows it. An article number replaces nothing — with
  * no pagination it trails the source as an NLM note (`. pii: 2400512.`). A
- * retraction or erratum follows as a note (`Retraction in: <RefSource>`). A
- * Bookshelf record routes to {@link formatVancouverBook}.
+ * record ahead of print (`publicationStatus` `aheadofprint`) with no volume
+ * omits provisional pages and `pii` locator and appends `Epub ahead of print.`
+ * after `doi: <doi>.` (closing the DOI, before any `Retraction in:`/`Erratum in:`
+ * note) or after `<Year>.` without a DOI. A retraction or erratum follows as a
+ * note (`Retraction in: <RefSource>`). A Bookshelf record routes to
+ * {@link formatVancouverBook}.
  */
 export function formatVancouver(article: ParsedArticle): string {
   if (isBookRecord(article)) return formatVancouverBook(article);
@@ -1517,9 +1552,11 @@ export function formatVancouver(article: ParsedArticle): string {
     segments.push(`${stripTrailingPeriod(journalName)}.`);
   }
 
-  // Source — "Year;Volume(Issue):Pages."
+  // Source — "Year;Volume(Issue):Pages." Ahead-of-print records with no volume
+  // omit provisional pagination and pii locators, carrying NLM's Epub note below. (#341)
+  const aheadOfPrint = isAheadOfPrintWithoutVolume(article);
   const year = getYear(article);
-  const pages = journal?.pages && elidePageRanges(journal.pages);
+  const pages = !aheadOfPrint && journal?.pages ? elidePageRanges(journal.pages) : undefined;
   let source = year !== 'n.d.' ? year : '';
   if (journal?.volume) {
     source += source ? `;${journal.volume}` : journal.volume;
@@ -1533,19 +1570,23 @@ export function formatVancouver(article: ParsedArticle): string {
   // Article number — NLM's note form for a publisher locator that is not
   // pagination ("Euro Surveill. 2008 May 8;13(19). pii: 18863."): a trailing
   // note after Year;Volume(Issue), never inside the colon slot.
-  const locator = articleLocator(journal);
+  const locator = aheadOfPrint ? undefined : articleLocator(journal);
   if (locator) {
     const label = journal?.elocationIdType;
     segments.push(label ? `${label}: ${locator}.` : `${locator}.`);
   }
 
-  // Citing Medicine's retraction and erratum notes (Boxes 58–59), one per
-  // notice in NCBI's order with `RefSource` verbatim, as NCBI's NLM export
-  // prints them. Each ends on exactly one period: some `RefSource`s carry none.
-  const notes = citationNotices(article).flatMap((notice) => {
-    const label = VANCOUVER_NOTE_LABELS[notice.refType];
-    return label ? [terminate(`${label}: ${notice.refSource}`)] : [];
-  });
+  // NLM's `Epub ahead of print.` note (for unassigned ahead-of-print records)
+  // followed by Citing Medicine's retraction and erratum notes (Boxes 58–59),
+  // one per notice in NCBI's order with `RefSource` verbatim, as NCBI's NLM
+  // export prints them. Each ends on exactly one period: some `RefSource`s carry none.
+  const notes: string[] = [
+    ...(aheadOfPrint ? ['Epub ahead of print.'] : []),
+    ...citationNotices(article).flatMap((notice) => {
+      const label = VANCOUVER_NOTE_LABELS[notice.refType];
+      return label ? [terminate(`${label}: ${notice.refSource}`)] : [];
+    }),
+  ];
 
   // DOI — NLM "doi: <doi>" form with no trailing period, which a reader copying
   // it would take as part of the DOI; a note after it closes it, as in NLM's export
