@@ -1,6 +1,6 @@
 /**
  * @fileoverview The form every optional field of the upstream body schemas takes
- * (PMC ID Converter, Europe PMC, OpenAlex): a `null` reads as absent. (#334)
+ * (PMC ID Converter, Europe PMC, OpenAlex, Unpaywall): a `null` reads as absent. (#334, #344)
  * @module src/services/null-as-absent
  */
 

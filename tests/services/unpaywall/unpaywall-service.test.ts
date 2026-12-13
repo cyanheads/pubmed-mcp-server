@@ -3,6 +3,7 @@
  * @module tests/services/unpaywall/unpaywall-service.test
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import type { RequestContext } from '@cyanheads/mcp-ts-core/utils';
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
@@ -212,6 +213,117 @@ describe('UnpaywallService.resolve', () => {
       },
     });
   });
+
+  it('normalizes null optional location fields to absent and falls back to oa_locations[0] (#344)', async () => {
+    mockFetchWithTimeout.mockResolvedValueOnce(
+      jsonResponse({
+        doi: '10.1000/example',
+        oa_status: 'green',
+        is_oa: true,
+        best_oa_location: null,
+        oa_locations: [
+          {
+            url: 'https://repo.example.org/paper',
+            url_for_pdf: null,
+            url_for_landing_page: 'https://repo.example.org/landing',
+            host_type: null,
+            license: null,
+            version: null,
+          },
+        ],
+      }),
+    );
+
+    const result = await new UnpaywallService('oa@example.com', 20000).resolve('10.1000/example');
+
+    expect(result).toEqual({
+      kind: 'found',
+      location: {
+        url: 'https://repo.example.org/paper',
+        url_for_landing_page: 'https://repo.example.org/landing',
+      },
+    });
+  });
+
+  it('does not fail a valid best_oa_location when an unused oa_locations entry has url: null (#344)', async () => {
+    mockFetchWithTimeout.mockResolvedValueOnce(
+      jsonResponse({
+        is_oa: true,
+        best_oa_location: { url: 'https://publisher.example.org/paper', host_type: 'publisher' },
+        oa_locations: [{ url: null, host_type: 'repository' }],
+      }),
+    );
+
+    const result = await new UnpaywallService('oa@example.com', 20000).resolve('10.1000/example');
+
+    expect(result).toEqual({
+      kind: 'found',
+      location: { url: 'https://publisher.example.org/paper', host_type: 'publisher' },
+    });
+  });
+
+  it('returns no-oa when OA is flagged but locations have no usable url (#344)', async () => {
+    mockFetchWithTimeout.mockResolvedValueOnce(
+      jsonResponse({
+        is_oa: true,
+        best_oa_location: null,
+        oa_locations: [{ url: null }],
+      }),
+    );
+
+    const result = await new UnpaywallService('oa@example.com', 20000).resolve('10.1000/example');
+
+    expect(result).toEqual({ kind: 'no-oa', reason: 'OA flagged but no usable location URL' });
+  });
+
+  it('throws SerializationError with unpaywall_invalid_response on non-JSON 200 body (#344)', async () => {
+    mockFetchWithTimeout.mockResolvedValueOnce(
+      new Response('<html><body>gateway secret-body</body></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      }),
+    );
+
+    const error = await new UnpaywallService('oa@example.com', 20000)
+      .resolve('10.1000/example')
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(McpError);
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.SerializationError,
+      data: { reason: 'unpaywall_invalid_response', doi: '10.1000/example' },
+    });
+    expect((error as McpError).message).not.toContain('secret-body');
+    expect((error as McpError).cause).toBeInstanceOf(SyntaxError);
+  });
+
+  it.each([
+    ['null', null],
+    ['array', []],
+    ['number', 42],
+    ['empty object (missing is_oa)', {}],
+    ['non-boolean is_oa', { is_oa: 'yes' }],
+    ['non-object best_oa_location', { is_oa: true, best_oa_location: 'https://example.org' }],
+    ['non-array oa_locations', { is_oa: true, oa_locations: { url: 'https://example.org' } }],
+    ['non-string url', { is_oa: true, best_oa_location: { url: 123 } }],
+  ])(
+    'throws SerializationError with unpaywall_invalid_response on malformed JSON: %s (#344)',
+    async (_label, body) => {
+      mockFetchWithTimeout.mockResolvedValueOnce(jsonResponse(body));
+
+      const error = await new UnpaywallService('oa@example.com', 20000)
+        .resolve('10.1000/example')
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(McpError);
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.SerializationError,
+        data: { reason: 'unpaywall_invalid_response', doi: '10.1000/example' },
+      });
+      expect((error as McpError).cause).toBeInstanceOf(z.ZodError);
+      expect((error as McpError).message).not.toContain('invalid_type');
+    },
+  );
 });
 
 /**

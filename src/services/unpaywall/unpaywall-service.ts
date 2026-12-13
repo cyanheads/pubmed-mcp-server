@@ -17,6 +17,7 @@
 import {
   JsonRpcErrorCode,
   McpError,
+  serializationError,
   serviceUnavailable,
   timeout,
 } from '@cyanheads/mcp-ts-core/errors';
@@ -36,7 +37,7 @@ import {
   type UnpaywallContent,
   type UnpaywallLocation,
   type UnpaywallResolution,
-  type UnpaywallResponse,
+  UnpaywallResponseSchema,
 } from './types.js';
 
 const USER_AGENT = 'pubmed-mcp-server (+https://github.com/cyanheads/pubmed-mcp-server)';
@@ -111,13 +112,36 @@ export class UnpaywallService {
       );
     }
 
-    const data = (await readBody(response.json()).catch((error: unknown) => {
+    const rawText = await readBody(response.text()).catch((error: unknown) => {
       throw request.cut(error) ?? error;
-    })) as UnpaywallResponse;
+    });
+
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(rawText);
+    } catch (error: unknown) {
+      throw serializationError(
+        'Unpaywall returned a non-JSON response body.',
+        { reason: 'unpaywall_invalid_response', doi: normalized },
+        { cause: error },
+      );
+    }
+
+    const parsed = UnpaywallResponseSchema.safeParse(parsedJson);
+    if (!parsed.success) {
+      throw serializationError(
+        'Unpaywall returned a response body that did not match the expected schema.',
+        { reason: 'unpaywall_invalid_response', doi: normalized },
+        { cause: parsed.error },
+      );
+    }
+
+    const data = parsed.data;
     if (!data.is_oa) return { kind: 'no-oa', reason: 'No open-access copy indexed' };
 
-    const location = data.best_oa_location ?? data.oa_locations?.[0];
-    if (!location?.url) return { kind: 'no-oa', reason: 'OA flagged but no usable location URL' };
+    const candidate = data.best_oa_location ?? data.oa_locations?.[0];
+    if (!candidate?.url) return { kind: 'no-oa', reason: 'OA flagged but no usable location URL' };
+    const location: UnpaywallLocation = { ...candidate, url: candidate.url };
 
     logger.debug(
       'Unpaywall resolved DOI',

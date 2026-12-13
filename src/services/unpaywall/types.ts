@@ -1,47 +1,63 @@
 /**
- * @fileoverview Types for the Unpaywall API and the content extracted from
- * open-access copies it indexes.
+ * @fileoverview Schemas and types for the Unpaywall API and the content extracted
+ * from open-access copies it indexes.
  * @module src/services/unpaywall/types
  */
+
+import { z } from '@cyanheads/mcp-ts-core';
+
+import { nullAsAbsent } from '@/services/null-as-absent.js';
 
 export const UNPAYWALL_API_BASE = 'https://api.unpaywall.org/v2';
 
 /**
- * Shape of a single OA location record returned by Unpaywall. Fields mirror
- * the public API — see https://unpaywall.org/data-format for the full contract.
- * All fields beyond `url` are best-effort.
+ * Wire schema for a single OA location record returned by Unpaywall. Fields
+ * mirror https://unpaywall.org/data-format; undeclared keys pass through, and
+ * optional or nullable fields read `null` as absent. Keeping `url` optional on
+ * the wire schema prevents a `null` URL on an unused `oa_locations` entry from
+ * rejecting a valid `best_oa_location`.
  */
-export interface UnpaywallLocation {
-  /** `open`, `closed`, `embargoed`, `gold`, `hybrid`, `bronze`, `green`, etc. */
-  host_type?: 'publisher' | 'repository' | string | null;
+export const UnpaywallLocationSchema = z.looseObject({
+  /** `publisher` or `repository`. */
+  host_type: nullAsAbsent(z.string()),
   /** SPDX-ish license identifier (`cc-by`, `cc0`, `public-domain`, …). */
-  license?: string | null;
+  license: nullAsAbsent(z.string()),
   /** Direct link to the OA copy (HTML landing page or PDF). */
-  url: string;
+  url: nullAsAbsent(z.string()),
   /** Direct link to a PDF when one is known; separate from `url`. */
-  url_for_pdf?: string | null;
+  url_for_pdf: nullAsAbsent(z.string()),
   /** `submittedVersion`, `acceptedVersion`, `publishedVersion`. */
-  version?: 'submittedVersion' | 'acceptedVersion' | 'publishedVersion' | string | null;
-}
+  version: nullAsAbsent(z.string()),
+});
+
+/** Unpaywall location as parsed from the wire, before narrowing `url`. */
+export type UnpaywallWireLocation = z.infer<typeof UnpaywallLocationSchema>;
 
 /**
- * Subset of the Unpaywall `/v2/{doi}` DOI object this server consumes.
- * Upstream response has many more fields — we narrow to what's actually used.
- * The bibliographic fields are nullable per the data format.
+ * Resolved OA location record guaranteed to carry a non-empty `url` for
+ * `UnpaywallService.fetchContent`. All other fields are best-effort.
  */
-export interface UnpaywallResponse {
-  best_oa_location?: UnpaywallLocation | null;
-  doi?: string;
-  is_oa?: boolean;
-  /** Journal or repository name the DOI is registered under (`medRxiv` for a medRxiv preprint). */
-  journal_name?: string | null;
-  oa_locations?: UnpaywallLocation[];
-  oa_status?: 'gold' | 'green' | 'hybrid' | 'bronze' | 'closed' | string;
-  /** Title of the work the DOI names. */
-  title?: string | null;
-  /** Publication year, an integer. */
-  year?: number | null;
-}
+export type UnpaywallLocation = UnpaywallWireLocation & {
+  url: string;
+};
+
+/**
+ * Wire schema for the subset of Unpaywall's `/v2/{doi}` DOI object this server
+ * consumes. Undeclared keys (`doi`, `oa_status`, `url_for_landing_page`, etc.)
+ * pass through via `z.looseObject`. Bibliographic fields stay `z.unknown()` so
+ * blank or mistyped values continue to be omitted rather than failing lookup.
+ */
+export const UnpaywallResponseSchema = z.looseObject({
+  best_oa_location: nullAsAbsent(UnpaywallLocationSchema),
+  is_oa: z.boolean(),
+  journal_name: nullAsAbsent(z.unknown()),
+  oa_locations: nullAsAbsent(z.array(UnpaywallLocationSchema)),
+  title: nullAsAbsent(z.unknown()),
+  year: nullAsAbsent(z.unknown()),
+});
+
+/** Subset of the Unpaywall `/v2/{doi}` DOI object parsed at the service boundary. */
+export type UnpaywallResponse = z.infer<typeof UnpaywallResponseSchema>;
 
 /**
  * Outcome of resolving a DOI to an OA copy. A `found` resolution also carries
