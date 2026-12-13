@@ -52,8 +52,7 @@ export interface EuropePmcApiClientConfig {
  * callers don't need to inspect raw `Response` objects.
  */
 export type EuropePmcFullTextFetchResult =
-  | { kind: 'found'; xml: string }
-  | { kind: 'not-available'; reason: string };
+  { kind: 'found'; xml: string } | { kind: 'not-available'; reason: string };
 
 /**
  * Low-level HTTP client for Europe PMC. Single-attempt — retries upstream.

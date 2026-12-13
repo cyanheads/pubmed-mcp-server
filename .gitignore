@@ -40,7 +40,7 @@ yarn-error.log*
 # =============================================================================
 *.tsbuildinfo
 .tsbuildinfo
-.tsbuildinfo.scripts
+.tsbuildinfo.*
 .tscache/
 *.js.map
 *.mjs.map

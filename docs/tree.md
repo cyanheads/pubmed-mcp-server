@@ -1,6 +1,6 @@
 # pubmed-mcp-server - Directory Structure
 
-Generated on: 2026-12-06 04:57:01
+Generated on: 2026-12-13 18:00:37
 
 ```text
 pubmed-mcp-server/
@@ -489,6 +489,7 @@ pubmed-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 

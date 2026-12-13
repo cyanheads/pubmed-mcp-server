@@ -121,8 +121,7 @@ const SEPARATING = new Set([
 ]);
 
 type Token =
-  | { kind: 'tag'; name: string; closing: boolean; empty: boolean }
-  | { kind: 'text'; value: string };
+  { kind: 'tag'; name: string; closing: boolean; empty: boolean } | { kind: 'text'; value: string };
 
 const XML_ENTITIES: Record<string, string> = { amp: '&', apos: "'", gt: '>', lt: '<', quot: '"' };
 

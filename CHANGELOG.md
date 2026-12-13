@@ -124,7 +124,7 @@ Adopts mcp-ts-core 0.12.3 and the v2 MCP SDK packages; pubmed_fetch_fulltext gai
 
 ## [2.10.2](changelog/2.10.x/2.10.2.md) — 2026-07-26
 
-Markup strip no longer eats statistical notation like P<0.001 in Europe PMC abstracts; pubmed_europepmc_fetch now resolves source: \"PMC\" refs for articles also indexed in PubMed; doi fields across the tool catalog disclose that casing differs by upstream.
+Markup strip no longer eats statistical notation like P<0.001 in Europe PMC abstracts; pubmed_europepmc_fetch now resolves source: "PMC" refs for articles also indexed in PubMed; doi fields across the tool catalog disclose that casing differs by upstream.
 
 ## [2.10.1](changelog/2.10.x/2.10.1.md) — 2026-07-26
 
