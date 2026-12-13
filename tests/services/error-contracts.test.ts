@@ -277,7 +277,46 @@ describe('OPENALEX_SERVICE_ERRORS', () => {
         code: JsonRpcErrorCode.ServiceUnavailable,
         retryable: true,
       },
+      {
+        reason: 'openalex_budget_exceeded',
+        code: JsonRpcErrorCode.RateLimited,
+        retryable: false,
+      },
+      {
+        reason: 'openalex_auth_failed',
+        code: JsonRpcErrorCode.Unauthorized,
+        retryable: false,
+      },
     ]);
+  });
+
+  it('declares openalex_budget_exceeded as non-retryable RateLimited noting midnight UTC reset and OPENALEX_API_KEY', () => {
+    const entry = entryFor('openalex_budget_exceeded');
+    expect(entry).toMatchObject({
+      code: JsonRpcErrorCode.RateLimited,
+      retryable: false,
+      thrownBy: 'service',
+    });
+    expect(entry?.when).toMatch(/429/);
+    expect(entry?.when).toMatch(/daily_budget/);
+    expect(entry?.recovery).toMatch(/midnight UTC/i);
+    expect(entry?.recovery).toContain('OPENALEX_API_KEY');
+    expect(entry?.recovery).not.toMatch(/retry/i);
+  });
+
+  it('declares openalex_auth_failed as non-retryable Unauthorized pointing to openalex.org/settings/api-key or unsetting OPENALEX_API_KEY', () => {
+    const entry = entryFor('openalex_auth_failed');
+    expect(entry).toMatchObject({
+      code: JsonRpcErrorCode.Unauthorized,
+      retryable: false,
+      thrownBy: 'service',
+    });
+    expect(entry?.when).toMatch(/401/);
+    expect(entry?.when).toMatch(/403/);
+    expect(entry?.when).toMatch(/key_not_activated/);
+    expect(entry?.recovery).toContain('openalex.org/settings/api-key');
+    expect(entry?.recovery).toContain('OPENALEX_API_KEY');
+    expect(entry?.recovery).not.toMatch(/retry/i);
   });
 
   /** One deadline bounds every request an OpenAlex call makes; `deadlineMs` names it. (#310) */

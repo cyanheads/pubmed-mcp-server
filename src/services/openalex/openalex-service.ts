@@ -24,8 +24,11 @@
  * any upstream `retryAfter`. A JSON body without the fields a call reads fails
  * at once as `openalex_invalid_response`, unretried.
  *
- * Uses the NCBI_ADMIN_EMAIL config (adminEmail) as the OpenAlex polite-pool
- * `mailto=` parameter when set; omits it when unset.
+ * Uses `OPENALEX_API_KEY` (`openalexApiKey`) as the `api_key=` parameter and
+ * `NCBI_ADMIN_EMAIL` (`adminEmail`) as the polite-pool `mailto=` parameter
+ * when set; omits either when unset. Daily-budget (`429 daily_budget`) and
+ * key-auth (`401` / `403 key_not_activated`) failures surface as non-retryable
+ * `openalex_budget_exceeded` and `openalex_auth_failed` without retrying.
  *
  * @module src/services/openalex/openalex-service
  */
@@ -471,6 +474,7 @@ export function initOpenAlexService(): void {
   const config = getServerConfig();
   const client = new OpenAlexApiClient({
     timeoutMs: config.europepmcTimeoutMs, // reuse EPMC timeout — same order of magnitude
+    ...(config.openalexApiKey && { apiKey: config.openalexApiKey }),
     ...(config.adminEmail && { email: config.adminEmail }),
   });
   // Reuse EPMC retry config and total deadline — same upstream reliability tier
@@ -484,6 +488,8 @@ export function initOpenAlexService(): void {
     requestContextService.createRequestContext({
       operation: 'OpenAlexInit',
       additionalContext: {
+        // A log key containing apiKey (e.g. hasApiKey) is redacted to [REDACTED].
+        openalexKeyConfigured: !!config.openalexApiKey,
         hasEmail: !!config.adminEmail,
         maxRetries: config.europepmcMaxRetries,
         timeoutMs: config.europepmcTimeoutMs,

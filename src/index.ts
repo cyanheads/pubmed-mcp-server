@@ -75,6 +75,7 @@ await createApp({
       NCBI_API_KEY: 'your-ncbi-api-key',
       NCBI_ADMIN_EMAIL: 'you@example.com',
       UNPAYWALL_EMAIL: 'you@example.com',
+      OPENALEX_API_KEY: 'your-openalex-api-key',
     },
   },
   setup() {

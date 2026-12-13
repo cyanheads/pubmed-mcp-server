@@ -1243,3 +1243,379 @@ describe('initOpenAlexService / getOpenAlexService', () => {
     expect(freshMod.getOpenAlexServiceOptional()).toBe(freshMod.getOpenAlexService());
   });
 });
+
+/**
+ * Optional `OPENALEX_API_KEY` support, key redaction across errors/logs/rejections,
+ * and fail-fast classification of `429 daily_budget` and `401`/`403 key_not_activated`.
+ * (#345)
+ */
+describe('OPENALEX_API_KEY, redaction, and budget/auth error classification (#345)', () => {
+  const CANARY_KEY = 'canary-oa-secret-998877';
+
+  beforeEach(() => {
+    mockFetchWithTimeout.mockReset();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const CLIENT_METHODS = ['getWorkByPmid', 'resolveOaIdsToPmids', 'getCitedBy'] as const;
+  type ClientMethod = (typeof CLIENT_METHODS)[number];
+
+  const callEndpoint = (method: ClientMethod, apiKey?: string) => {
+    const client = new OpenAlexApiClient({ timeoutMs: 20_000, ...(apiKey && { apiKey }) });
+    switch (method) {
+      case 'getWorkByPmid':
+        return client.getWorkByPmid('31295471');
+      case 'resolveOaIdsToPmids':
+        return client.resolveOaIdsToPmids(['W500']);
+      case 'getCitedBy':
+        return client.getCitedBy('W1234', 10, 1);
+    }
+  };
+
+  it.each(CLIENT_METHODS)(
+    '%s omits api_key when keyless and makes 1 upstream request',
+    async (method) => {
+      mockFetchWithTimeout.mockResolvedValue(
+        jsonResponse(
+          method === 'getWorkByPmid'
+            ? { id: 'https://openalex.org/W1', related_works: [], referenced_works: [] }
+            : { results: [], meta: { count: 0 } },
+        ),
+      );
+
+      await callEndpoint(method);
+
+      expect(mockFetchWithTimeout).toHaveBeenCalledTimes(1);
+      const sentUrl = new URL(mockFetchWithTimeout.mock.calls[0]?.[0] as string);
+      expect(sentUrl.searchParams.has('api_key')).toBe(false);
+    },
+  );
+
+  it.each(CLIENT_METHODS)(
+    '%s appends api_key when configured and makes 1 upstream request',
+    async (method) => {
+      mockFetchWithTimeout.mockResolvedValue(
+        jsonResponse(
+          method === 'getWorkByPmid'
+            ? { id: 'https://openalex.org/W1', related_works: [], referenced_works: [] }
+            : { results: [], meta: { count: 0 } },
+        ),
+      );
+
+      await callEndpoint(method, CANARY_KEY);
+
+      expect(mockFetchWithTimeout).toHaveBeenCalledTimes(1);
+      const sentUrl = new URL(mockFetchWithTimeout.mock.calls[0]?.[0] as string);
+      expect(sentUrl.searchParams.get('api_key')).toBe(CANARY_KEY);
+    },
+  );
+
+  it('initOpenAlexService forwards OPENALEX_API_KEY and logs only openalexKeyConfigured boolean, never the key', async () => {
+    const utils = await vi.importActual<typeof import('@cyanheads/mcp-ts-core/utils')>(
+      '@cyanheads/mcp-ts-core/utils',
+    );
+    const infoSpy = vi.spyOn(utils.logger, 'info');
+
+    vi.stubEnv('OPENALEX_API_KEY', CANARY_KEY);
+    vi.resetModules();
+    const keyedMod = await import('@/services/openalex/openalex-service.js');
+    keyedMod.initOpenAlexService();
+
+    const keyedLogCall = infoSpy.mock.calls.find(
+      ([msg]) => msg === 'OpenAlex service initialized.',
+    );
+    expect(keyedLogCall).toBeDefined();
+    expect(keyedLogCall?.[1]).toMatchObject({ extra: { openalexKeyConfigured: true } });
+    expect(utils.sanitizeInputForLogging(keyedLogCall?.[1])).toMatchObject({
+      extra: { openalexKeyConfigured: true },
+    });
+    expect(JSON.stringify(keyedLogCall)).not.toContain(CANARY_KEY);
+
+    mockFetchWithTimeout.mockResolvedValueOnce(
+      jsonResponse({ id: 'https://openalex.org/W1', related_works: [], referenced_works: [] }),
+    );
+    await keyedMod.getOpenAlexService().similar('31295471', 10);
+    const keyedUrl = new URL(mockFetchWithTimeout.mock.calls[0]?.[0] as string);
+    expect(keyedUrl.searchParams.get('api_key')).toBe(CANARY_KEY);
+
+    infoSpy.mockClear();
+    mockFetchWithTimeout.mockReset();
+
+    vi.stubEnv('OPENALEX_API_KEY', '');
+    vi.resetModules();
+    const keylessMod = await import('@/services/openalex/openalex-service.js');
+    keylessMod.initOpenAlexService();
+
+    const keylessLogCall = infoSpy.mock.calls.find(
+      ([msg]) => msg === 'OpenAlex service initialized.',
+    );
+    expect(keylessLogCall?.[1]).toMatchObject({ extra: { openalexKeyConfigured: false } });
+    expect(utils.sanitizeInputForLogging(keylessLogCall?.[1])).toMatchObject({
+      extra: { openalexKeyConfigured: false },
+    });
+  });
+
+  it.each(CLIENT_METHODS)(
+    '%s redacts non-McpError fetch rejections that quote a URL carrying api_key',
+    async (method) => {
+      const secretUrl = `https://api.openalex.org/works?select=id&api_key=${CANARY_KEY}`;
+      const rawRejection = Object.assign(
+        new TypeError(`Malformed_HTTP_Response fetching "${secretUrl}"`),
+        { code: 'Malformed_HTTP_Response' },
+      );
+      mockFetchWithTimeout.mockRejectedValueOnce(rawRejection);
+
+      const err = (await callEndpoint(method, CANARY_KEY).catch((e: unknown) => e)) as McpError;
+
+      expect(err).toBeInstanceOf(McpError);
+      expect(err.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+      expect(err.data?.reason).toBe('openalex_unreachable');
+      expect(err.message).toContain('https://api.openalex.org/…?…');
+      expect(err.message).not.toContain(CANARY_KEY);
+      expect(JSON.stringify(err.data)).not.toContain(CANARY_KEY);
+      expect((err.cause as Error).message).not.toContain(CANARY_KEY);
+    },
+  );
+
+  it.each(CLIENT_METHODS)(
+    '%s redacts mid-stream body rejections that quote a URL carrying api_key',
+    async (method) => {
+      const secretUrl = `https://api.openalex.org/works?select=id&api_key=${CANARY_KEY}`;
+      const rejection = Object.assign(
+        new TypeError(`InvalidHTTPResponse fetching "${secretUrl}"`),
+        {
+          code: 'InvalidHTTPResponse',
+        },
+      );
+      const body = new ReadableStream({ start: (controller) => controller.error(rejection) });
+      mockFetchWithTimeout.mockResolvedValueOnce(new Response(body, { status: 200 }));
+
+      const err = (await callEndpoint(method, CANARY_KEY).catch((e: unknown) => e)) as Error;
+
+      expect(err).toBe(rejection);
+      expect(err.message).toBe('InvalidHTTPResponse fetching "https://api.openalex.org/…?…"');
+      expect(err.message).not.toContain(CANARY_KEY);
+    },
+  );
+
+  describe('through real fetchWithTimeout and OpenAlexService retry loop', () => {
+    const fetchStub = vi.fn<typeof fetch>();
+
+    beforeEach(() => {
+      fetchStub.mockReset();
+      mockFetchWithTimeout.mockReset();
+      mockFetchWithTimeout.mockImplementation(realFetchWithTimeout);
+      vi.stubGlobal('fetch', fetchStub);
+    });
+
+    const keyedService = (maxRetries = 2) =>
+      new OpenAlexService(
+        new OpenAlexApiClient({ apiKey: CANARY_KEY, timeoutMs: 20_000 }),
+        maxRetries,
+        45_000,
+      );
+
+    it('fails fast on 429 daily_budget with openalex_budget_exceeded, retryable: false, preserving retryAfter and redacting key', async () => {
+      fetchStub.mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            error: 'Rate limit exceeded',
+            message: 'Daily budget exhausted. Resets at midnight UTC.',
+            reason: 'daily_budget',
+          }),
+          { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '24078' } },
+        ),
+      );
+
+      const err = (await keyedService()
+        .similar('31295471', 10)
+        .catch((e: unknown) => e)) as McpError;
+
+      expect(fetchStub).toHaveBeenCalledTimes(1);
+      expect(err).toBeInstanceOf(McpError);
+      expect(err.code).toBe(JsonRpcErrorCode.RateLimited);
+      expect(err.data).toEqual({
+        reason: 'openalex_budget_exceeded',
+        retryable: false,
+        retryAfter: '24078',
+      });
+      expect(err.message).not.toContain(CANARY_KEY);
+      expect(JSON.stringify(err.data)).not.toContain(CANARY_KEY);
+      expect((err.cause as Error).message).not.toContain(CANARY_KEY);
+    });
+
+    it('omits retryAfter on 429 daily_budget when header is absent', async () => {
+      fetchStub.mockResolvedValue(
+        new Response(JSON.stringify({ error: 'Rate limit exceeded', reason: 'daily_budget' }), {
+          status: 429,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+
+      const err = (await keyedService()
+        .citedBy('31295471', 10)
+        .catch((e: unknown) => e)) as McpError;
+
+      expect(fetchStub).toHaveBeenCalledTimes(1);
+      expect(err.code).toBe(JsonRpcErrorCode.RateLimited);
+      expect(err.data).toEqual({ reason: 'openalex_budget_exceeded', retryable: false });
+      expect('retryAfter' in (err.data ?? {})).toBe(false);
+    });
+
+    it.each([
+      [
+        'requests_per_second JSON',
+        JSON.stringify({
+          error: 'Rate limit exceeded',
+          reason: 'requests_per_second',
+          perSecondLimit: 30,
+          retryAfter: 0.5,
+        }),
+      ],
+      ['non-JSON body', 'Too Many Requests'],
+    ])('still retries 429 with %s and keeps no reason', async (_label, body) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      vi.spyOn(Math, 'random').mockReturnValue(0.5);
+      fetchStub.mockImplementation(
+        async () => new Response(body, { status: 429, headers: { 'retry-after': '1' } }),
+      );
+
+      const { error } = await settleTimed(keyedService(2).similar('31295471', 10));
+      const err = error as McpError;
+
+      expect(fetchStub).toHaveBeenCalledTimes(3);
+      expect(err).toBeInstanceOf(McpError);
+      expect(err.code).toBe(JsonRpcErrorCode.RateLimited);
+      expect(err.data?.reason).toBeUndefined();
+      expect(err.data?.retryAfter).toBe('1');
+      expect(err.data?.attempts).toBe(3);
+    });
+
+    it('fails fast on 401 with openalex_auth_failed, retryable: false, and never leaks api_key', async () => {
+      fetchStub.mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            error: 'Invalid or missing API key',
+            message: 'API key not found. Get a free key at https://openalex.org/settings/api-key.',
+          }),
+          { status: 401, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+
+      const err = (await keyedService()
+        .references('31295471', 10)
+        .catch((e: unknown) => e)) as McpError;
+
+      expect(fetchStub).toHaveBeenCalledTimes(1);
+      expect(err).toBeInstanceOf(McpError);
+      expect(err.code).toBe(JsonRpcErrorCode.Unauthorized);
+      expect(err.data).toEqual({ reason: 'openalex_auth_failed', retryable: false });
+      expect(err.message).not.toContain(CANARY_KEY);
+      expect(JSON.stringify(err.data)).not.toContain(CANARY_KEY);
+      expect((err.cause as Error).message).not.toContain(CANARY_KEY);
+    });
+
+    it.each([
+      ['code field', { error: 'Forbidden', code: 'key_not_activated', message: 'Click link' }],
+      ['error field', { error: 'key_not_activated', message: 'Click link' }],
+      ['reason field', { error: 'Forbidden', reason: 'key_not_activated', message: 'Click link' }],
+    ])(
+      'fails fast on 403 carrying key_not_activated in %s as openalex_auth_failed',
+      async (_label, body) => {
+        fetchStub.mockResolvedValue(
+          new Response(JSON.stringify(body), {
+            status: 403,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+
+        const err = (await keyedService()
+          .similar('31295471', 10)
+          .catch((e: unknown) => e)) as McpError;
+
+        expect(fetchStub).toHaveBeenCalledTimes(1);
+        expect(err).toBeInstanceOf(McpError);
+        expect(err.code).toBe(JsonRpcErrorCode.Unauthorized);
+        expect(err.data).toEqual({ reason: 'openalex_auth_failed', retryable: false });
+      },
+    );
+
+    it('leaves other 403 responses on the existing Forbidden path without misclassifying as openalex_auth_failed', async () => {
+      fetchStub.mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            error: 'Plan upgrade required',
+            message: 'The from_updated_date filter requires a Member+ or Partner plan.',
+          }),
+          { status: 403, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+
+      const err = (await keyedService()
+        .similar('31295471', 10)
+        .catch((e: unknown) => e)) as McpError;
+
+      expect(fetchStub).toHaveBeenCalledTimes(1);
+      expect(err).toBeInstanceOf(McpError);
+      expect(err.code).toBe(JsonRpcErrorCode.Forbidden);
+      expect(err.data?.reason).toBeUndefined();
+    });
+
+    it('classifies daily_budget and auth failures on getCitedBy and resolveOaIdsToPmids past the work lookup', async () => {
+      const workBody = JSON.stringify({
+        id: 'https://openalex.org/W1234',
+        related_works: ['https://openalex.org/W500'],
+        referenced_works: ['https://openalex.org/W501'],
+      });
+      fetchStub
+        .mockResolvedValueOnce(
+          new Response(workBody, { status: 200, headers: { 'content-type': 'application/json' } }),
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ error: 'Rate limit exceeded', reason: 'daily_budget' }), {
+            status: 429,
+            headers: { 'content-type': 'application/json', 'retry-after': '1200' },
+          }),
+        );
+
+      const budgetErr = (await keyedService()
+        .citedBy('31295471', 10)
+        .catch((e: unknown) => e)) as McpError;
+
+      expect(fetchStub).toHaveBeenCalledTimes(2);
+      expect(budgetErr.code).toBe(JsonRpcErrorCode.RateLimited);
+      expect(budgetErr.data).toEqual({
+        reason: 'openalex_budget_exceeded',
+        retryable: false,
+        retryAfter: '1200',
+      });
+
+      fetchStub.mockReset();
+      fetchStub
+        .mockResolvedValueOnce(
+          new Response(workBody, { status: 200, headers: { 'content-type': 'application/json' } }),
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ error: 'Invalid or missing API key' }), {
+            status: 401,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+
+      const authErr = (await keyedService()
+        .references('31295471', 10)
+        .catch((e: unknown) => e)) as McpError;
+
+      expect(fetchStub).toHaveBeenCalledTimes(2);
+      expect(authErr.code).toBe(JsonRpcErrorCode.Unauthorized);
+      expect(authErr.data).toEqual({ reason: 'openalex_auth_failed', retryable: false });
+    });
+  });
+});

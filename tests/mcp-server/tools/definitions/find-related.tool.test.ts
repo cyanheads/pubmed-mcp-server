@@ -1736,6 +1736,16 @@ describe('findRelatedTool', () => {
         'Fetch failed. Status: 501',
         { status: 501, retryable: false },
       );
+      const oaBudgetExceeded = new McpError(
+        JsonRpcErrorCode.RateLimited,
+        'OpenAlex daily budget exceeded.',
+        { reason: 'openalex_budget_exceeded', retryable: false, retryAfter: '24078' },
+      );
+      const oaAuthFailed = new McpError(
+        JsonRpcErrorCode.Unauthorized,
+        'OpenAlex rejected the API key.',
+        { reason: 'openalex_auth_failed', retryable: false },
+      );
 
       /**
        * Both fallbacks fail as given (`undefined` turns Europe PMC off by
@@ -1787,7 +1797,67 @@ describe('findRelatedTool', () => {
           '**Coverage not checked:** Europe PMC (provider_disabled, not retryable), OpenAlex (openalex_unreachable, retryable)',
           'Europe PMC (provider_disabled), OpenAlex (openalex_unreachable) did not answer. Retry after a brief delay to check OpenAlex. Europe PMC is turned off by server configuration and will not recover on retry.',
         ],
+        [
+          'OpenAlex daily budget is exhausted and Europe PMC fails non-retryably',
+          epmcInvalidInput,
+          oaBudgetExceeded,
+          [
+            { provider: 'europepmc', reason: 'europepmc_invalid_input', retryable: false },
+            { provider: 'openalex', reason: 'openalex_budget_exceeded', retryable: false },
+          ],
+          '**Coverage not checked:** Europe PMC (europepmc_invalid_input, not retryable), OpenAlex (openalex_budget_exceeded, not retryable)',
+          'Europe PMC (europepmc_invalid_input), OpenAlex (openalex_budget_exceeded) did not answer.',
+        ],
+        [
+          'OpenAlex auth failed and Europe PMC is retryable',
+          epmcUnreachable,
+          oaAuthFailed,
+          [
+            { provider: 'europepmc', reason: 'europepmc_unreachable', retryable: true },
+            { provider: 'openalex', reason: 'openalex_auth_failed', retryable: false },
+          ],
+          '**Coverage not checked:** Europe PMC (europepmc_unreachable, retryable), OpenAlex (openalex_auth_failed, not retryable)',
+          'Europe PMC (europepmc_unreachable), OpenAlex (openalex_auth_failed) did not answer. Retry after a brief delay to check Europe PMC.',
+        ],
       ] as const;
+
+      it.each([
+        ['openalex_budget_exceeded', oaBudgetExceeded],
+        [
+          'openalex_budget_exceeded',
+          new McpError(JsonRpcErrorCode.RateLimited, 'OpenAlex daily budget exceeded.', {
+            reason: 'openalex_budget_exceeded',
+          }),
+        ],
+        ['openalex_auth_failed', oaAuthFailed],
+      ] as const)(
+        'surfaces %s alone in coverageFailures as retryable: false with no retry prompt',
+        async (reason, oaFailure) => {
+          mockEpmcReferences.mockResolvedValue({ pmids: [], hitCount: 0, droppedNoPmid: 0 });
+          mockOaReferences.mockRejectedValue(oaFailure);
+
+          const result = await runToolContract(findRelatedTool, referencesInput);
+          const structured = result.structuredContent as {
+            coverageFailures?: unknown[];
+            notice?: string;
+          };
+          const text = textBlocks(result.content as ContentBlock[])
+            .map((b) => b.text)
+            .join('\n');
+
+          expect(structured.coverageFailures).toEqual([
+            { provider: 'openalex', reason, retryable: false },
+          ]);
+          expect(text.split('\n')).toContain(
+            `**Coverage not checked:** OpenAlex (${reason}, not retryable)`,
+          );
+          expect(structured.notice).toContain(
+            `Reference coverage could not be fully checked — OpenAlex (${reason}) did not answer.`,
+          );
+          expect(structured.notice).not.toMatch(/\bRetry\b/i);
+          expect(text).not.toMatch(/\bRetry\b/i);
+        },
+      );
 
       async function checkCoverage(epmcFailure: McpError | undefined, oaFailure: McpError) {
         if (epmcFailure) mockEpmcReferences.mockRejectedValue(epmcFailure);

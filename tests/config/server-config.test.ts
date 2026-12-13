@@ -27,6 +27,7 @@ describe('getServerConfig', () => {
     delete process.env.NCBI_TIMEOUT_MS;
     delete process.env.UNPAYWALL_EMAIL;
     delete process.env.UNPAYWALL_TIMEOUT_MS;
+    delete process.env.OPENALEX_API_KEY;
 
     const getServerConfig = await loadModule();
     const config = getServerConfig();
@@ -39,6 +40,22 @@ describe('getServerConfig', () => {
     expect(config.adminEmail).toBeUndefined();
     expect(config.unpaywallEmail).toBeUndefined();
     expect(config.unpaywallTimeoutMs).toBe(20000);
+    expect(config.openalexApiKey).toBeUndefined();
+  });
+
+  it('picks up OPENALEX_API_KEY when set and keeps values that embed a placeholder', async () => {
+    vi.stubEnv('OPENALEX_API_KEY', 'oa-test-key-123');
+
+    const getServerConfig = await loadModule();
+    expect(getServerConfig().openalexApiKey).toBe('oa-test-key-123');
+
+    vi.resetModules();
+    const field = 'openalex_api_key';
+    const embedded = `prefix-\${user_config.${field}}-suffix`;
+    vi.stubEnv('OPENALEX_API_KEY', embedded);
+
+    const reload = await loadModule();
+    expect(reload().openalexApiKey).toBe(embedded);
   });
 
   it('picks up UNPAYWALL_EMAIL and UNPAYWALL_TIMEOUT_MS when set', async () => {
@@ -61,6 +78,7 @@ describe('getServerConfig', () => {
     vi.stubEnv('NCBI_ADMIN_EMAIL', mcpbPlaceholder('ncbi_admin_email'));
     vi.stubEnv('UNPAYWALL_EMAIL', mcpbPlaceholder('unpaywall_email'));
     vi.stubEnv('EUROPEPMC_EMAIL', mcpbPlaceholder('europepmc_email'));
+    vi.stubEnv('OPENALEX_API_KEY', mcpbPlaceholder('openalex_api_key'));
 
     const getServerConfig = await loadModule();
     const config = getServerConfig();
@@ -69,6 +87,7 @@ describe('getServerConfig', () => {
     expect(config.adminEmail).toBeUndefined();
     expect(config.unpaywallEmail).toBeUndefined();
     expect(config.europepmcEmail).toBeUndefined();
+    expect(config.openalexApiKey).toBeUndefined();
   });
 
   it('reads set-but-empty optional env vars as unset', async () => {
@@ -76,6 +95,7 @@ describe('getServerConfig', () => {
     vi.stubEnv('NCBI_ADMIN_EMAIL', '');
     vi.stubEnv('UNPAYWALL_EMAIL', '');
     vi.stubEnv('EUROPEPMC_EMAIL', '');
+    vi.stubEnv('OPENALEX_API_KEY', '');
 
     const getServerConfig = await loadModule();
     const config = getServerConfig();
@@ -84,6 +104,7 @@ describe('getServerConfig', () => {
     expect(config.adminEmail).toBeUndefined();
     expect(config.unpaywallEmail).toBeUndefined();
     expect(config.europepmcEmail).toBeUndefined();
+    expect(config.openalexApiKey).toBeUndefined();
   });
 
   it('keeps a value that only contains a placeholder sequence', async () => {

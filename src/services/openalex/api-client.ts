@@ -1,15 +1,22 @@
 /**
  * @fileoverview Low-level HTTP client for the OpenAlex API. Builds URLs,
- * injects the optional polite-pool email, and exposes single-attempt fetch
- * calls. Retry logic lives in `OpenAlexService`.
+ * injects the optional API key and polite-pool email, exposes single-attempt
+ * fetch calls, and classifies non-retryable daily-budget and auth failures.
+ * Retry logic lives in `OpenAlexService`.
  * @module src/services/openalex/api-client
  */
 
 import type { z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode, McpError, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
+import {
+  JsonRpcErrorCode,
+  McpError,
+  rateLimited,
+  serviceUnavailable,
+  unauthorized,
+} from '@cyanheads/mcp-ts-core/errors';
 import { fetchWithTimeout, logger, requestContextService } from '@cyanheads/mcp-ts-core/utils';
 
-import { readBody } from '@/services/fetch-redaction.js';
+import { readBody, redactRejection } from '@/services/fetch-redaction.js';
 
 import {
   OPENALEX_API_BASE,
@@ -21,6 +28,91 @@ import {
 } from './types.js';
 
 const USER_AGENT = 'pubmed-mcp-server (+https://github.com/cyanheads/pubmed-mcp-server)';
+
+/**
+ * Parses the JSON body captured on an HTTP `McpError`, or returns `undefined`
+ * when the body is absent, not JSON, or not a plain JSON object.
+ */
+function parseErrorJson(error: McpError): Record<string, unknown> | undefined {
+  const raw =
+    typeof error.data?.body === 'string'
+      ? error.data.body
+      : typeof error.data?.responseBody === 'string'
+        ? error.data.responseBody
+        : undefined;
+  if (!raw) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Classifies OpenAlex's non-retryable auth and daily-budget HTTP errors so
+ * `OpenAlexService` fails fast instead of retrying them. Every other HTTP
+ * `McpError` (including per-second `429`s and non-auth `403`s) passes through
+ * unchanged. (#345)
+ */
+function classifyHttpError(error: McpError): McpError {
+  if (error.code === JsonRpcErrorCode.Unauthorized) {
+    return unauthorized(
+      'OpenAlex rejected the API key.',
+      { reason: 'openalex_auth_failed', retryable: false },
+      { cause: error },
+    );
+  }
+  if (error.code === JsonRpcErrorCode.Forbidden) {
+    const body = parseErrorJson(error);
+    if (
+      body?.code === 'key_not_activated' ||
+      body?.error === 'key_not_activated' ||
+      body?.reason === 'key_not_activated'
+    ) {
+      return unauthorized(
+        'OpenAlex API key is not activated.',
+        { reason: 'openalex_auth_failed', retryable: false },
+        { cause: error },
+      );
+    }
+    return error;
+  }
+  if (error.code === JsonRpcErrorCode.RateLimited) {
+    const body = parseErrorJson(error);
+    if (body?.reason === 'daily_budget') {
+      const retryAfter = error.data?.retryAfter;
+      return rateLimited(
+        'OpenAlex daily budget exceeded.',
+        {
+          reason: 'openalex_budget_exceeded',
+          retryable: false,
+          ...(retryAfter !== undefined && retryAfter !== '' && { retryAfter }),
+        },
+        { cause: error },
+      );
+    }
+    return error;
+  }
+  return error;
+}
+
+/**
+ * Wraps a non-`McpError` fetch rejection as `openalex_unreachable`, redacting
+ * any quoted request URL first so `api_key` and `mailto` never leak into error
+ * messages or logged cause chains. (#345)
+ */
+function unreachable(error: unknown): McpError {
+  const cause = redactRejection(error);
+  const msg = cause instanceof Error ? cause.message : String(cause);
+  return serviceUnavailable(
+    `OpenAlex request failed: ${msg}`,
+    { reason: 'openalex_unreachable' },
+    { cause },
+  );
+}
 
 /**
  * A response body read through its boundary `schema`. A body that is not JSON
@@ -51,6 +143,8 @@ function parseBody<S extends z.ZodType>(schema: S, text: string): z.infer<S> {
 }
 
 export interface OpenAlexApiClientConfig {
+  /** OpenAlex API key (`api_key=` param). Optional. */
+  apiKey?: string;
   /** Admin email for OpenAlex polite pool (mailto= param). Optional. */
   email?: string;
   timeoutMs: number;
@@ -68,6 +162,32 @@ export interface OpenAlexApiClientConfig {
 export class OpenAlexApiClient {
   constructor(private readonly config: OpenAlexApiClientConfig) {}
 
+  /** Build query params with optional `api_key` and polite-pool `mailto`. */
+  private buildParams(base: Record<string, string>): URLSearchParams {
+    const params = new URLSearchParams(base);
+    if (this.config.apiKey) params.set('api_key', this.config.apiKey);
+    if (this.config.email) params.set('mailto', this.config.email);
+    return params;
+  }
+
+  /** Single-attempt GET with OpenAlex HTTP error classification and URL redaction. */
+  private async request(
+    url: string,
+    ctx: ReturnType<typeof requestContextService.createRequestContext>,
+    options: { expectedStatuses?: number[]; signal?: AbortSignal } = {},
+  ): Promise<Response> {
+    try {
+      return await fetchWithTimeout(url, this.config.timeoutMs, ctx, {
+        headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
+        ...(options.expectedStatuses && { expectedStatuses: options.expectedStatuses }),
+        ...(options.signal && { signal: options.signal }),
+      });
+    } catch (error: unknown) {
+      if (error instanceof McpError) throw classifyHttpError(error);
+      throw unreachable(error);
+    }
+  }
+
   /**
    * Fetch a single work by PMID. Returns the work record (with related_works
    * and referenced_works populated) or null when the PMID is unknown.
@@ -79,10 +199,9 @@ export class OpenAlexApiClient {
    * failure keeps throwing. (#90)
    */
   async getWorkByPmid(pmid: string, signal?: AbortSignal): Promise<OpenAlexWork | null> {
-    const params = new URLSearchParams({
+    const params = this.buildParams({
       select: 'id,related_works,referenced_works',
     });
-    if (this.config.email) params.set('mailto', this.config.email);
 
     const url = `${OPENALEX_API_BASE}/works/pmid:${encodeURIComponent(pmid)}?${params.toString()}`;
     const ctx = requestContextService.createRequestContext({
@@ -92,22 +211,13 @@ export class OpenAlexApiClient {
 
     let response: Response;
     try {
-      response = await fetchWithTimeout(url, this.config.timeoutMs, ctx, {
-        headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
+      response = await this.request(url, ctx, {
         expectedStatuses: [404],
         ...(signal && { signal }),
       });
     } catch (error: unknown) {
-      if (error instanceof McpError) {
-        if (error.code === JsonRpcErrorCode.NotFound) return null;
-        throw error;
-      }
-      const msg = error instanceof Error ? error.message : String(error);
-      throw serviceUnavailable(
-        `OpenAlex request failed: ${msg}`,
-        { reason: 'openalex_unreachable' },
-        { cause: error },
-      );
+      if (error instanceof McpError && error.code === JsonRpcErrorCode.NotFound) return null;
+      throw error;
     }
 
     return parseBody(OpenAlexWorkSchema, await readBody(response.text()));
@@ -131,12 +241,11 @@ export class OpenAlexApiClient {
       id.startsWith('https://openalex.org/') ? id.slice('https://openalex.org/'.length) : id,
     );
 
-    const params = new URLSearchParams({
+    const params = this.buildParams({
       filter: `openalex:${bareIds.join('|')}`,
       select: 'id,ids',
       per_page: String(Math.min(oaIds.length, OPENALEX_MAX_PAGE_SIZE)),
     });
-    if (this.config.email) params.set('mailto', this.config.email);
 
     const url = `${OPENALEX_API_BASE}/works?${params.toString()}`;
     return this.fetchWorksList(url, 'OpenAlexResolveOaIds', signal);
@@ -161,13 +270,12 @@ export class OpenAlexApiClient {
       ? oaId.slice('https://openalex.org/'.length)
       : oaId;
 
-    const params = new URLSearchParams({
+    const params = this.buildParams({
       filter: `cites:${bareId}`,
       select: 'id,ids',
       per_page: String(Math.min(perPage, OPENALEX_MAX_PAGE_SIZE)),
       page: String(page),
     });
-    if (this.config.email) params.set('mailto', this.config.email);
 
     const url = `${OPENALEX_API_BASE}/works?${params.toString()}`;
     const ctx = requestContextService.createRequestContext({
@@ -175,22 +283,7 @@ export class OpenAlexApiClient {
       additionalContext: { oaId: bareId, page },
     });
 
-    let response: Response;
-    try {
-      response = await fetchWithTimeout(url, this.config.timeoutMs, ctx, {
-        headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
-        ...(signal && { signal }),
-      });
-    } catch (error: unknown) {
-      if (error instanceof McpError) throw error;
-      const msg = error instanceof Error ? error.message : String(error);
-      throw serviceUnavailable(
-        `OpenAlex request failed: ${msg}`,
-        { reason: 'openalex_unreachable' },
-        { cause: error },
-      );
-    }
-
+    const response = await this.request(url, ctx, signal ? { signal } : {});
     const parsed = parseBody(OpenAlexWorksResponseSchema, await readBody(response.text()));
 
     logger.debug(
@@ -219,23 +312,7 @@ export class OpenAlexApiClient {
     signal?: AbortSignal,
   ): Promise<OpenAlexListedWork[]> {
     const ctx = requestContextService.createRequestContext({ operation });
-
-    let response: Response;
-    try {
-      response = await fetchWithTimeout(url, this.config.timeoutMs, ctx, {
-        headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
-        ...(signal && { signal }),
-      });
-    } catch (error: unknown) {
-      if (error instanceof McpError) throw error;
-      const msg = error instanceof Error ? error.message : String(error);
-      throw serviceUnavailable(
-        `OpenAlex request failed: ${msg}`,
-        { reason: 'openalex_unreachable' },
-        { cause: error },
-      );
-    }
-
+    const response = await this.request(url, ctx, signal ? { signal } : {});
     return parseBody(OpenAlexWorksResponseSchema, await readBody(response.text())).results ?? [];
   }
 }

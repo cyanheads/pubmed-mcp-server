@@ -31,6 +31,13 @@
       "title": "Unpaywall email",
       "description": "Optional. Contact email for Unpaywall. When set, pubmed_fetch_fulltext falls back to Unpaywall open-access copies for DOIs not in PMC.",
       "default": ""
+    },
+    "openalex_api_key": {
+      "type": "string",
+      "title": "OpenAlex API key",
+      "description": "Optional OpenAlex API key for a dedicated $1/day budget and higher rate limits (30 req/s vs 10 req/s) on pubmed_find_related fallbacks. Generate one at openalex.org/settings/api-key.",
+      "sensitive": true,
+      "default": ""
     }
   },
   "mcpServers": {
@@ -41,7 +48,8 @@
         "MCP_TRANSPORT_TYPE": "stdio",
         "NCBI_API_KEY": "${user_config.ncbi_api_key}",
         "NCBI_ADMIN_EMAIL": "${user_config.ncbi_admin_email}",
-        "UNPAYWALL_EMAIL": "${user_config.unpaywall_email}"
+        "UNPAYWALL_EMAIL": "${user_config.unpaywall_email}",
+        "OPENALEX_API_KEY": "${user_config.openalex_api_key}"
       }
     }
   }

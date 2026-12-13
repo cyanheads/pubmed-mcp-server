@@ -173,6 +173,24 @@ export const OPENALEX_SERVICE_ERRORS = [
     retryable: true,
     thrownBy: 'service',
   },
+  {
+    reason: 'openalex_budget_exceeded',
+    code: JsonRpcErrorCode.RateLimited,
+    when: 'OpenAlex answered HTTP 429 with `reason: "daily_budget"` — today\'s daily API budget is exhausted (shared per IP without a key, or on the configured key) — and the call stopped without retrying.',
+    recovery:
+      "Wait until midnight UTC for the OpenAlex daily budget to reset, or set OPENALEX_API_KEY in the server's environment for a dedicated $1/day budget.",
+    retryable: false,
+    thrownBy: 'service',
+  },
+  {
+    reason: 'openalex_auth_failed',
+    code: JsonRpcErrorCode.Unauthorized,
+    when: 'OpenAlex rejected the configured `OPENALEX_API_KEY` — HTTP 401 (invalid key) or HTTP 403 with `key_not_activated` — and the call stopped without retrying.',
+    recovery:
+      "Verify or activate the key at openalex.org/settings/api-key, or unset OPENALEX_API_KEY in the server's environment to use keyless access.",
+    retryable: false,
+    thrownBy: 'service',
+  },
 ] as const;
 
 /**

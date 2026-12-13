@@ -45,6 +45,13 @@
           "description": "Contact email for Unpaywall. When set, pubmed_fetch_fulltext falls back to Unpaywall open-access copies for DOIs not in PMC.",
           "format": "string",
           "isRequired": false
+        },
+        {
+          "name": "OPENALEX_API_KEY",
+          "description": "OpenAlex API key for a dedicated $1/day budget and higher rate limits (30 req/s vs 10 req/s) on pubmed_find_related fallbacks.",
+          "format": "string",
+          "isRequired": false,
+          "isSecret": true
         }
       ],
       "transport": {
@@ -122,6 +129,13 @@
           "description": "Contact email for Unpaywall. When set, pubmed_fetch_fulltext falls back to Unpaywall open-access copies for DOIs not in PMC.",
           "format": "string",
           "isRequired": false
+        },
+        {
+          "name": "OPENALEX_API_KEY",
+          "description": "OpenAlex API key for a dedicated $1/day budget and higher rate limits (30 req/s vs 10 req/s) on pubmed_find_related fallbacks.",
+          "format": "string",
+          "isRequired": false,
+          "isSecret": true
         }
       ],
       "transport": {

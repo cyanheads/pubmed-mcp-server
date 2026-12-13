@@ -1,6 +1,6 @@
 /**
- * @fileoverview Server-specific configuration for NCBI E-utilities, Unpaywall, and
- * Europe PMC. Lazy-parsed from environment variables. Framework config (transport, logging, etc.)
+ * @fileoverview Server-specific configuration for NCBI E-utilities, Unpaywall,
+ * Europe PMC, and OpenAlex. Lazy-parsed from environment variables. Framework config (transport, logging, etc.)
  * is handled by @cyanheads/mcp-ts-core.
  * @module src/config/server-config
  */
@@ -89,6 +89,10 @@ const ServerConfigSchema = z.object({
     .describe(
       'Total deadline for one Europe PMC or OpenAlex call across queue wait, retry attempts, and backoff, in ms',
     ),
+  openalexApiKey: z
+    .string()
+    .optional()
+    .describe('Optional OpenAlex API key for higher daily budget and rate limits'),
 });
 
 /** The parsed config, with an unset `requestDelayMs` resolved to its keyed or keyless default. */
@@ -117,6 +121,7 @@ export function getServerConfig(): ServerConfig {
       europepmcMaxRetries: 'EUROPEPMC_MAX_RETRIES',
       europepmcTimeoutMs: 'EUROPEPMC_TIMEOUT_MS',
       europepmcTotalDeadlineMs: 'EUROPEPMC_TOTAL_DEADLINE_MS',
+      openalexApiKey: 'OPENALEX_API_KEY',
     });
     /**
      * An API key raises NCBI's rate ceiling from ~3 req/s to ~10 req/s, so an
