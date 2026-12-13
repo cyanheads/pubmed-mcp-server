@@ -9526,7 +9526,9 @@ describe('fetchFulltextTool back matter (issue #206)', () => {
 
   /** Reader-side view of the one returned article. */
   interface ReadArticle {
+    abstract?: string;
     assets?: { id?: string; label?: string; sectionTitle?: string }[];
+    keywords?: string[];
     sections: DeepSection[];
     tables?: { label?: string; sectionTitle?: string }[];
   }
@@ -10056,6 +10058,60 @@ describe('fetchFulltextTool back matter (issue #206)', () => {
           '#### PUBLISHER’S NOTE\nA corrected and republished version.',
         );
         expect(rendered(call)).not.toContain('Received 2014');
+      });
+
+      it('extracts converted-copy keywords from <abstract> onto both output surfaces without leaking into abstract (#342)', async () => {
+        serveEpmc(
+          '<article><front><article-meta><article-id pub-id-type="pmcid">PMC42</article-id>' +
+            '<title-group><article-title>Cinemeducation Study</article-title></title-group>' +
+            '<abstract id="abstract1" abstract-type="toc"><title>Abstract</title>' +
+            '<p>Film-based pedagogy has become more visible.</p>' +
+            '<sec id="kwd-group1" sec-type="kwd-group" disp-level="2">' +
+            '<p><bold>Keywords:</bold> cinema, movie, cinemeducation, medical humanities</p>' +
+            '</sec></abstract></article-meta>' +
+            '<notes notes-type="article-notes"><sec sec-type="history"><p>Received 2025 May 5.</p></sec></notes>' +
+            '</front><body><sec><title>Introduction</title><p>Body text.</p></sec></body></article>',
+        );
+
+        const call = await runToolContract(fetchFulltextTool, { pmids: ['42'] });
+        const article = articleOf(call);
+        const text = rendered(call);
+
+        expect(article.keywords).toEqual([
+          'cinema',
+          'movie',
+          'cinemeducation',
+          'medical humanities',
+        ]);
+        expect(article.abstract).toBe('Film-based pedagogy has become more visible.');
+        expect(text).toContain('**Keywords:** cinema, movie, cinemeducation, medical humanities');
+        expect(text).toContain('#### Abstract\nFilm-based pedagogy has become more visible.\n');
+        expect(text).not.toContain('Received 2025');
+        expect(mockEpmcSearch).toHaveBeenCalledTimes(1);
+        expect(mockEpmcFullTextXml).toHaveBeenCalledTimes(1);
+      });
+
+      it('extracts converted-copy keywords from <notes notes-type="article-notes"> when no abstract exists (#342)', async () => {
+        serveEpmc(
+          '<article><front><article-meta><article-id pub-id-type="pmcid">PMC42</article-id>' +
+            '<title-group><article-title>Leishmania Study</article-title></title-group>' +
+            '</article-meta>' +
+            '<notes notes-type="article-notes">' +
+            '<sec sec-type="history"><p>Received 2019 Nov 5; Accepted 2019 Dec 18.</p></sec>' +
+            '<sec id="kwd-group1" sec-type="kwd-group" disp-level="2"><p><bold>Keywords:</bold> macrophage, <italic>Leishmania</italic>, <sc>l</sc>-arginine</p></sec>' +
+            '</notes></front><body><sec><title>Correction</title><p>Body text.</p></sec></body></article>',
+        );
+
+        const call = await runToolContract(fetchFulltextTool, { pmids: ['42'] });
+        const article = articleOf(call);
+        const text = rendered(call);
+
+        expect(article.keywords).toEqual(['macrophage', 'Leishmania', 'l-arginine']);
+        expect(article.abstract).toBeUndefined();
+        expect(article.sections).toEqual([{ title: 'Correction', text: 'Body text.' }]);
+        expect(text).toContain('**Keywords:** macrophage, Leishmania, l-arginine');
+        expect(text).not.toContain('#### Abstract');
+        expect(text).not.toContain('Received 2019');
       });
     });
   });
@@ -12002,5 +12058,239 @@ describe('fetchFulltextTool call deadline (issue #310)', () => {
       expect(text).toContain(`unpaywall:parse-failed (${stopped})`);
       expect(text).toContain('Fast body');
     });
+  });
+});
+
+describe('fetchFulltextTool reference notices (issue #343)', () => {
+  beforeEach(() => {
+    mockEFetch.mockReset();
+    mockIdConvert.mockReset();
+    mockParsePmcArticle.mockReset();
+    mockGetUnpaywallService.mockReset();
+    mockGetEpmcService.mockReset();
+    mockEpmcSearch.mockReset();
+    mockEpmcFullTextXml.mockReset();
+    mockEpmcParseFullTextXml.mockReset();
+    mockGetUnpaywallService.mockReturnValue(undefined);
+    mockGetEpmcService.mockReturnValue(undefined);
+    mockParsePmcArticle.mockImplementation(realParsePmcArticle);
+  });
+
+  const XLINK = 'xmlns:xlink="http://www.w3.org/1999/xlink"';
+
+  const pmcWithRefs = (refsXml: string, metaExtra = '', pmcId = 'PMC7909120') =>
+    `<article article-type="research-article"><front><article-meta><article-id pub-id-type="pmcid">${pmcId}</article-id>` +
+    `<title-group><article-title>Citing paper</article-title></title-group>${metaExtra}</article-meta></front>` +
+    '<body><sec><title>Introduction</title><p>Body text.</p></sec></body>' +
+    `<back><ref-list><title>References</title>${refsXml}</ref-list></back></article>`;
+
+  const servePmc = (xml: string) =>
+    mockEFetch.mockResolvedValue([{ 'pmc-articleset': [pmcArticleNode(xml)] }]);
+
+  const textOf = (call: { content: ContentBlock[] }) =>
+    textBlocks(call.content)
+      .map((b) => b.text)
+      .join('\n');
+
+  // Characterization: unflagged references and non-qualifying links keep byte-identical output.
+  it('leaves unflagged references and non-qualifying related-article links byte-identical with no notices', async () => {
+    const bareXml = pmcWithRefs(
+      '<ref id="R1"><label>[1]</label><mixed-citation>Alpha A. Clean ref. J Med. 2020.</mixed-citation></ref>',
+    );
+    const nonQualifyingXml = pmcWithRefs(
+      '<ref id="R1"><label>[1]</label><mixed-citation>Alpha A. Clean ref. J Med. 2020.' +
+        `<related-article ${XLINK} related-article-type="commentary" ext-link-type="pmc" xlink:href="PMC1"/>` +
+        `<related-article ${XLINK} related-article-type="retracted-article" ext-link-type="pmc" xlink:href="PMC2"/>` +
+        '</mixed-citation></ref>',
+    );
+
+    servePmc(bareXml);
+    const bare = await runToolContract(fetchFulltextTool, {
+      pmcids: ['PMC7909120'],
+      includeReferences: true,
+    });
+    servePmc(nonQualifyingXml);
+    const nonQualifying = await runToolContract(fetchFulltextTool, {
+      pmcids: ['PMC7909120'],
+      includeReferences: true,
+    });
+
+    expect(nonQualifying.structuredContent).toStrictEqual(bare.structuredContent);
+    expect(textOf(nonQualifying)).toBe(textOf(bare));
+    const article = fetchFulltextTool.output.parse(bare.structuredContent).articles[0];
+    if (article?.source !== 'pmc') throw new Error('expected a pmc article');
+    expect('notices' in article).toBe(false);
+    expect(article.references).toHaveLength(1);
+    expect('notices' in (article.references?.[0] ?? {})).toBe(false);
+  });
+
+  it('exposes PMC (ext-link-type="pmc") and Europe PMC (ext-link-type="pmcid") ref notices on both surfaces with zero extra upstream calls (PMC7909120)', async () => {
+    const pmcXml = pmcWithRefs(
+      '<ref id="R1"><label>[1]</label><mixed-citation publication-type="journal">' +
+        'Yang L. Tranexamic acid protocol. Medicine. 2020 99:e22069.' +
+        `<related-article ${XLINK} related-article-type="retraction-forward" ext-link-type="pmc" xlink:href="PMC8830871"/>` +
+        '</mixed-citation></ref>',
+      `<related-article ${XLINK} related-article-type="corrected-article" ext-link-type="pmc" xlink:href="PMC7489668"><article-title>Original</article-title></related-article>`,
+    );
+    servePmc(pmcXml);
+    const pmcCall = await runToolContract(fetchFulltextTool, {
+      pmcids: ['PMC7909120'],
+      includeReferences: true,
+    });
+
+    expect(mockEFetch).toHaveBeenCalledTimes(1);
+    const pmcArticle = fetchFulltextTool.output.parse(pmcCall.structuredContent).articles[0];
+    if (pmcArticle?.source !== 'pmc') throw new Error('expected a pmc article');
+    expect('notices' in pmcArticle).toBe(false);
+    expect(pmcArticle.references?.[0]?.notices).toStrictEqual([
+      { type: 'retraction-forward', pmcId: 'PMC8830871' },
+    ]);
+    const pmcText = textOf(pmcCall);
+    expect(pmcText).not.toMatch(/\*\*(Notices|Retracted):\*\*/);
+    expect(pmcText).toContain(
+      '- [1 R1] Yang L. Tranexamic acid protocol. Medicine. 2020 99:e22069.\n  - **retraction-forward:** PMCID PMC8830871',
+    );
+    expect(readCommonMark(pmcText)).toContain(
+      '⟨strong⟩retraction-forward:⟨/strong⟩ PMCID PMC8830871',
+    );
+
+    // Europe PMC converted form (`ext-link-type="pmcid"`).
+    const epmcXml =
+      '<article article-type="correction"><front><article-meta><article-id pub-id-type="pmcid">PMC7909120</article-id>' +
+      '<title-group><article-title>Partial Retraction</article-title></title-group>' +
+      `<related-article related-article-type="corrected-article">This corrects "<ext-link ${XLINK} ext-link-type="pmcid" xlink:href="PMC7489668">Original</ext-link>".</related-article>` +
+      '</article-meta></front><body><p>Body text.</p><sec sec-type="ref-list"><ref-list>' +
+      '<ref id="R1"><label>[1]</label><mixed-citation><named-content content-type="citation-string">Yang L. Tranexamic acid protocol. Medicine. 2020 99:e22069.</named-content>' +
+      `<related-article ${XLINK} related-article-type="retraction-forward" ext-link-type="pmcid" xlink:href="PMC8830871"/>` +
+      '</mixed-citation></ref></ref-list></sec></body></article>';
+    mockEFetch.mockResolvedValue([{ 'pmc-articleset': [] }]);
+    mockGetEpmcService.mockReturnValue({
+      search: mockEpmcSearch,
+      fullTextXml: mockEpmcFullTextXml,
+      parseFullTextXml: mockEpmcParseFullTextXml,
+    });
+    mockEpmcSearch.mockResolvedValue({
+      hitCount: 1,
+      hits: [
+        {
+          id: '33663138',
+          source: 'MED',
+          pmid: '33663138',
+          pmcid: 'PMC7909120',
+          ...openAccess('PMC7909120'),
+        },
+      ],
+      cursorMark: '*',
+    });
+    mockEpmcFullTextXml.mockResolvedValue({
+      kind: 'found',
+      xml: epmcXml,
+      epmcId: 'PMC7909120',
+      source: 'MED',
+    });
+    mockEpmcParseFullTextXml.mockImplementation((xml: string) => pmcArticleNode(xml));
+
+    const epmcCall = await runToolContract(fetchFulltextTool, {
+      pmcids: ['PMC7909120'],
+      includeReferences: true,
+    });
+    expect(mockEpmcFullTextXml).toHaveBeenCalledTimes(1);
+    const epmcArticle = fetchFulltextTool.output.parse(epmcCall.structuredContent).articles[0];
+    if (epmcArticle?.source !== 'pmc') throw new Error('expected a pmc article');
+    expect(epmcArticle.viaSource).toBe('europepmc');
+    expect('notices' in epmcArticle).toBe(false);
+    expect(epmcArticle.references?.[0]?.notices).toStrictEqual([
+      { type: 'retraction-forward', pmcId: 'PMC8830871' },
+    ]);
+    expect(textOf(epmcCall)).toContain(
+      '- [1 R1] Yang L. Tranexamic acid protocol. Medicine. 2020 99:e22069.\n  - **retraction-forward:** PMCID PMC8830871',
+    );
+  });
+
+  it('renders multiple notices in document order, deduplicates citation-alternatives, and never leaks notice text into citation', async () => {
+    servePmc(
+      pmcWithRefs(
+        '<ref id="R36"><mixed-citation publication-type="journal">' +
+          'Mehra MR (2020). Hydroxychloroquine registry analysis. The Lancet.' +
+          `<related-article ${XLINK} related-article-type="expression-of-concern" ext-link-type="pmc" xlink:href="PMC7269709"><article-title>Expression of concern *flagged* [1]</article-title></related-article>` +
+          `<related-article ${XLINK} related-article-type="retraction-forward" ext-link-type="pmc" xlink:href="PMC7274621"/>` +
+          '</mixed-citation></ref>' +
+          '<ref id="CR143"><citation-alternatives>' +
+          '<element-citation><article-title>Qi study</article-title>' +
+          `<related-article ${XLINK} related-article-type="retraction-forward" ext-link-type="pmc" xlink:href="PMC11667904"/>` +
+          '</element-citation>' +
+          '<mixed-citation>Qi D (2020) Qi study.' +
+          `<related-article ${XLINK} related-article-type="retraction-forward" ext-link-type="pmc" xlink:href="PMC11667904"/>` +
+          '</mixed-citation></citation-alternatives></ref>' +
+          '<ref id="R37"><mixed-citation>Clean follow-up. 2021.</mixed-citation></ref>',
+        '',
+        'PMC13004600',
+      ),
+    );
+
+    const call = await runToolContract(fetchFulltextTool, {
+      pmcids: ['PMC13004600'],
+      includeReferences: true,
+    });
+    const article = fetchFulltextTool.output.parse(call.structuredContent).articles[0];
+    if (article?.source !== 'pmc') throw new Error('expected a pmc article');
+
+    expect(article.references).toStrictEqual([
+      {
+        id: 'R36',
+        citation: 'Mehra MR (2020). Hydroxychloroquine registry analysis. The Lancet.',
+        notices: [
+          {
+            type: 'expression-of-concern',
+            title: 'Expression of concern *flagged* [1]',
+            pmcId: 'PMC7269709',
+          },
+          { type: 'retraction-forward', pmcId: 'PMC7274621' },
+        ],
+      },
+      {
+        id: 'CR143',
+        citation: 'Qi D (2020) Qi study.',
+        notices: [{ type: 'retraction-forward', pmcId: 'PMC11667904' }],
+      },
+      {
+        id: 'R37',
+        citation: 'Clean follow-up. 2021.',
+      },
+    ]);
+
+    const text = textOf(call);
+    expect(text).toContain(
+      '- [R36] Mehra MR (2020). Hydroxychloroquine registry analysis. The Lancet.\n' +
+        '  - **expression-of-concern:** Expression of concern \\*flagged\\* \\[1\\] — PMCID PMC7269709\n' +
+        '  - **retraction-forward:** PMCID PMC7274621\n' +
+        '- [CR143] Qi D (2020) Qi study.\n' +
+        '  - **retraction-forward:** PMCID PMC11667904\n' +
+        '- [R37] Clean follow-up. 2021.',
+    );
+    expect(readCommonMark(text)).toContain(
+      '⟨strong⟩expression-of-concern:⟨/strong⟩ Expression of concern *flagged* [1] — PMCID PMC7269709',
+    );
+  });
+
+  it('omits references and their notices when includeReferences is false', async () => {
+    servePmc(
+      pmcWithRefs(
+        '<ref id="R1"><mixed-citation>Retracted ref. 2020.' +
+          `<related-article ${XLINK} related-article-type="retraction-forward" ext-link-type="pmc" xlink:href="PMC8830871"/>` +
+          '</mixed-citation></ref>',
+      ),
+    );
+
+    const call = await runToolContract(fetchFulltextTool, {
+      pmcids: ['PMC7909120'],
+      includeReferences: false,
+    });
+    const article = fetchFulltextTool.output.parse(call.structuredContent).articles[0];
+    if (article?.source !== 'pmc') throw new Error('expected a pmc article');
+    expect('references' in article).toBe(false);
+    expect('notices' in article).toBe(false);
+    expect(textOf(call)).not.toContain('PMC8830871');
+    expect(textOf(call)).not.toContain('#### References');
   });
 });

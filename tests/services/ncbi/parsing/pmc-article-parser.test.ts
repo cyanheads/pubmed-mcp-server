@@ -5388,3 +5388,472 @@ describe('article-meta notice links (#337)', () => {
     ]);
   });
 });
+
+describe('Europe PMC converted-copy keywords (#342)', () => {
+  const BODY = '<sec><title>Results</title><p>Body text.</p></sec>';
+
+  /** Parse an `<article>` with custom `<article-meta>` inner XML and optional `<front>` tail (after `</article-meta>`). */
+  const parseConverted = ({ meta = '', front = '' }: { meta?: string; front?: string }) =>
+    parsePmcArticle(
+      jatsArticle(
+        '<article><front><journal-meta><journal-title-group><journal-title>J</journal-title></journal-title-group></journal-meta>' +
+          `<article-meta><article-id pub-id-type="pmcid">PMC1</article-id>${meta}</article-meta>${front}</front>` +
+          `<body>${BODY}</body></article>`,
+      ),
+    );
+
+  // Characterization: baseline behavior before #342 must stay intact.
+  it('preserves standard <kwd-group> keywords, non-kwd-group abstract sections, and empty-keyword omission', () => {
+    const standard = parseConverted({
+      meta:
+        '<abstract><sec sec-type="methods"><title>Methods</title><p>Trial design.</p></sec>' +
+        '<sec><title>Results</title><p>Positive outcome.</p></sec></abstract>' +
+        '<kwd-group><kwd>alpha</kwd><kwd>beta</kwd></kwd-group>',
+    });
+    expect(standard.keywords).toEqual(['alpha', 'beta']);
+    expect(standard.abstract).toBe('Methods: Trial design.\n\nResults: Positive outcome.');
+
+    const bare = parseConverted({ meta: '<abstract><p>Plain abstract.</p></abstract>' });
+    expect(bare.abstract).toBe('Plain abstract.');
+    expect('keywords' in bare).toBe(false);
+  });
+
+  it('extracts keywords from <sec sec-type="kwd-group"> in a structured <abstract> without leaking into abstract (PMC10754557)', () => {
+    const parsed = parseConverted({
+      meta:
+        '<abstract id="abstract1"><title>Abstract</title>' +
+        '<sec id="sec1" disp-level="2"><title>Rationale:</title><p>First-line EGFR treatment.</p></sec>' +
+        '<sec id="sec5" disp-level="2"><title>Conclusion:</title><p>Furmonertinib may help.</p></sec>' +
+        '<sec id="kwd-group1" sec-type="kwd-group" disp-level="2">' +
+        '<p><bold>Keywords:</bold> EGFR ex20ins mutation, EGFR TKIs, first-line, furmonertinib, lung adenocarcinoma</p>' +
+        '</sec></abstract>',
+      front:
+        '<notes notes-type="article-notes"><sec id="historyarticle-meta1" sec-type="history" disp-level="2">' +
+        '<p>Received 2023 Sep 19; Accepted 2023 Nov 23; Collection date 2023 Dec 29.</p></sec></notes>',
+    });
+
+    expect(parsed.keywords).toEqual([
+      'EGFR ex20ins mutation',
+      'EGFR TKIs',
+      'first-line',
+      'furmonertinib',
+      'lung adenocarcinoma',
+    ]);
+    expect(parsed.abstract).toBe(
+      'Rationale: First-line EGFR treatment.\n\nConclusion: Furmonertinib may help.',
+    );
+    expect('backSections' in parsed).toBe(false);
+  });
+
+  it('extracts keywords from an unstructured <abstract> and keeps the abstract unstructured (PMC13316373)', () => {
+    const epmc = parseConverted({
+      meta:
+        '<abstract id="abstract1" abstract-type="toc"><title>Abstract</title>' +
+        '<p>Film-based pedagogy has become more visible.</p>' +
+        '<p>Students were highly motivated.</p>' +
+        '<sec id="kwd-group1" sec-type="kwd-group" disp-level="2">' +
+        '<p><bold>Keywords:</bold> cinema, movie, cinemeducation, medical humanities</p>' +
+        '</sec></abstract>',
+    });
+    const pmc = parseConverted({
+      meta:
+        '<abstract abstract-type="toc">' +
+        '<p>Film-based pedagogy has become more visible.</p>' +
+        '<p>Students were highly motivated.</p></abstract>' +
+        '<kwd-group><kwd>cinema</kwd><kwd>movie</kwd><kwd>cinemeducation</kwd><kwd>medical humanities</kwd></kwd-group>',
+    });
+
+    expect(epmc.keywords).toEqual(['cinema', 'movie', 'cinemeducation', 'medical humanities']);
+    expect(epmc.keywords).toEqual(pmc.keywords);
+    expect(epmc.abstract).toBe(
+      'Film-based pedagogy has become more visible. Students were highly motivated.',
+    );
+    expect(epmc.abstract).toBe(pmc.abstract);
+  });
+
+  it('returns abstract: undefined and populated keywords when <abstract> holds only <sec sec-type="kwd-group">', () => {
+    const bare = parseConverted({
+      meta: '<abstract><sec sec-type="kwd-group"><p><bold>Keywords:</bold> alpha, beta</p></sec></abstract>',
+    });
+    expect(bare.abstract).toBeUndefined();
+    expect('abstract' in bare).toBe(false);
+    expect(bare.keywords).toEqual(['alpha', 'beta']);
+
+    const titled = parseConverted({
+      meta: '<abstract><title>Abstract</title><sec sec-type="kwd-group"><p><bold>Keywords:</bold> gamma</p></sec></abstract>',
+    });
+    expect(titled.abstract).toBeUndefined();
+    expect(titled.keywords).toEqual(['gamma']);
+  });
+
+  it('extracts keywords from <front>/<notes notes-type="article-notes"> without abstract, backSections, or history dates (PMC7005219)', () => {
+    const parsed = parseConverted({
+      front:
+        '<notes notes-type="article-notes">' +
+        '<sec id="historyarticle-meta1" sec-type="history" disp-level="2"><p>Received 2019 Nov 5; Accepted 2019 Dec 18; Collection date 2019.</p></sec>' +
+        '<sec id="kwd-group1" sec-type="kwd-group" disp-level="2"><p><bold>Keywords:</bold> macrophage, <italic>Leishmania</italic>, <sc>l</sc>-arginine, CAT-2, arginase, nitric oxide, polyamine, cytokine</p></sec>' +
+        '</notes>',
+    });
+
+    expect(parsed.keywords).toEqual([
+      'macrophage',
+      'Leishmania',
+      'l-arginine',
+      'CAT-2',
+      'arginase',
+      'nitric oxide',
+      'polyamine',
+      'cytokine',
+    ]);
+    expect('abstract' in parsed).toBe(false);
+    expect('backSections' in parsed).toBe(false);
+    expect(JSON.stringify(parsed)).not.toContain('Received 2019');
+  });
+
+  it('ignores <sec sec-type="kwd-group"> inside publisher front notes and reads abstract before article-notes in document order', () => {
+    const publisherNoteOnly = parseConverted({
+      front:
+        '<notes notes-type="publisher-note"><title>Publisher Note</title>' +
+        '<sec sec-type="kwd-group"><p><bold>Keywords:</bold> not-a-keyword</p></sec></notes>',
+    });
+    expect('keywords' in publisherNoteOnly).toBe(false);
+    expect(publisherNoteOnly.backSections).toEqual([
+      {
+        title: 'Publisher Note',
+        text: '',
+        subsections: [{ text: 'Keywords: not-a-keyword' }],
+      },
+    ]);
+
+    const both = parseConverted({
+      meta:
+        '<abstract><p>Body of abstract.</p>' +
+        '<sec sec-type="kwd-group"><p><bold>Keywords:</bold> first, second</p></sec></abstract>',
+      front:
+        '<notes notes-type="article-notes">' +
+        '<sec sec-type="kwd-group"><p><bold>Keywords:</bold> third, fourth</p></sec></notes>' +
+        '<notes notes-type="publisher-note"><title>Note</title><p>Keep me.</p></notes>',
+    });
+    expect(both.keywords).toEqual(['first', 'second', 'third', 'fourth']);
+    expect(both.abstract).toBe('Body of abstract.');
+    expect(both.backSections).toEqual([{ title: 'Note', text: 'Keep me.' }]);
+  });
+
+  it('handles bold label variants, plain-text prefix fallback, unlabeled <p>, and empty <p>s', () => {
+    const boldVariants = parseConverted({
+      meta:
+        '<abstract><sec sec-type="kwd-group">' +
+        '<p>\n  <bold>Key words:</bold> alpha, beta\n</p>' +
+        '<p><bold>Author Keywords: </bold>gamma, delta</p>' +
+        '<p><bold>Subject terms:</bold> epsilon</p>' +
+        '<p><bold>Keywords</bold>: zeta, eta</p>' +
+        '<p><bold>BRCA1</bold>, breast cancer</p>' +
+        '</sec></abstract>',
+    });
+    expect(boldVariants.keywords).toEqual([
+      'alpha',
+      'beta',
+      'gamma',
+      'delta',
+      'epsilon',
+      'zeta',
+      'eta',
+      'BRCA1',
+      'breast cancer',
+    ]);
+
+    const plainTextVariants = parseConverted({
+      meta:
+        '<abstract><sec sec-type="kwd-group"><title>Keywords</title>' +
+        '<p>Keywords: one, two</p>' +
+        '<p>Author key words : three, four</p>' +
+        '<p>Keyword: five</p>' +
+        '<p>six, seven</p>' +
+        '</sec></abstract>',
+    });
+    expect(plainTextVariants.keywords).toEqual([
+      'one',
+      'two',
+      'three',
+      'four',
+      'five',
+      'six',
+      'seven',
+    ]);
+
+    const empty = parseConverted({
+      meta:
+        '<abstract><sec sec-type="kwd-group">' +
+        '<p><bold>Keywords:</bold></p>' +
+        '<p>Keywords:   </p>' +
+        '<p>   </p>' +
+        '</sec></abstract>',
+    });
+    expect('keywords' in empty).toBe(false);
+  });
+
+  it('splits semicolon lists preserving internal commas and comma lists preserving unspaced chemical commas', () => {
+    const semi = parseConverted({
+      meta:
+        '<abstract><sec sec-type="kwd-group">' +
+        "<p><bold>Keywords:</bold> 1,2-propanediol; Parkinson's disease, early-onset; ; alpha-synuclein;</p>" +
+        '</sec></abstract>',
+    });
+    expect(semi.keywords).toEqual([
+      '1,2-propanediol',
+      "Parkinson's disease, early-onset",
+      'alpha-synuclein',
+    ]);
+
+    const chem = parseConverted({
+      meta:
+        '<abstract><sec sec-type="kwd-group">' +
+        '<p><bold>Keywords:</bold> 1,2-propanediol, 3,4-dihydroxybenzoic acid, , CAT-2, </p>' +
+        '</sec></abstract>',
+    });
+    expect(chem.keywords).toEqual(['1,2-propanediol', '3,4-dihydroxybenzoic acid', 'CAT-2']);
+  });
+
+  it('gives standard <kwd-group> precedence without duplicates and falls back when <kwd-group> is empty', () => {
+    const standardWins = parseConverted({
+      meta:
+        '<abstract><p>Summary.</p>' +
+        '<sec sec-type="kwd-group"><p><bold>Keywords:</bold> dup-a, dup-b</p></sec></abstract>' +
+        '<kwd-group><kwd>real-a</kwd><kwd>real-b</kwd></kwd-group>',
+      front:
+        '<notes notes-type="article-notes">' +
+        '<sec sec-type="kwd-group"><p><bold>Keywords:</bold> dup-c</p></sec></notes>',
+    });
+    expect(standardWins.keywords).toEqual(['real-a', 'real-b']);
+    expect(standardWins.abstract).toBe('Summary.');
+
+    const emptyKwdGroupFallsBack = parseConverted({
+      meta:
+        '<abstract><p>Summary.</p>' +
+        '<sec sec-type="kwd-group"><p><bold>Keywords:</bold> fallback-a, fallback-b</p></sec></abstract>' +
+        '<kwd-group><title>Keywords</title></kwd-group>',
+    });
+    expect(emptyKwdGroupFallsBack.keywords).toEqual(['fallback-a', 'fallback-b']);
+    expect(emptyKwdGroupFallsBack.abstract).toBe('Summary.');
+  });
+
+  it.each([
+    [
+      'long repeated prefix-like text with spaces and line breaks',
+      (n: number) => `author ${'key '.repeat(n / 4)}\n${'word '.repeat(n / 5)}`,
+    ],
+    ['long comma-delimited list', (n: number) => 'kw, '.repeat(n / 4)],
+    ['long semicolon-delimited list', (n: number) => 'kw; '.repeat(n / 4)],
+    ['long unspaced comma run', (n: number) => `${','.repeat(n)}tail`],
+  ])('parses converted keywords in linear time for %s', (_label, build) => {
+    const fastestMs = (text: string): number => {
+      const article = el('article', [
+        el('front', [
+          el('article-meta', [
+            el('abstract', [el('sec', [el('p', [t(text)])], { '@_sec-type': 'kwd-group' })]),
+          ]),
+        ]),
+      ]);
+      const run = () => parsePmcArticle(article).keywords ?? [];
+      if (run().length === 0) throw new Error('expected non-empty keywords');
+      return Math.min(...Array.from({ length: 5 }, () => cpuMs(() => run())));
+    };
+
+    const times: number[] = [];
+    for (let n = 5_000; n <= 320_000; n *= 2) {
+      const ms = fastestMs(build(n));
+      expect(ms).toBeLessThan(200);
+      times.push(ms);
+    }
+    expect((times.at(-1) ?? 0) / Math.max(times[0] ?? 0, 0.05)).toBeLessThan(256);
+  });
+});
+
+describe('reference notice links (#343)', () => {
+  const XLINK = 'xmlns:xlink="http://www.w3.org/1999/xlink"';
+
+  const articleWithRefs = (refsXml: string, metaExtra = '') =>
+    parsePmcArticle(
+      jatsArticle(
+        '<article><front><article-meta><article-id pub-id-type="pmcid">PMC7909120</article-id>' +
+          `<title-group><article-title>Test article</article-title></title-group>${metaExtra}</article-meta></front>` +
+          '<body><sec><title>Introduction</title><p>Body text.</p></sec></body>' +
+          `<back><ref-list><title>References</title>${refsXml}</ref-list></back></article>`,
+      ),
+    );
+
+  // Characterization: baseline behavior before #343 must stay intact.
+  it('omits notices on unflagged references and on references carrying only non-qualifying related-article links', () => {
+    const parsed = articleWithRefs(
+      '<ref id="R1"><label>[1]</label><mixed-citation publication-type="journal">' +
+        'Alpha A. Plain study. <source>J Med</source>. <year>2020</year>.</mixed-citation></ref>' +
+        '<ref id="R2"><label>2</label><element-citation publication-type="journal">' +
+        '<person-group person-group-type="author"><name><surname>Beta</surname><given-names>B</given-names></name></person-group>' +
+        '<article-title>Another study</article-title><source>Nature</source><year>2021</year>' +
+        `<related-article ${XLINK} related-article-type="commentary" ext-link-type="pmc" xlink:href="PMC111"/>` +
+        `<related-article ${XLINK} related-article-type="retracted-article" ext-link-type="pmc" xlink:href="PMC222"/>` +
+        '</element-citation></ref>',
+    );
+
+    expect(parsed.notices).toBeUndefined();
+    expect('notices' in parsed).toBe(false);
+    expect(parsed.references).toEqual([
+      { id: 'R1', label: '1', citation: 'Alpha A. Plain study. J Med. 2020.' },
+      { id: 'R2', label: '2', citation: 'Beta B Another study Nature 2021' },
+    ]);
+    expect('notices' in (parsed.references?.[0] ?? {})).toBe(false);
+    expect('notices' in (parsed.references?.[1] ?? {})).toBe(false);
+  });
+
+  it('extracts retraction-forward on PMC ext-link-type="pmc" and Europe PMC ext-link-type="pmcid" (PMC7909120 R1)', () => {
+    const pmc = articleWithRefs(
+      '<ref id="R1"><label>[1]</label><mixed-citation publication-type="journal">' +
+        '<person-group person-group-type="author"><name><surname>Yang</surname><given-names>L</given-names></name></person-group>. ' +
+        '<article-title>Tranexamic acid protocol</article-title>. <source>Medicine</source>. <year>2020</year> <volume>99</volume>:<fpage>e22069</fpage>.' +
+        '<pub-id pub-id-type="pmid">32925743</pub-id><pub-id pub-id-type="pmcid">PMC7489668</pub-id>' +
+        `<related-article ${XLINK} related-article-type="retraction-forward" ext-link-type="pmc" xlink:href="PMC8830871"/>` +
+        '</mixed-citation></ref>',
+      `<related-article ${XLINK} related-article-type="corrected-article" ext-link-type="pmc" xlink:href="PMC7489668"><article-title>Original</article-title></related-article>`,
+    );
+
+    const epmc = parsePmcArticle(
+      jatsArticle(
+        '<article><front><article-meta><article-id pub-id-type="pmcid">PMC7909120</article-id>' +
+          '<title-group><article-title>Partial Retraction</article-title></title-group>' +
+          `<related-article related-article-type="corrected-article">This corrects "<ext-link ${XLINK} ext-link-type="pmcid" xlink:href="PMC7489668">Original</ext-link>".</related-article>` +
+          '</article-meta></front><body><p>Body.</p><sec sec-type="ref-list"><ref-list>' +
+          '<ref id="R1"><label>[1]</label><mixed-citation>' +
+          '<named-content content-type="citation-string">Yang L. Tranexamic acid protocol. Medicine. 2020. 99:e22069.</named-content>' +
+          `<ext-link ${XLINK} ext-link-type="pmcid" xlink:href="PMC7489668"/>` +
+          `<related-article ${XLINK} related-article-type="retraction-forward" ext-link-type="pmcid" xlink:href="PMC8830871"/>` +
+          '</mixed-citation></ref></ref-list></sec></body></article>',
+      ),
+    );
+
+    expect('notices' in pmc).toBe(false);
+    expect('notices' in epmc).toBe(false);
+    expect(pmc.references?.[0]?.notices).toEqual([
+      { type: 'retraction-forward', pmcId: 'PMC8830871' },
+    ]);
+    expect(epmc.references?.[0]?.notices).toEqual([
+      { type: 'retraction-forward', pmcId: 'PMC8830871' },
+    ]);
+  });
+
+  it('preserves multiple notices per reference in document order across mixed-citation and element-citation (PMC13004600 R36, PMC13520915 bib0039)', () => {
+    const parsed = articleWithRefs(
+      '<ref id="R36"><mixed-citation publication-type="journal">' +
+        '<name><surname>Mehra</surname><given-names>MR</given-names></name> (<year>2020</year>). ' +
+        '<article-title>Hydroxychloroquine registry analysis</article-title>. <source>The Lancet</source>.' +
+        '<pub-id pub-id-type="pmid">32450107</pub-id>' +
+        `<related-article ${XLINK} related-article-type="expression-of-concern" ext-link-type="pmc" xlink:href="PMC7269709"/>` +
+        `<related-article ${XLINK} related-article-type="retraction-forward" ext-link-type="pmc" xlink:href="PMC7274621"/>` +
+        '</mixed-citation></ref>' +
+        '<ref id="bib0039"><label>39</label><element-citation publication-type="journal">' +
+        '<person-group person-group-type="author"><name><surname>Mehra</surname><given-names>M.R.</given-names></name></person-group>' +
+        '<article-title>Cardiovascular Disease in Covid-19</article-title><source>N Engl J Med</source>' +
+        '<volume>382</volume><issue>25</issue><year>2020</year>' +
+        '<pub-id pub-id-type="pmid">32356626</pub-id>' +
+        `<related-article ${XLINK} related-article-type="expression-of-concern" ext-link-type="pmc" xlink:href="PMC7269012"/>` +
+        `<related-article ${XLINK} related-article-type="retraction-forward" ext-link-type="pmc" xlink:href="PMC7274164"/>` +
+        '</element-citation></ref>',
+    );
+
+    expect(parsed.references?.[0]?.notices).toEqual([
+      { type: 'expression-of-concern', pmcId: 'PMC7269709' },
+      { type: 'retraction-forward', pmcId: 'PMC7274621' },
+    ]);
+    expect(parsed.references?.[1]?.notices).toEqual([
+      { type: 'expression-of-concern', pmcId: 'PMC7269012' },
+      { type: 'retraction-forward', pmcId: 'PMC7274164' },
+    ]);
+  });
+
+  it('deduplicates identical notices inside <citation-alternatives> and keeps distinct ones in first-seen order (pmc10799778 CR143)', () => {
+    const parsed = articleWithRefs(
+      '<ref id="CR143"><citation-alternatives>' +
+        '<element-citation publication-type="journal">' +
+        '<person-group person-group-type="author"><name><surname>Qi</surname><given-names>D</given-names></name></person-group>' +
+        '<article-title>Probiotics and blood pressure</article-title><source>Lipids Health Dis</source><year>2020</year>' +
+        `<related-article ${XLINK} related-article-type="retraction-forward" ext-link-type="pmc" xlink:href="PMC11667904"/>` +
+        '</element-citation>' +
+        '<mixed-citation publication-type="journal">Qi D (2020) Probiotics and blood pressure. Lipids Health Dis' +
+        `<related-article ${XLINK} related-article-type="retraction-forward" ext-link-type="pmc" xlink:href="PMC11667904"/>` +
+        '</mixed-citation></citation-alternatives></ref>' +
+        '<ref id="CR144"><citation-alternatives>' +
+        '<element-citation publication-type="journal"><article-title>Element-only notice</article-title>' +
+        `<related-article ${XLINK} related-article-type="expression-of-concern" ext-link-type="pmc" xlink:href="PMC111"/>` +
+        `<related-article ${XLINK} related-article-type="retraction-forward" ext-link-type="pmc" xlink:href="PMC222"/>` +
+        '</element-citation>' +
+        '<mixed-citation publication-type="journal">Element-only notice (mixed).' +
+        `<related-article ${XLINK} related-article-type="retraction-forward" ext-link-type="pmc" xlink:href="PMC222"/>` +
+        `<related-article ${XLINK} related-article-type="retraction-forward" ext-link-type="pmc" xlink:href="PMC333"/>` +
+        '</mixed-citation></citation-alternatives></ref>',
+    );
+
+    expect(parsed.references?.[0]?.notices).toEqual([
+      { type: 'retraction-forward', pmcId: 'PMC11667904' },
+    ]);
+    expect(parsed.references?.[1]?.notices).toEqual([
+      { type: 'expression-of-concern', pmcId: 'PMC111' },
+      { type: 'retraction-forward', pmcId: 'PMC222' },
+      { type: 'retraction-forward', pmcId: 'PMC333' },
+    ]);
+  });
+
+  it('extracts direct <ref> child links and every shared notice-link id/title form', () => {
+    const parsed = articleWithRefs(
+      '<ref id="R1"><mixed-citation>Direct sibling study. 2020.</mixed-citation>' +
+        `<related-article ${XLINK} related-article-type="retraction-forward" ext-link-type="pubmed" xlink:href="40000001">` +
+        '<article-title>Retraction Notice</article-title><pub-id pub-id-type="doi">10.1000/ret.1</pub-id></related-article>' +
+        `<related-article ${XLINK} related-article-type="correction-forward" ext-link-type="doi" xlink:href="10.1000/cor.2"/>` +
+        `<related-article related-article-type="republication"><bold>Republished.</bold> See <ext-link ${XLINK} ext-link-type="pmcid" xlink:href="PMC9000001">new version</ext-link>.</related-article>` +
+        '<related-article related-article-type="expression-of-concern"/>' +
+        '</ref>',
+    );
+
+    expect(parsed.references?.[0]?.citation).toBe('Direct sibling study. 2020.');
+    expect(parsed.references?.[0]?.notices).toEqual([
+      {
+        type: 'retraction-forward',
+        title: 'Retraction Notice',
+        doi: '10.1000/ret.1',
+        pmid: '40000001',
+      },
+      { type: 'correction-forward', doi: '10.1000/cor.2' },
+      { type: 'republication', pmcId: 'PMC9000001' },
+      { type: 'expression-of-concern' },
+    ]);
+  });
+
+  it('skips qualifying <related-article> text in both mixed-citation and element-citation so notice prose never leaks into citation', () => {
+    const parsed = articleWithRefs(
+      '<ref id="R1"><mixed-citation publication-type="journal">' +
+        'Smith J. <article-title>Mixed study</article-title>. <source>J Test</source>. <year>2020</year>' +
+        `<related-article ${XLINK} related-article-type="retraction-forward" ext-link-type="pmc" xlink:href="PMC555">` +
+        '<article-title>Retraction Note: Mixed study</article-title><pub-id pub-id-type="pmid">999</pub-id></related-article>.' +
+        '</mixed-citation></ref>' +
+        '<ref id="R2"><element-citation publication-type="journal">' +
+        '<person-group person-group-type="author"><name><surname>Jones</surname><given-names>A</given-names></name></person-group>' +
+        '<article-title>Element study</article-title><source>Bio J</source><volume>12</volume>' +
+        `<related-article ${XLINK} related-article-type="expression-of-concern" ext-link-type="pmcid" xlink:href="PMC666">` +
+        '<bold>Expression of concern:</bold> see notice</related-article>' +
+        '<issue>3</issue><fpage>10</fpage><lpage>20</lpage><year>2021</year>' +
+        '</element-citation></ref>',
+    );
+
+    expect(parsed.references?.[0]?.citation).toBe('Smith J. Mixed study. J Test. 2020.');
+    expect(parsed.references?.[0]?.notices).toEqual([
+      {
+        type: 'retraction-forward',
+        title: 'Retraction Note: Mixed study',
+        pmcId: 'PMC555',
+        pmid: '999',
+      },
+    ]);
+    expect(parsed.references?.[1]?.citation).toBe('Jones A Element study Bio J 12(3) 10–20 2021');
+    expect(parsed.references?.[1]?.notices).toEqual([
+      { type: 'expression-of-concern', pmcId: 'PMC666' },
+    ]);
+  });
+});

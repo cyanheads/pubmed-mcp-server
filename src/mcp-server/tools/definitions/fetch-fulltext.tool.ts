@@ -694,11 +694,52 @@ const JournalSchema = z
   })
   .describe('Journal information');
 
+/** One notice link from a JATS `<related-article>` (article-meta or cited `<ref>`), relayed as deposited. (#337, #343) */
+const DepositNoticeSchema = z
+  .object({
+    type: z
+      .enum(PMC_NOTICE_TYPES)
+      .describe(
+        "The link's JATS `related-article-type`, as deposited: `retraction-forward` links the retraction notice, `correction-forward` a correction, `expression-of-concern` an expression of concern, and `republication` the version that replaced it.",
+      ),
+    title: z
+      .string()
+      .optional()
+      .describe(
+        "Title of the linked notice or replacement. Absent when the link carries none, as Europe PMC's rewritten form of the link and self-closing reference links never do.",
+      ),
+    doi: z
+      .string()
+      .optional()
+      .describe('DOI of the linked article. Absent when the link carries none.'),
+    pmcId: z
+      .string()
+      .optional()
+      .describe(
+        'PMC ID of the linked article — pass it to `pubmed_fetch_fulltext` to read it. Absent when the link carries none.',
+      ),
+    pmid: z
+      .string()
+      .optional()
+      .describe(
+        'PMID of the linked article — pass it to `pubmed_fetch_articles` to read it. Absent when the link carries none.',
+      ),
+  })
+  .describe(
+    'A retraction, correction, expression of concern, or replacement linked from the JATS deposit',
+  );
+
 const ReferenceSchema = z
   .object({
     citation: z.string().describe('Citation text'),
     id: z.string().optional().describe('Reference ID'),
     label: z.string().optional().describe('Reference label'),
+    notices: z
+      .array(DepositNoticeSchema)
+      .optional()
+      .describe(
+        'Retraction, expression-of-concern, correction, or republication links the JATS deposit attaches to this cited reference, in document order. Absent when none are deposited — which does not prove the cited work was never retracted outside PMC.',
+      ),
   })
   .describe('Reference entry');
 
@@ -843,39 +884,6 @@ const LicenseSchema = z
   })
   .describe('One license statement the article deposits');
 
-/** One notice link from the article-meta `<related-article>`s, relayed as deposited. (#337) */
-const DepositNoticeSchema = z
-  .object({
-    type: z
-      .enum(PMC_NOTICE_TYPES)
-      .describe(
-        "The link's JATS `related-article-type`, as deposited: `retraction-forward` links the article's retraction notice, `correction-forward` a correction, `expression-of-concern` an expression of concern, and `republication` the version that replaced it.",
-      ),
-    title: z
-      .string()
-      .optional()
-      .describe(
-        "Title of the linked notice or replacement. Absent when the link carries none, as Europe PMC's rewritten form of the link never does.",
-      ),
-    doi: z
-      .string()
-      .optional()
-      .describe('DOI of the linked article. Absent when the link carries none.'),
-    pmcId: z
-      .string()
-      .optional()
-      .describe(
-        'PMC ID of the linked article — pass it to `pubmed_fetch_fulltext` to read it. Absent when the link carries none.',
-      ),
-    pmid: z
-      .string()
-      .optional()
-      .describe(
-        'PMID of the linked article — pass it to `pubmed_fetch_articles` to read it. Absent when the link carries none.',
-      ),
-  })
-  .describe('A retraction, correction, expression of concern, or replacement the article links to');
-
 const PmcArticleSchema = z
   .object({
     source: z
@@ -917,7 +925,7 @@ const PmcArticleSchema = z
       .array(DepositNoticeSchema)
       .optional()
       .describe(
-        "The retraction, correction, expression-of-concern, and republication links the article's own JATS deposit carries in its article-meta, from NCBI PMC and Europe PMC alike, in document order. A link a notice carries back to the article it concerns, a peer-review or commentary link, and a link annotating a cited reference are not included. Absent when the deposit carries none — which does not show the article was never retracted or corrected: `pubmed_fetch_articles` reports NCBI's links for its PMID.",
+        "The retraction, correction, expression-of-concern, and republication links the article's own JATS deposit carries in its article-meta, from NCBI PMC and Europe PMC alike, in document order. A link a notice carries back to the article it concerns and a peer-review or commentary link are not included; links annotating a cited reference appear on that entry's `references[].notices` instead. Absent when the deposit carries none — which does not show the article was never retracted or corrected: `pubmed_fetch_articles` reports NCBI's links for its PMID.",
       ),
     articleType: z.string().optional().describe('Article type'),
     publicationDate: PublicationDateSchema.optional(),
@@ -3582,9 +3590,7 @@ async function runEpmcStage(
 }
 
 type EpmcSearchResult =
-  | { kind: 'hit'; hit: EuropePmcSearchHit }
-  | { kind: 'miss' }
-  | { kind: 'error'; detail: string };
+  { kind: 'hit'; hit: EuropePmcSearchHit } | { kind: 'miss' } | { kind: 'error'; detail: string };
 
 /**
  * Single-hit Europe PMC search with discriminated outcomes so the chain can
@@ -4388,6 +4394,9 @@ function formatPmcArticle(
           ? `- ${escapeMarkdownLineStart(`[${escapeMarkdownInParagraph(tag)}]`)} ${escapeMarkdownInParagraph(ref.citation)}`
           : `- ${escapeMarkdownListItem(ref.citation)}`,
       );
+      if (ref.notices?.length) {
+        for (const notice of ref.notices) lines.push(`  ${depositNoticeLine(notice)}`);
+      }
     }
   }
 }

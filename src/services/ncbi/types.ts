@@ -1041,6 +1041,19 @@ export const PMC_NOTICE_TYPES = [
   'republication',
 ] as const;
 
+/**
+ * One notice link from a JATS `<related-article>` whose `related-article-type`
+ * is in {@link PMC_NOTICE_TYPES}, shared between article-level `notices` and
+ * cited-reference `notices`. (#337, #343)
+ */
+export interface ParsedPmcNotice {
+  doi?: string;
+  pmcId?: string;
+  pmid?: string;
+  title?: string;
+  type: (typeof PMC_NOTICE_TYPES)[number];
+}
+
 /** Parsed full-text article from PMC. */
 export interface ParsedPmcArticle {
   abstract?: string;
@@ -1077,13 +1090,7 @@ export interface ParsedPmcArticle {
    * `ext-link-type`, else a nested `<ext-link>` (Europe PMC's prose form); a value
    * none carries is absent. Absent when the article-meta links none. (#337)
    */
-  notices?: {
-    type: (typeof PMC_NOTICE_TYPES)[number];
-    title?: string;
-    doi?: string;
-    pmcId?: string;
-    pmid?: string;
-  }[];
+  notices?: ParsedPmcNotice[];
   pmcId: string;
   pmcUrl: string;
   pmid?: string;
@@ -1177,6 +1184,13 @@ export interface ParsedPmcReference {
   citation: string;
   id?: string;
   label?: string;
+  /**
+   * Notice links (`retraction-forward`, `expression-of-concern`,
+   * `correction-forward`, `republication`) attached to this `<ref>` in the JATS
+   * deposit, deduplicated in first-seen document order. Absent when none
+   * qualify. (#343)
+   */
+  notices?: ParsedPmcNotice[];
 }
 
 /**

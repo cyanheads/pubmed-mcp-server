@@ -1,5 +1,5 @@
 {
-  "why": "Regression fixture for #196: every <aff> sits inside <contrib-group>, and all four reach affiliations. The abstract is all <sec>s (Abstract, Key points, Graphical Abstract, Supplementary Information), so each is read with its title. Its Key points are three <p>s that each open with a literal `•` rather than a <list>, laid out one per line below the heading with the bullet kept (#218). 220 references and an unlabelled graphical-abstract <fig> beside five labelled figures. Its back matter follows the body (#206), the Declarations <notes> carrying its two nested <notes> as subsections rather than running their titles into its text.",
+  "why": "Regression fixture for #196: every <aff> sits inside <contrib-group>, and all four reach affiliations. The abstract is all <sec>s (Abstract, Key points, Graphical Abstract, Supplementary Information), so each is read with its title. Its Key points are three <p>s that each open with a literal `•` rather than a <list>, laid out one per line below the heading with the bullet kept (#218). 220 references and an unlabelled graphical-abstract <fig> beside five labelled figures. Its back matter follows the body (#206), the Declarations <notes> carrying its two nested <notes> as subsections rather than running their titles into its text. Reference CR143 duplicates <related-article related-article-type=\"retraction-forward\" ext-link-type=\"pmc\" xlink:href=\"PMC11667904\"/> across <element-citation> and <mixed-citation> inside <citation-alternatives>, which deduplicates to one reference notice (#343).",
   "title": "Therapeutic applications of gut microbes in cardiometabolic diseases: current state and perspectives",
   "authors": 11,
   "affiliations": 4,
@@ -27,16 +27,21 @@
     "#### Declarations\n\n##### Ethics approval\nThis article does not contain any studies",
     "Key points:\n• To highlight the complex interaction",
     "phenotypes.\n• We also discuss",
-    "nanomedicine.\n• Our study provides"
+    "nanomedicine.\n• Our study provides",
+    "- [CR143] Qi D, Nie X-L, Zhang J-J (2020) The effect of probiotics supplementation on blood pressure: a systemic review and meta-analysis. Lipids Health Dis 19(1):1–11 PMID 32334580 DOI 10.1186/s12944-020-01259-x PMCID PMC7183137\n  - **retraction-forward:** PMCID PMC11667904\n- [CR144]"
   ],
   "notContains": [
     "Ethics approval This article",
     "Conflict of interest The authors",
-    "Key points: •"
+    "Key points: •",
+    "**Retracted:**",
+    "**Notices:**"
   ],
   "structuredContains": [
     "Key points:\n• To highlight the complex interaction",
     "phenotypes.\n• We also discuss",
-    "nanomedicine.\n• Our study provides"
+    "nanomedicine.\n• Our study provides",
+    "retraction-forward",
+    "PMC11667904"
   ]
 }

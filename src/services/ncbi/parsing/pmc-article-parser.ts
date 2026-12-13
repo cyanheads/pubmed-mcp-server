@@ -15,6 +15,7 @@ import {
   type ParsedPmcAssetType,
   type ParsedPmcAuthor,
   type ParsedPmcJournal,
+  type ParsedPmcNotice,
   type ParsedPmcReference,
   type ParsedPmcSection,
   type ParsedPmcTable,
@@ -365,6 +366,12 @@ const TERMINAL_PUNCTUATION_RE = /[:.?!]$/;
  *
  * A section title deposited with its own closing punctuation (`Background:`,
  * `Study Design.`, `What is known?`) keeps it in place of the added colon. (#205)
+ *
+ * CloudPMC-converted Europe PMC copies emit `<sec sec-type="kwd-group">` inside
+ * `<abstract>` instead of a `<kwd-group>`. Those sections belong to
+ * {@link extractKeywords} and are filtered out before checking whether the
+ * abstract is structured, so unstructured abstracts stay unstructured and an
+ * abstract holding only converted keywords returns `undefined`. (#342)
  */
 function extractAbstract(articleMeta: JatsNode | undefined): string | undefined {
   if (!articleMeta) return;
@@ -373,8 +380,10 @@ function extractAbstract(articleMeta: JatsNode | undefined): string | undefined 
   const abstractNode = abstracts.find((node) => !attrOf(node, 'abstract-type')) ?? abstracts[0];
   if (!abstractNode) return;
 
-  const children = childrenOf(abstractNode);
-  if (!findOne(abstractNode, 'sec')) return abstractProse(children).text || undefined;
+  const children = childrenOf(abstractNode).filter((child) => !isConvertedKeywordSection(child));
+  if (!children.some((child) => tagNameOf(child) === 'sec')) {
+    return abstractProse(children).text || undefined;
+  }
 
   const parts: string[] = [];
   let outside: JatsNodeList = [];
@@ -449,13 +458,83 @@ function abstractProse(nodes: JatsNodeList): { ownLineFirst: boolean; text: stri
  */
 const BULLET_STATEMENT = /^[•‣⁃◦]\s*\S/;
 
-function extractKeywords(articleMeta: JatsNode | undefined): string[] {
-  if (!articleMeta) return [];
+/**
+ * True for the `<sec sec-type="kwd-group">` element CloudPMC emits on Europe PMC
+ * converted copies in place of `<kwd-group>` — inside `<abstract>` when the
+ * article carries one, or inside `<front>/<notes notes-type="article-notes">`
+ * when it does not. (#342)
+ */
+function isConvertedKeywordSection(node: JatsNode): boolean {
+  return tagNameOf(node) === 'sec' && attrOf(node, 'sec-type') === 'kwd-group';
+}
+
+/**
+ * Plain-text keyword heading stripped when a converted `<sec sec-type="kwd-group">`
+ * paragraph carries no leading `<bold>…:</bold>` label. (#342)
+ */
+const CONVERTED_KEYWORDS_PREFIX = /^(?:author\s+)?key\s*words?\s*:\s*/i;
+
+/**
+ * Parse keywords out of one `<p>` in a CloudPMC-converted `<sec sec-type="kwd-group">`.
+ * Drops a leading `<bold>` whose trimmed text ends with `:` (covering publisher
+ * headings such as `Keywords:`, `Key words:`, `Author Keywords:`), else strips a
+ * plain-text {@link CONVERTED_KEYWORDS_PREFIX}. Inline markup flattens through
+ * {@link textContent}; splits on `;` when present so internal commas survive,
+ * else on `/,\s+/` so unspaced chemical commas (`1,2-propanediol`) stay intact. (#342)
+ */
+function parseConvertedKeywordParagraph(p: JatsNode): string[] {
+  const children = childrenOf(p);
+  const firstIndex = children.findIndex((child) =>
+    isTextNode(child) ? textOf(child).trim() !== '' : true,
+  );
+  if (firstIndex === -1) return [];
+
+  const first = children[firstIndex];
+  const hasBoldLabel =
+    first !== undefined && tagNameOf(first) === 'bold' && textContent(first).endsWith(':');
+  const raw = hasBoldLabel
+    ? textContent(children.slice(firstIndex + 1))
+    : textContent(children).replace(CONVERTED_KEYWORDS_PREFIX, '');
+  if (!raw) return [];
+
+  const parts = raw.includes(';')
+    ? raw.split(';')
+    : (raw.endsWith(',') ? raw.slice(0, -1) : raw).split(/,\s+/);
+  return parts.map((part) => part.trim()).filter(Boolean);
+}
+
+/**
+ * Extract keywords from `<article-meta>/<kwd-group>/<kwd>`. When none exist,
+ * fall back to CloudPMC-converted `<sec sec-type="kwd-group">` children of
+ * `<article-meta>/<abstract>` and `<front>/<notes notes-type="article-notes">`
+ * in document order. (#342)
+ */
+function extractKeywords(articleMeta: JatsNode | undefined, front: JatsNode | undefined): string[] {
   const keywords: string[] = [];
-  for (const group of findAll(articleMeta, 'kwd-group')) {
-    for (const kwd of findAll(group, 'kwd')) {
-      const text = textContent(kwd);
-      if (text) keywords.push(text);
+  if (articleMeta) {
+    for (const group of findAll(articleMeta, 'kwd-group')) {
+      for (const kwd of findAll(group, 'kwd')) {
+        const text = textContent(kwd);
+        if (text) keywords.push(text);
+      }
+    }
+  }
+  if (keywords.length > 0 || !front) return keywords;
+
+  const convertedSections: JatsNode[] = [];
+  for (const child of childrenOf(front)) {
+    const tag = tagNameOf(child);
+    if (tag === 'article-meta') {
+      for (const abstractNode of findAll(child, 'abstract')) {
+        convertedSections.push(...childrenOf(abstractNode).filter(isConvertedKeywordSection));
+      }
+    } else if (tag === 'notes' && attrOf(child, 'notes-type') === 'article-notes') {
+      convertedSections.push(...childrenOf(child).filter(isConvertedKeywordSection));
+    }
+  }
+  for (const sec of convertedSections) {
+    for (const p of findAll(sec, 'p')) {
+      keywords.push(...parseConvertedKeywordParagraph(p));
     }
   }
   return keywords;
@@ -1723,6 +1802,9 @@ function renderElementCitation(node: JatsNode): string {
   let previous: string | undefined;
   for (const child of childrenOf(node)) {
     const tag = tagNameOf(child);
+    if (tag === 'related-article' && isNoticeType(attrOf(child, 'related-article-type'))) {
+      continue;
+    }
     let part: string;
     if (tag === 'person-group') {
       part = childrenOf(child).map(renderCitationName).filter(Boolean).join(', ');
@@ -1888,6 +1970,9 @@ function renderCitationRun(node: JatsNode, wrapper: boolean): CitationRun {
     }
 
     const tag = tagNameOf(child) ?? '';
+    if (tag === 'related-article' && isNoticeType(attrOf(child, 'related-article-type'))) {
+      continue;
+    }
     const part = renderCitationPart(child, tag, recent);
     if (!part.text && (wrapper || tag === 'pub-id')) continue;
 
@@ -2019,10 +2104,12 @@ export function extractReferences(root: JatsNode | undefined): ParsedPmcReferenc
 
       if (id) seenIds.add(id);
       const label = referenceLabel(findOne(ref, 'label'));
+      const notices = extractReferenceNotices(ref);
       results.push({
         ...(id && { id }),
         ...(label && { label }),
         citation,
+        ...(notices.length > 0 && { notices }),
       });
     }
   }
@@ -2058,7 +2145,7 @@ export function parsePmcArticle(articleNode: JatsNode): ParsedPmcArticle {
   const journal = extractJournal(journalMeta, articleMeta);
   const publicationDate = extractPubDate(articleMeta);
   const abstract = extractAbstract(articleMeta);
-  const keywords = extractKeywords(articleMeta);
+  const keywords = extractKeywords(articleMeta, front);
   const licenses = extractLicenses(articleMeta);
   const notices = extractNotices(articleMeta);
   const sections = extractBodySections(body);
@@ -2125,12 +2212,9 @@ function extractLicenses(
   return licenses;
 }
 
-/** One notice link the article's JATS carries. */
-type ParsedPmcNotice = NonNullable<ParsedPmcArticle['notices']>[number];
-
 const NOTICE_TYPES: ReadonlySet<string> = new Set(PMC_NOTICE_TYPES);
 
-/** True for a `related-article-type` that links the article to a notice about it. */
+/** True for a `related-article-type` that links an article or cited reference to a notice about it. */
 function isNoticeType(type: string | undefined): type is ParsedPmcNotice['type'] {
   return type !== undefined && NOTICE_TYPES.has(type);
 }
@@ -2139,8 +2223,8 @@ function isNoticeType(type: string | undefined): type is ParsedPmcNotice['type']
  * The notice field a `<pub-id pub-id-type>`, a `<related-article>`'s
  * `ext-link-type`, or a nested `<ext-link ext-link-type>` names an id for. PMC
  * links by `pmc`, `pubmed` and `doi`, types its `<pub-id>`s `pmcid`, `pmid`
- * and `doi`, and Europe PMC's prose form nests an `ext-link-type="pmcid"`
- * link. (#337)
+ * and `doi`, and Europe PMC uses `ext-link-type="pmcid"` on converted deposits
+ * and inside its prose form's nested `<ext-link>`. (#337, #343)
  */
 const NOTICE_ID_FIELDS: ReadonlyMap<string, 'doi' | 'pmcId' | 'pmid'> = new Map([
   ['doi', 'doi'],
@@ -2151,47 +2235,90 @@ const NOTICE_ID_FIELDS: ReadonlyMap<string, 'doi' | 'pmcId' | 'pmid'> = new Map(
 ]);
 
 /**
+ * Parse one `<related-article>` node if its `related-article-type` is in
+ * {@link PMC_NOTICE_TYPES}. `title` is the link's `<article-title>`; each id
+ * comes from the first of the `<pub-id>` of its type, the link's own
+ * `xlink:href` by its `ext-link-type`, and a nested `<ext-link>` by its
+ * `ext-link-type` — Europe PMC rewrites article-meta links on converted
+ * deposits as prose carrying only that nested link. A value none of them
+ * carries is left absent. (#337, #343)
+ */
+function parseNoticeLink(link: JatsNode): ParsedPmcNotice | undefined {
+  const type = attrOf(link, 'related-article-type');
+  if (!isNoticeType(type)) return undefined;
+  const ids: Partial<Record<'doi' | 'pmcId' | 'pmid', string>> = {};
+  const candidates: [string | undefined, string | undefined][] = [
+    ...findAll(link, 'pub-id').map((id): [string | undefined, string] => [
+      attrOf(id, 'pub-id-type'),
+      textContent(id),
+    ]),
+    [attrOf(link, 'ext-link-type'), attrOf(link, 'xlink:href')],
+    ...findAll(link, 'ext-link').map((nested): [string | undefined, string | undefined] => [
+      attrOf(nested, 'ext-link-type'),
+      attrOf(nested, 'xlink:href'),
+    ]),
+  ];
+  for (const [kind, raw] of candidates) {
+    const field = NOTICE_ID_FIELDS.get(kind ?? '');
+    const value = raw?.trim();
+    if (field && value) ids[field] ??= value;
+  }
+  const title = textContent(findOne(link, 'article-title')) || undefined;
+  return {
+    type,
+    ...(title && { title }),
+    ...(ids.doi && { doi: ids.doi }),
+    ...(ids.pmcId && { pmcId: ids.pmcId }),
+    ...(ids.pmid && { pmid: ids.pmid }),
+  };
+}
+
+/**
  * The notices the article's JATS links it to: each `<related-article>` that is
  * a direct child of `<article-meta>` and whose `related-article-type` is one of
- * {@link PMC_NOTICE_TYPES}, in document order, its type as deposited. A link
- * under `<ref-list>`, `<body>`, `<back>` or a `<sub-article>` concerns a cited
- * reference or a reply and never contributes. `title` is the link's
- * `<article-title>`; each id comes from the first of the `<pub-id>` of its type,
- * the link's own `xlink:href` by its `ext-link-type`, and a nested `<ext-link>`
- * by its `ext-link-type` — Europe PMC rewrites the link on a converted deposit
- * as prose carrying only that nested link. A value none of them carries is left
- * absent. (#337)
+ * {@link PMC_NOTICE_TYPES}, in document order, its type as deposited. Links
+ * under `<ref-list>` belong to the cited reference (see
+ * {@link extractReferenceNotices}); links under `<body>`, `<back>` or a
+ * `<sub-article>` never contribute here. (#337, #343)
  */
 function extractNotices(articleMeta: JatsNode | undefined): ParsedPmcNotice[] {
   const notices: ParsedPmcNotice[] = [];
   for (const link of findAll(articleMeta, 'related-article')) {
-    const type = attrOf(link, 'related-article-type');
-    if (!isNoticeType(type)) continue;
-    const ids: Partial<Record<'doi' | 'pmcId' | 'pmid', string>> = {};
-    const candidates: [string | undefined, string | undefined][] = [
-      ...findAll(link, 'pub-id').map((id): [string | undefined, string] => [
-        attrOf(id, 'pub-id-type'),
-        textContent(id),
-      ]),
-      [attrOf(link, 'ext-link-type'), attrOf(link, 'xlink:href')],
-      ...findAll(link, 'ext-link').map((nested): [string | undefined, string | undefined] => [
-        attrOf(nested, 'ext-link-type'),
-        attrOf(nested, 'xlink:href'),
-      ]),
-    ];
-    for (const [kind, raw] of candidates) {
-      const field = NOTICE_ID_FIELDS.get(kind ?? '');
-      const value = raw?.trim();
-      if (field && value) ids[field] ??= value;
-    }
-    const title = textContent(findOne(link, 'article-title')) || undefined;
-    notices.push({
-      type,
-      ...(title && { title }),
-      ...(ids.doi && { doi: ids.doi }),
-      ...(ids.pmcId && { pmcId: ids.pmcId }),
-      ...(ids.pmid && { pmid: ids.pmid }),
-    });
+    const notice = parseNoticeLink(link);
+    if (notice) notices.push(notice);
+  }
+  return notices;
+}
+
+/** Deduplication key for a parsed notice across all five fields. */
+function noticeKey(notice: ParsedPmcNotice): string {
+  return JSON.stringify([
+    notice.type,
+    notice.title ?? null,
+    notice.doi ?? null,
+    notice.pmcId ?? null,
+    notice.pmid ?? null,
+  ]);
+}
+
+/**
+ * The qualifying `<related-article>` notices attached anywhere inside a `<ref>`
+ * (`<mixed-citation>`, `<element-citation>`, `<citation-alternatives>`, or a
+ * direct `<ref>` child), deduplicated on `(type, title, doi, pmcId, pmid)` in
+ * first-seen document order. `<citation-alternatives>` deposits often repeat
+ * the same notice inside both citation forms; deduplicating keeps one entry
+ * without dropping distinct notices on multi-notice refs. (#343)
+ */
+function extractReferenceNotices(ref: JatsNode): ParsedPmcNotice[] {
+  const notices: ParsedPmcNotice[] = [];
+  const seen = new Set<string>();
+  for (const link of findAllDescendants(ref, 'related-article')) {
+    const notice = parseNoticeLink(link);
+    if (!notice) continue;
+    const key = noticeKey(notice);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    notices.push(notice);
   }
   return notices;
 }
