@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [2.12.7](changelog/2.12.x/2.12.7.md) — 2026-12-13
+
+Cited-reference deposit notices and converted-copy keywords in pubmed_fetch_fulltext, optional OPENALEX_API_KEY with fail-fast budget/auth classification, ahead-of-print citation fixes across all styles, Unpaywall schema validation, and verbatim ESearch text parsing.
+
 ## [2.12.6](changelog/2.12.x/2.12.6.md) — 2026-12-05
 
 Retraction, erratum, and expression-of-concern notices on search summaries, related-article rows, Europe PMC records, and PMC full text; pubmed_find_related cited_by merges NIH iCite's citing list with ELink's; APA cites ahead-of-print records as advance online publications.
