@@ -4,12 +4,12 @@ description: PubMed query syntax, identifier crosswalks, and gates for the pubme
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.3"
+  version: "1.4"
 ---
 
 ## Scope
 
-Biomedical literature: PubMed records (MEDLINE, PubMed Central, NCBI Bookshelf), PMC full text, Europe PMC (adds preprints, patents, Agricola), and NIH iCite citation metrics. Keyless. `NCBI_API_KEY` raises NCBI's rate ceiling, `UNPAYWALL_EMAIL` adds an Unpaywall full-text tier, and a deployment that sets `EUROPEPMC_ENABLED=false` registers neither Europe PMC tool.
+Biomedical literature: PubMed records (MEDLINE, PubMed Central, NCBI Bookshelf), PMC full text, Europe PMC (adds preprints, patents, Agricola), and NIH iCite citation metrics. Keyless. `NCBI_API_KEY` raises NCBI's rate ceiling, `UNPAYWALL_EMAIL` adds an Unpaywall full-text tier, `OPENALEX_API_KEY` gives OpenAlex fallback calls a dedicated daily budget, and a deployment that sets `EUROPEPMC_ENABLED=false` registers neither Europe PMC tool.
 
 - Full text only where an open copy exists: PMC, Europe PMC's open-access subset, or, with `UNPAYWALL_EMAIL` set, a copy Unpaywall finds. A subscription article outside all three comes back in `unavailable`.
 - iCite metrics are keyed by PMID, so a work PubMed doesn't index has none here.
@@ -71,7 +71,7 @@ Crosswalks:
 ### Citations and full text
 
 - **`cited_by` is not a citation count.** It lists citing PubMed records, merging iCite's citing list with NCBI ELink's, each PMID once, and its total can run ahead of or behind any one source's count. For 31535829 it totals 5,649 (iCite's list of 5,646 merged with ELink's 3,475), iCite's `citationCount` is 5,646, and Europe PMC's `citedByCount` is 5,458. Report iCite's count or RCR for how cited a paper is; use `cited_by` to list citing records. When `source` is `ncbi`, or a `notice` says one of the two did not answer, the list is one source's alone and can miss citers.
-- **Read `notices` before relying on an article.** Search summaries, `pubmed_find_related` rows, `pubmed_fetch_articles` records, and `pubmed_format_citations` results carry the retraction, erratum, expression-of-concern, and republication links NCBI records, and `pubmed_europepmc_search` `core` hits and `pubmed_europepmc_fetch` records carry Europe PMC's (`lite` hits none); their text opens with a `**Retracted:**` or `**Notices:**` block. Absent `notices` on a search or related row can also mean ESummary did not describe the record. `pubmed_fetch_fulltext` `notices` come from the article's own JATS deposit: a missing list does not prove it was never retracted, and `pubmed_fetch_articles` reads NCBI's links.
+- **Read `notices` before relying on an article.** Search summaries, `pubmed_find_related` rows, `pubmed_fetch_articles` records, and `pubmed_format_citations` results carry the retraction, erratum, expression-of-concern, and republication links NCBI records, and `pubmed_europepmc_search` `core` hits and `pubmed_europepmc_fetch` records carry Europe PMC's (`lite` hits none); their text opens with a `**Retracted:**` or `**Notices:**` block. Absent `notices` on a search or related row can also mean ESummary did not describe the record. `pubmed_fetch_fulltext` `notices` — on the article and on flagged `references[]` entries — come from the JATS deposit itself: a missing list does not prove an article or cited reference was never retracted outside PMC, and `pubmed_fetch_articles` reads NCBI's links for any PMID.
 - **Front-matter notes come last.** On a PMC article, notes a publisher places in the front matter, such as a data availability statement, come back as sections after the back matter; find one by filtering `sections` on its title, not by position.
 - **A `sections` filter that matched in part is not a missing section.** When some terms matched an article and others did not, the `notice` names the unmatched terms per article; a results section titled "Findings" misses a filter on "Results". Call again with `overflowMode` `outline`, a small `maxCharacters`, and no `sections` to read the article's headings, then filter by those.
 - **An `unavailable` entry is not proof that no free full text exists.** `unqueriedTiers` names a tier this deployment skipped that could have served it (Unpaywall without `UNPAYWALL_EMAIL`), `fetch-failed` can mean an Unpaywall copy over the 50 MiB read limit (the tier `detail` says), a `not-attempted` tier whose `detail` says the tool call's deadline left it no time was never asked (call again for that id alone), and `service-error` is an upstream failure: Europe PMC answered PPR829124's full text with HTTP 500 although its search hit set `hasFullTextXml`. Say which tiers answered.
