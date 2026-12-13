@@ -1038,3 +1038,67 @@ describe('an ESummary notice’s RefSource and Note are exempt from numeric coer
     expect(summary.Note).toBe(7);
   });
 });
+
+// ─── ESearch user-echo text fields kept verbatim (#349) ──────────────────────
+
+describe('ESearch user-echo text fields are exempt from numeric/boolean coercion (#349)', () => {
+  interface ParsedESearch {
+    eSearchResult: {
+      Count: unknown;
+      ErrorList?: { FieldNotFound?: unknown; PhraseNotFound?: unknown };
+      IdList?: { Id?: unknown[] };
+      QueryTranslation?: unknown;
+      RetMax?: unknown;
+      RetStart?: unknown;
+      WarningList?: {
+        FieldNotFound?: unknown;
+        PhraseNotFound?: unknown;
+        QuotedPhraseNotFound?: unknown;
+      };
+    };
+  }
+
+  const parseESearch = (innerXml: string) =>
+    createHandler().parseAndHandleResponse<ParsedESearch>(
+      `<?xml version="1.0" encoding="UTF-8" ?><eSearchResult><Count>0</Count><RetMax>0</RetMax><RetStart>0</RetStart><IdList><Id>12345</Id></IdList>${innerXml}</eSearchResult>`,
+      'esearch',
+      { retmode: 'xml' },
+    ).eSearchResult;
+
+  it.each(['9876543210', '009876543210', '1e5', '0x1A', 'true', 'false'])(
+    'keeps %s verbatim as a string across all six ESearch user-echo paths',
+    (raw) => {
+      const res = parseESearch(
+        `<QueryTranslation>${raw}</QueryTranslation>` +
+          `<ErrorList><PhraseNotFound>${raw}</PhraseNotFound><FieldNotFound>${raw}</FieldNotFound></ErrorList>` +
+          `<WarningList><PhraseNotFound>${raw}</PhraseNotFound><FieldNotFound>${raw}</FieldNotFound><QuotedPhraseNotFound>${raw}</QuotedPhraseNotFound></WarningList>`,
+      );
+
+      expect(res.QueryTranslation).toBe(raw);
+      expect(res.ErrorList?.PhraseNotFound).toBe(raw);
+      expect(res.ErrorList?.FieldNotFound).toBe(raw);
+      expect(res.WarningList?.PhraseNotFound).toBe(raw);
+      expect(res.WarningList?.FieldNotFound).toBe(raw);
+      expect(res.WarningList?.QuotedPhraseNotFound).toBe(raw);
+      expect(res.Count).toBe(0);
+      expect(res.RetMax).toBe(0);
+      expect(res.RetStart).toBe(0);
+      expect(res.IdList?.Id).toEqual([12345]);
+    },
+  );
+
+  it('still decodes XML entities on all six ESearch user-echo paths', () => {
+    const res = parseESearch(
+      '<QueryTranslation>a &amp; b &lt;c&gt;</QueryTranslation>' +
+        '<ErrorList><PhraseNotFound>x &amp; y</PhraseNotFound><FieldNotFound>f&lt;1&gt;</FieldNotFound></ErrorList>' +
+        '<WarningList><PhraseNotFound>p&gt;0</PhraseNotFound><FieldNotFound>w&amp;z</FieldNotFound><QuotedPhraseNotFound>"&lt;q&gt;"</QuotedPhraseNotFound></WarningList>',
+    );
+
+    expect(res.QueryTranslation).toBe('a & b <c>');
+    expect(res.ErrorList?.PhraseNotFound).toBe('x & y');
+    expect(res.ErrorList?.FieldNotFound).toBe('f<1>');
+    expect(res.WarningList?.PhraseNotFound).toBe('p>0');
+    expect(res.WarningList?.FieldNotFound).toBe('w&z');
+    expect(res.WarningList?.QuotedPhraseNotFound).toBe('"<q>"');
+  });
+});

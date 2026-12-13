@@ -660,10 +660,10 @@ export class NcbiService {
       count: Number(count),
       retmax: parseInt(esResult.RetMax, 10) || 0,
       retstart: parseInt(esResult.RetStart, 10) || 0,
-      ...(esResult.QueryKey !== undefined && { queryKey: esResult.QueryKey }),
+      ...(esResult.QueryKey !== undefined && { queryKey: String(esResult.QueryKey) }),
       ...(esResult.WebEnv !== undefined && { webEnv: esResult.WebEnv }),
       idList: (esResult.IdList?.Id ?? []).map(String),
-      queryTranslation: esResult.QueryTranslation,
+      queryTranslation: esResult.QueryTranslation ?? '',
       ...(errorList !== undefined && { errorList }),
       ...(warningList !== undefined && { warningList }),
     };

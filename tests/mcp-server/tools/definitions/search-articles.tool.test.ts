@@ -5210,3 +5210,61 @@ describe('searchArticlesTool call deadline (issue #310)', () => {
     expect(summaryOptions.deadline).toBe(searchOptions.deadline);
   });
 });
+
+describe('searchArticlesTool digits-only and leading-zero ESearch XML (#349)', () => {
+  beforeEach(() => {
+    mockESearch.mockReset();
+    mockESummary.mockReset();
+    mockExtractBriefSummaries.mockReset();
+    mockExtractBriefSummaries.mockResolvedValue([]);
+  });
+
+  it('returns a zero-result page with unmatched-phrase notice for unmatched digits-only query 9876543210', async () => {
+    // Captured live ESearch XML for {"query": "9876543210", "maxResults": 3}.
+    const xml =
+      '<?xml version="1.0" encoding="UTF-8" ?>' +
+      '<eSearchResult><Count>0</Count><RetMax>0</RetMax><RetStart>0</RetStart>' +
+      '<IdList/><TranslationSet/><QueryTranslation>9876543210</QueryTranslation>' +
+      '<WarningList><QuotedPhraseNotFound>"9876543210"</QuotedPhraseNotFound>' +
+      '<OutputMessage>No items found.</OutputMessage></WarningList></eSearchResult>';
+    mockESearch.mockResolvedValueOnce(eSearchResultOf(xml));
+
+    const result = await runToolContract(searchArticlesTool, {
+      query: '9876543210',
+      maxResults: 3,
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({
+      totalCount: 0,
+      pmids: [],
+      notice: expect.stringContaining('"9876543210"'),
+    });
+    expect(contractText(result)).toContain('"9876543210"');
+    expect(mockESearch).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves leading zeros in ErrorList.PhraseNotFound for 009876543210[mh]', async () => {
+    // Captured live ESearch XML for {"query": "009876543210[mh]", "maxResults": 3}.
+    const xml =
+      '<?xml version="1.0" encoding="UTF-8" ?>' +
+      '<eSearchResult><Count>0</Count><RetMax>0</RetMax><RetStart>0</RetStart>' +
+      '<IdList/><TranslationSet/><QueryTranslation>009876543210[mh]</QueryTranslation>' +
+      '<ErrorList><PhraseNotFound>009876543210</PhraseNotFound></ErrorList>' +
+      '<WarningList><OutputMessage>No items found.</OutputMessage></WarningList></eSearchResult>';
+    mockESearch.mockResolvedValueOnce(eSearchResultOf(xml));
+
+    const result = await runToolContract(searchArticlesTool, {
+      query: '009876543210[mh]',
+      maxResults: 3,
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({
+      totalCount: 0,
+      pmids: [],
+      notice: expect.stringContaining('009876543210'),
+    });
+    expect(contractText(result)).toContain('009876543210');
+  });
+});

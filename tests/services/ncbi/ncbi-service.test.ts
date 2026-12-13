@@ -4448,3 +4448,29 @@ describe('initNcbiService / getNcbiService', () => {
     expect(() => getNcbiService()).toThrow(/not initialized/);
   });
 });
+
+describe('NcbiService.eSearch string coercion and omitted QueryTranslation (#349)', () => {
+  it('returns queryKey as a string and defaults an omitted QueryTranslation to empty string', async () => {
+    const mockApiClient = {
+      makeRequest: vi
+        .fn()
+        .mockResolvedValueOnce(
+          '<?xml version="1.0" encoding="UTF-8" ?><eSearchResult><Count>42</Count><QueryKey>1</QueryKey><WebEnv>MCID_123</WebEnv></eSearchResult>',
+        ),
+    } as unknown as NcbiApiClient;
+    const service = new NcbiService(
+      mockApiClient,
+      { run: <T>(fn: () => Promise<T>) => fn() } as unknown as Pacer,
+      new NcbiResponseHandler(),
+      0,
+      60_000,
+    );
+
+    const result = await service.eSearch({ db: 'pubmed', term: 'asthma', rettype: 'count' });
+
+    expect(result.count).toBe(42);
+    expect(result.queryKey).toBe('1');
+    expect(typeof result.queryKey).toBe('string');
+    expect(result.queryTranslation).toBe('');
+  });
+});

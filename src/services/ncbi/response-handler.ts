@@ -556,8 +556,9 @@ export function flattenInlineMarkup(xml: string): string {
 /**
  * Free-text elements matched by path — a linked notice's `RefSource` and `Note`,
  * in EFetch's `CommentsCorrections` (#178) and ESummary's `Reference` (#338), a
- * databank's `AccessionNumber` (#257), and a substance's `RegistryNumber`
- * (#295): an element of the same name elsewhere keeps the default coercion.
+ * databank's `AccessionNumber` (#257), a substance's `RegistryNumber` (#295),
+ * and ESearch's echoed query and diagnostic strings (#349): an element of the
+ * same name elsewhere keeps the default coercion.
  */
 const VERBATIM_TEXT_JPATHS = new Set([
   'PubmedArticleSet.PubmedArticle.MedlineCitation.CommentsCorrectionsList.CommentsCorrections.RefSource',
@@ -566,6 +567,12 @@ const VERBATIM_TEXT_JPATHS = new Set([
   'PubmedArticleSet.PubmedArticle.MedlineCitation.ChemicalList.Chemical.RegistryNumber',
   'eSummaryResult.DocumentSummarySet.DocumentSummary.References.Reference.RefSource',
   'eSummaryResult.DocumentSummarySet.DocumentSummary.References.Reference.Note',
+  'eSearchResult.QueryTranslation',
+  'eSearchResult.ErrorList.PhraseNotFound',
+  'eSearchResult.ErrorList.FieldNotFound',
+  'eSearchResult.WarningList.PhraseNotFound',
+  'eSearchResult.WarningList.FieldNotFound',
+  'eSearchResult.WarningList.QuotedPhraseNotFound',
 ]);
 
 /**
