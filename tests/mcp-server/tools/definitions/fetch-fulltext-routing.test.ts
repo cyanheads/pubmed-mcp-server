@@ -19,7 +19,8 @@
  * Covers DOI matching and dispatch (#166), per-PMCID dispatch on the `pmcids`
  * branch with zero-padded PMC IDs run in canonical form (#170), the title / journal / year an Unpaywall-served article carries and
  * the order its title sources are consulted in (#144), tier failures
- * staying on the chain rather than reaching the caller as an error (#168),
+ * staying on the chain rather than reaching the caller as an error (#168), an
+ * address Unpaywall refuses reported as the operator's setting (#350),
  * the Europe PMC tier's parallel fan-out staying within four requests in flight
  * (#163), `pmcids`, `pmids`, and `dois` in one call, each tier working a
  * record once for every id that reaches it (#192), articles returned, cut,
@@ -1749,6 +1750,120 @@ describe('Europe PMC and Unpaywall failures', () => {
       'europepmc:service-error',
       'unpaywall:fetch-failed',
     ]);
+  });
+});
+
+// ─── #350: an address Unpaywall refuses ──────────────────────────────────────
+
+describe('a 422 from Unpaywall (#350)', () => {
+  afterEach(restoreUpstreams);
+
+  /** Answer every Unpaywall lookup with `status` and `body`. */
+  const answerLookups = (status: number, body: string, contentType = 'application/json') =>
+    answerWhere(
+      (url) => url.hostname === 'api.unpaywall.org',
+      () => new Response(body, { status, headers: { 'content-type': contentType } }),
+    );
+
+  /** Unpaywall's answer to a placeholder address, as captured live. */
+  const REFUSAL = `{
+    "HTTP_status_code": 422,
+    "error": true,
+    "message": "Please use your own email address in API calls. See http://unpaywall.org/products/api"
+}`;
+  const REFUSED = {
+    tier: 'unpaywall',
+    outcome: 'service-error',
+    detail:
+      'Unpaywall refused the address in UNPAYWALL_EMAIL (HTTP 422), so this DOI was not looked up. Only the server operator can fix it.',
+  };
+  const NO_PMC = { tier: 'pmc', outcome: 'not-attempted', detail: 'DOI has no PMC counterpart' };
+  const EPMC_MISS = { tier: 'europepmc', outcome: 'miss' };
+
+  const call = async (input: Parameters<typeof runToolContract<typeof fetchFulltextTool>>[1]) => {
+    const result = await runToolContract(fetchFulltextTool, input);
+    const text = textBlocks(result.content)
+      .map((b) => b.text)
+      .join('\n');
+    return { result, text, output: result.structuredContent as Record<string, unknown> };
+  };
+
+  it('reports the operator’s setting on both surfaces, and the address on neither', async () => {
+    answerLookups(422, REFUSAL);
+    const { result, text, output } = await call({ dois: [PREPRINT_DOI] });
+
+    expect(result.isError).toBeFalsy();
+    // Exact, so a tier that was asked is not also listed as unqueried.
+    expect(output.unavailable).toEqual([
+      {
+        id: PREPRINT_DOI,
+        idType: 'doi',
+        reason: 'service-error',
+        triedTiers: [NO_PMC, EPMC_MISS, REFUSED],
+      },
+    ]);
+    expect(output).not.toHaveProperty('notice');
+    expect(text).toContain(`- [doi] ${PREPRINT_DOI} — service-error`);
+    expect(text).toContain(`europepmc:miss → unpaywall:service-error (${REFUSED.detail})`);
+    expect(text).not.toContain('Not queried');
+
+    expect(unpaywallLookups().map((u) => u.searchParams.get('email'))).toEqual(['oa@example.com']);
+    const surfaces = JSON.stringify(result);
+    expect(surfaces).not.toContain('oa@example.com');
+    expect(surfaces).not.toContain('oa%40example.com');
+  });
+
+  it('asks once per DOI, reports each under its own id, and still returns what PMC serves', async () => {
+    serveGenbank();
+    answerLookups(422, REFUSAL);
+    const dois = [PREPRINT_DOI, '10.5555/second', '10.5555/third'];
+    const { text, output } = await call({ pmcids: [GENBANK.pmcid], dois });
+
+    expect(output.articles).toEqual([
+      expect.objectContaining({ pmcId: GENBANK.pmcid, viaSource: 'pmc' }),
+    ]);
+    expect(output.unavailable).toEqual(
+      dois.map((id) => ({
+        id,
+        idType: 'doi',
+        reason: 'service-error',
+        triedTiers: [NO_PMC, EPMC_MISS, REFUSED],
+      })),
+    );
+    for (const doi of dois) expect(text).toContain(`- [doi] ${doi} — service-error`);
+    expect(unpaywallLookups().map((u) => decodeURIComponent(u.pathname))).toEqual(
+      dois.map((doi) => `/v2/${doi}`),
+    );
+  });
+
+  it('keeps the address out of the client-visible log', async () => {
+    answerLookups(422, REFUSAL);
+    const ctx = createMockContext({ errors: fetchFulltextTool.errors });
+    await fetchFulltextTool.handler(fetchFulltextTool.input.parse({ dois: [PREPRINT_DOI] }), ctx);
+
+    const { calls } = ctx.log as MockContextLogger;
+    expect(calls.filter((entry) => entry.msg === 'Unpaywall DOI resolve failed')).toEqual([
+      expect.objectContaining({ data: { doi: PREPRINT_DOI, error: REFUSED.detail } }),
+    ]);
+    expect(JSON.stringify(calls)).not.toMatch(/oa(@|%40)example\.com/);
+  });
+
+  it('reports a 422 that says nothing about the address as a failed lookup, blaming no setting', async () => {
+    answerLookups(422, '<title>422 Unprocessable</title>', 'text/html');
+    const { text, output } = await call({ dois: [PREPRINT_DOI] });
+
+    const detail =
+      'Unpaywall request failed: Fetch failed for https://api.unpaywall.org/…?…. Status: 422';
+    expect(output.unavailable).toEqual([
+      {
+        id: PREPRINT_DOI,
+        idType: 'doi',
+        reason: 'service-error',
+        triedTiers: [NO_PMC, EPMC_MISS, { tier: 'unpaywall', outcome: 'service-error', detail }],
+      },
+    ]);
+    expect(text).toContain(`unpaywall:service-error (${detail})`);
+    expect(text).not.toContain('UNPAYWALL_EMAIL');
   });
 });
 

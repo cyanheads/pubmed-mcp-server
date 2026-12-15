@@ -151,7 +151,7 @@ describe('UnpaywallService.resolve', () => {
     expect(result).toEqual({ kind: 'no-oa', reason: 'DOI unknown to Unpaywall' });
   });
 
-  it('returns `no-oa` when Unpaywall returns 422 for an invalid DOI format', async () => {
+  it('throws unpaywall_unreachable for a 422 whose error carries no body (#350)', async () => {
     mockFetchWithTimeout.mockRejectedValue(
       new McpError(JsonRpcErrorCode.ValidationError, 'Fetch failed for ...; Status: 422', {
         status: 422,
@@ -159,8 +159,11 @@ describe('UnpaywallService.resolve', () => {
     );
     const service = new UnpaywallService('oa@example.com', 20000);
 
-    const result = await service.resolve('10.0000/malformed');
-    expect(result).toEqual({ kind: 'no-oa', reason: 'Invalid DOI format' });
+    await expect(service.resolve('10.1000/example')).rejects.toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      message: 'Unpaywall request failed: Fetch failed for ...; Status: 422',
+      data: { reason: 'unpaywall_unreachable', doi: '10.1000/example' },
+    });
   });
 
   it('returns `no-oa` when the DOI is invalid shape', async () => {
@@ -328,9 +331,10 @@ describe('UnpaywallService.resolve', () => {
 
 /**
  * `resolve` over the framework's own `fetchWithTimeout` and a stubbed `fetch`, so the
- * errors it classifies are the ones the framework actually throws. A 422 is Unpaywall
- * refusing the DOI; a `ValidationError` from the redirect chain itself (a loop, or a
- * hop to a non-HTTP target) is a failed lookup, not an answer about the DOI.
+ * errors it classifies are the ones the framework actually throws. Only a 404 is an
+ * answer about the DOI. A 422 is Unpaywall refusing the configured address, or a failed
+ * lookup when its body doesn't say so (#350), and a `ValidationError` from the redirect
+ * chain itself (a loop, or a hop to a non-HTTP target) is a failed lookup too.
  */
 describe('UnpaywallService.resolve over fetchWithTimeout', () => {
   const DOI = '10.1000/example';
@@ -349,15 +353,163 @@ describe('UnpaywallService.resolve over fetchWithTimeout', () => {
     vi.unstubAllGlobals();
   });
 
-  it('returns `no-oa` for an HTTP 422', async () => {
+  /** The page Unpaywall answers a DOI it cannot place with, a malformed one included. */
+  const NOT_FOUND_PAGE =
+    '<!doctype html>\n<html lang=en>\n<title>404 Not Found</title>\n<h1>Not Found</h1>\n';
+
+  it('returns `no-oa` for the HTTP 404 page of an unknown or malformed DOI', async () => {
     fetchStub.mockResolvedValue(
-      new Response('{"message":"invalid doi"}', {
-        status: 422,
-        headers: { 'content-type': 'application/json' },
-      }),
+      new Response(NOT_FOUND_PAGE, { status: 404, headers: { 'content-type': 'text/html' } }),
     );
 
-    await expect(resolve()).resolves.toEqual({ kind: 'no-oa', reason: 'Invalid DOI format' });
+    await expect(resolve()).resolves.toEqual({ kind: 'no-oa', reason: 'DOI unknown to Unpaywall' });
+  });
+
+  describe('an HTTP 422 (#350)', () => {
+    /** A refusal laid out as Unpaywall sends it: indented JSON, `message` last. */
+    const refusal = (message: unknown, status = 422) =>
+      new Response(
+        `{\n    "HTTP_status_code": ${status},\n    "error": true,\n    "message": ${JSON.stringify(message)}\n}`,
+        { status, headers: { 'content-type': 'application/json' } },
+      );
+
+    /** The longest refusal Unpaywall sends: past the error-body capture, which elides its middle. */
+    const MANY_ADDRESSES =
+      "It looks like you're using many email addresses to call the API as part of the same product. Please use a single working address and observe the rate limit of 100,000 calls per day (https://unpaywall.org/products/api). If your use case doesn't fit within these limits, please consider the database snapshot (https://unpaywall.org/products/snapshot) or the data feed (https://unpaywall.org/products/data-feed) and help us keep the API available for free. Get in touch with us at support@unpaywall.org to see how we can help.";
+
+    const PLACEHOLDER =
+      'Please use your own email address in API calls. See http://unpaywall.org/products/api';
+
+    const LOG_LEVELS = ['debug', 'info', 'notice', 'warning', 'error'] as const;
+
+    it.each([
+      [
+        'a missing address',
+        'Email address required in API call, see http://unpaywall.org/products/api',
+      ],
+      ['a placeholder address', PLACEHOLDER],
+      ['one of too many addresses from this IP', MANY_ADDRESSES],
+      [
+        'an address over its request rate',
+        'Too many requests per second for this email address. Please email support@unpaywall.org so we can help.',
+      ],
+      ['an address, in other casing', 'EMAIL ADDRESS not accepted'],
+    ])('throws unpaywall_email_rejected when Unpaywall refuses %s', async (_label, message) => {
+      fetchStub.mockResolvedValue(refusal(message));
+
+      await expect(resolve()).rejects.toMatchObject({
+        code: JsonRpcErrorCode.ConfigurationError,
+        message:
+          'Unpaywall refused the address in UNPAYWALL_EMAIL (HTTP 422), so this DOI was not looked up. Only the server operator can fix it.',
+        data: { reason: 'unpaywall_email_rejected', doi: DOI },
+      });
+      expect(fetchStub).toHaveBeenCalledOnce();
+    });
+
+    it('recognizes the refusal whose captured body has its middle elided', async () => {
+      fetchStub.mockResolvedValue(refusal(MANY_ADDRESSES));
+
+      const error = await resolve().catch((e: unknown) => e);
+
+      expect(error).toMatchObject({ data: { reason: 'unpaywall_email_rejected' } });
+      const { body } = ((error as McpError).cause as McpError).data as { body: string };
+      expect(body).toMatch(/…\[92 bytes elided\]…/);
+    });
+
+    it.each([
+      ['an empty body', () => new Response('', { status: 422 })],
+      [
+        'a body that breaks off before it is read',
+        () =>
+          new Response(
+            new ReadableStream({
+              start: (controller) => controller.error(new TypeError('terminated')),
+            }),
+            { status: 422, headers: { 'content-type': 'application/json' } },
+          ),
+      ],
+      [
+        'an HTML page that mentions an email address',
+        () =>
+          new Response('<title>422</title><p>Send your email address to the site owner.</p>', {
+            status: 422,
+            headers: { 'content-type': 'text/html' },
+          }),
+      ],
+      ['a message about something else', () => refusal('Missing arguments')],
+      ['a message that is not text', () => refusal({ text: 'email address' })],
+      [
+        'the words in another field',
+        () => Response.json({ message: 'Blocked', contact: 'email address' }, { status: 422 }),
+      ],
+      ['JSON text', () => Response.json('email address', { status: 422 })],
+      ['a JSON array', () => Response.json(['email address'], { status: 422 })],
+      ['JSON null', () => Response.json(null, { status: 422 })],
+    ])('throws unpaywall_unreachable, naming only the status, for %s', async (_label, respond) => {
+      fetchStub.mockResolvedValue(respond());
+
+      await expect(resolve()).rejects.toMatchObject({
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        message:
+          'Unpaywall request failed: Fetch failed for https://api.unpaywall.org/…?…. Status: 422',
+        data: { reason: 'unpaywall_unreachable', doi: DOI },
+      });
+    });
+
+    it.each([400, 403, 429, 500])(
+      'throws unpaywall_unreachable for an HTTP %i that names an email address',
+      async (status) => {
+        fetchStub.mockResolvedValue(refusal(PLACEHOLDER, status));
+
+        await expect(resolve()).rejects.toMatchObject({
+          code: JsonRpcErrorCode.ServiceUnavailable,
+          data: { reason: 'unpaywall_unreachable', doi: DOI },
+        });
+      },
+    );
+
+    it('keeps the configured address out of the error, its cause chain, and every log record', async () => {
+      const spies = LOG_LEVELS.map((level) => vi.spyOn(logger, level));
+      try {
+        fetchStub.mockResolvedValue(refusal(PLACEHOLDER));
+
+        const error = await resolve().catch((e: unknown) => e);
+
+        expect(error).toMatchObject({ data: { reason: 'unpaywall_email_rejected' } });
+        const carried: unknown[] = [];
+        for (let e: unknown = error; e instanceof Error; e = e.cause) {
+          carried.push(e.name, e.message, e.stack, (e as McpError).data);
+        }
+        // The request carried the address; nothing that came of it does.
+        expect(String(fetchStub.mock.calls[0]?.[0])).toBe(LOOKUP_URL);
+        expect(carried.length).toBeGreaterThan(4);
+        const logged = spies.flatMap((spy) => spy.mock.calls);
+        expect(logged.length).toBeGreaterThan(0);
+        for (const text of [JSON.stringify(carried), JSON.stringify(logged)]) {
+          expect(text).not.toContain('oa@example.com');
+          expect(text).not.toContain('oa%40example.com');
+        }
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+    });
+
+    it('logs the refusal at error, and a 404 below it', async () => {
+      const errorSpy = vi.spyOn(logger, 'error');
+      try {
+        fetchStub.mockResolvedValueOnce(new Response(NOT_FOUND_PAGE, { status: 404 }));
+        await resolve();
+        expect(errorSpy).not.toHaveBeenCalled();
+
+        fetchStub.mockResolvedValueOnce(refusal(PLACEHOLDER));
+        await resolve().catch(() => undefined);
+        expect(errorSpy.mock.calls.map(([message]) => message)).toEqual([
+          'Fetch failed for https://api.unpaywall.org/…?… with status 422.',
+        ]);
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
   });
 
   it('fails as unpaywall_unreachable, not an invalid DOI, when the lookup redirects in a loop', async () => {

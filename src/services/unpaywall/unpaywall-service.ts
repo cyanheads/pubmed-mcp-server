@@ -6,7 +6,8 @@
  * leaves the fallback disabled.
  *
  * Philosophy: best-effort. Upstream 404s and non-OA DOIs return a `no-oa`
- * resolution; only genuine service failures (5xx, network, timeout) throw.
+ * resolution; a lookup that never happened throws, whether the service failed
+ * (5xx, network, timeout) or Unpaywall refused the configured address (422).
  *
  * Each request runs under `UNPAYWALL_TIMEOUT_MS`, or under the time the tool
  * call's deadline has left when that is shorter; a request the deadline cuts, or
@@ -14,7 +15,9 @@
  * @module src/services/unpaywall/unpaywall-service
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import {
+  configurationError,
   JsonRpcErrorCode,
   McpError,
   serializationError,
@@ -55,9 +58,11 @@ export class UnpaywallService {
   /**
    * Look up a DOI in Unpaywall. Returns a structured outcome — never throws
    * for a DOI that simply has no OA copy or that Unpaywall doesn't know.
-   * Throws `McpError(ServiceUnavailable)` only for network/server failures, and
-   * a Timeout with reason `unpaywall_deadline_exceeded` when `deadline` cuts the
-   * lookup or leaves no time to send it.
+   * Throws `McpError(ServiceUnavailable)` for network/server failures, a
+   * Timeout with reason `unpaywall_deadline_exceeded` when `deadline` cuts the
+   * lookup or leaves no time to send it, and a ConfigurationError with reason
+   * `unpaywall_email_rejected` when Unpaywall refuses the configured address,
+   * which it does for every DOI.
    */
   async resolve(
     doi: string,
@@ -74,29 +79,28 @@ export class UnpaywallService {
       additionalContext: { doi },
     });
 
-    // `fetchWithTimeout` throws on any non-2xx response, so the explicit
-    // `response.status === 404` / `=== 422` checks the API actually returns
-    // arrive as `McpError(NotFound)` / `McpError(ValidationError)` here, not as
-    // a response object. Translate those into the documented `no-oa` outcomes
-    // before falling back to the service-unavailable wrap. The 422 is matched by
-    // its status: `fetchWithTimeout` also throws `ValidationError` for a redirect
-    // chain it refuses (a loop, a hop off HTTP), a failed lookup that says nothing
-    // about the DOI.
+    // `fetchWithTimeout` throws on any non-2xx response, so a 404 arrives as
+    // `McpError(NotFound)` here, not as a response object. It is the one status
+    // that answers about the DOI: Unpaywall sends it for a DOI it doesn't know
+    // and for a malformed one alike. Every other failure is a lookup that never
+    // happened, a 422 included, and throws.
     let response: Response;
     try {
       response = await fetchWithTimeout(url, request.timeoutMs, ctx, {
         headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
-        expectedStatuses: [404, 422],
+        expectedStatuses: [404],
         ...(signal && { signal }),
       });
     } catch (error: unknown) {
-      if (error instanceof McpError) {
-        if (error.code === JsonRpcErrorCode.NotFound) {
-          return { kind: 'no-oa', reason: 'DOI unknown to Unpaywall' };
-        }
-        if (error.code === JsonRpcErrorCode.ValidationError && error.data?.status === 422) {
-          return { kind: 'no-oa', reason: 'Invalid DOI format' };
-        }
+      if (error instanceof McpError && error.code === JsonRpcErrorCode.NotFound) {
+        return { kind: 'no-oa', reason: 'DOI unknown to Unpaywall' };
+      }
+      if (isEmailRefusal(error)) {
+        throw configurationError(
+          'Unpaywall refused the address in UNPAYWALL_EMAIL (HTTP 422), so this DOI was not looked up. Only the server operator can fix it.',
+          { reason: 'unpaywall_email_rejected', doi: normalized },
+          { cause: error },
+        );
       }
       const msg = error instanceof Error ? error.message : String(error);
       throw (
@@ -336,6 +340,29 @@ export class UnpaywallService {
     if (hasPdfMagic(bytes)) return { kind: 'pdf', fetchedUrl, body: bytes };
 
     return { kind: 'html', fetchedUrl, body: new TextDecoder().decode(bytes) };
+  }
+}
+
+/** The JSON body of a 422 that refuses the request's `email`. */
+const EmailRefusalSchema = z.object({ message: z.string().regex(/email address/i) });
+
+/**
+ * Whether `error` is Unpaywall refusing the configured address. Unpaywall checks
+ * `email` before it reads the DOI and answers 422 for an address that is missing, a
+ * placeholder, or over a usage limit; each of its messages says "email address". A
+ * 422 with any other body says nothing about the address. (#350)
+ *
+ * Reads the body `fetchWithTimeout` captured on the error, 500 bytes at most. The one
+ * refusal longer than that loses the middle of its `message`, so it still parses.
+ */
+function isEmailRefusal(error: unknown): boolean {
+  if (!(error instanceof McpError) || error.data?.status !== 422) return false;
+  const { body } = error.data;
+  if (typeof body !== 'string') return false;
+  try {
+    return EmailRefusalSchema.safeParse(JSON.parse(body)).success;
+  } catch {
+    return false; // Not JSON: a proxy's page, an empty body, or a capture that failed.
   }
 }
 
