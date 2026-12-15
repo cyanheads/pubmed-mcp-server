@@ -106,7 +106,7 @@ import {
   normalizePmcid,
   normalizePmid,
   pmcidStringSchema,
-  pmidStringSchema,
+  pmidInputSchema,
 } from './_schemas.js';
 import {
   escapeMarkdownBlock,
@@ -1054,7 +1054,7 @@ const UnavailableReasonSchema = z
     'service-error',
   ])
   .describe(
-    "Why no full text was returned — the most specific signal any tier that answered reported. not-found: upstream returned no record for this ID. no-pmc-fallback-disabled: every tier was skipped (`triedTiers` is all `not-attempted`) — typically because EPMC (`EUROPEPMC_ENABLED`) and Unpaywall (`UNPAYWALL_EMAIL`) are not configured, or because the tool call's deadline left them no time; each tier's `detail` says which. no-epmc-fulltext: EPMC indexed the record but publishes no fullTextXML. no-body: the record was retrieved but carries front matter and abstract only, with no body sections — use `pubmed_fetch_articles` for the metadata. no-doi: the DOI lookup ran and this record has none, so Unpaywall could not be queried. doi-lookup-failed: the DOI lookup itself errored, so whether a DOI exists is unknown and Unpaywall was never reached — retry the request; unlike no-doi this is a transient failure, not a settled answer. no-oa: Unpaywall has no OA copy. fetch-failed: the OA copy did not download, or was larger than the 50 MiB read limit — the unpaywall tier `detail` says which. parse-failed: the OA copy downloaded, but extraction returned no text, failed, (HTML) ran past its 10 s deadline, or was stopped or never started because the tool call's deadline ran out — the unpaywall tier `detail` says which. service-error: upstream server failure (threw, timed out, or returned malformed data). A reason never means the chain ran to completion — read `unqueriedTiers` for tiers this deployment has not configured, and `triedTiers` for a tier the tool call's deadline left no time to run.",
+    "Why no full text was returned — the most specific signal any tier that answered reported. not-found: upstream returned no record for this ID. no-pmc-fallback-disabled: every tier was skipped (`triedTiers` is all `not-attempted`) — typically because EPMC (`EUROPEPMC_ENABLED`) and Unpaywall (`UNPAYWALL_EMAIL`) are not configured, or because the tool call's deadline left them no time; each tier's `detail` says which. no-epmc-fulltext: EPMC indexed the record but publishes no fullTextXML. no-body: the record was retrieved but carries front matter and abstract only, with no body sections — use `pubmed_fetch_articles` for the metadata. no-doi: the DOI lookup ran and this record has none, so Unpaywall could not be queried. doi-lookup-failed: the DOI lookup itself errored, so whether a DOI exists is unknown and Unpaywall was never reached; unlike no-doi this is not a settled answer — retry the request, unless the unpaywall tier `detail` shows NCBI refused it (such as HTTP 400), which a retry repeats. no-oa: Unpaywall has no OA copy. fetch-failed: the OA copy did not download, or was larger than the 50 MiB read limit — the unpaywall tier `detail` says which. parse-failed: the OA copy downloaded, but extraction returned no text, failed, (HTML) ran past its 10 s deadline, or was stopped or never started because the tool call's deadline ran out — the unpaywall tier `detail` says which. service-error: upstream server failure (threw, timed out, or returned malformed data), or Unpaywall refused the address the server operator set in `UNPAYWALL_EMAIL`, which it does for every DOI until the operator changes it — the tier `detail` says which. A reason never means the chain ran to completion — read `unqueriedTiers` for tiers this deployment has not configured, and `triedTiers` for a tier the tool call's deadline left no time to run.",
   );
 
 const UnqueriedTierSchema = z
@@ -1075,7 +1075,7 @@ const TierOutcomeSchema = z
     'service-error',
   ])
   .describe(
-    "Per-tier outcome. not-attempted: the tier did not run — it is not configured, it could not apply to this id, or the tool call's deadline left it no time; `detail` says which. miss: tier returned no record. no-fulltext: EPMC indexed the record but publishes no fullTextXML. no-body: the tier returned a record with front matter and abstract but no body sections, so the chain continued. no-doi: the DOI lookup ran and this record has none, so Unpaywall could not be queried. doi-lookup-failed: the DOI lookup itself errored, so whether a DOI exists is unknown and Unpaywall was never reached — retry the request. no-oa: Unpaywall reports no open-access copy. fetch-failed: the OA copy did not download, or was larger than the 50 MiB read limit — `detail` says which. parse-failed: the OA copy downloaded, but extraction returned no text, failed, (HTML) ran past its 10 s deadline, or was stopped or never started because the tool call's deadline ran out — `detail` says which. service-error: tier service threw. A tier whose upstream request the tool call's deadline cut reports its usual failure outcome, with the provider's `*_deadline_exceeded` reason leading `detail`.",
+    "Per-tier outcome. not-attempted: the tier did not run — it is not configured, it could not apply to this id, or the tool call's deadline left it no time; `detail` says which. miss: tier returned no record. no-fulltext: EPMC indexed the record but publishes no fullTextXML. no-body: the tier returned a record with front matter and abstract but no body sections, so the chain continued. no-doi: the DOI lookup ran and this record has none, so Unpaywall could not be queried. doi-lookup-failed: the DOI lookup itself errored, so whether a DOI exists is unknown and Unpaywall was never reached — retry the request, unless `detail` shows NCBI refused it (such as HTTP 400), which a retry repeats. no-oa: Unpaywall reports no open-access copy. fetch-failed: the OA copy did not download, or was larger than the 50 MiB read limit — `detail` says which. parse-failed: the OA copy downloaded, but extraction returned no text, failed, (HTML) ran past its 10 s deadline, or was stopped or never started because the tool call's deadline ran out — `detail` says which. service-error: tier service threw — an upstream failure, or Unpaywall refusing the address the server operator set in `UNPAYWALL_EMAIL`, which it does for every DOI until the operator changes it; `detail` says which. A tier whose upstream request the tool call's deadline cut reports its usual failure outcome, with the provider's `*_deadline_exceeded` reason leading `detail`.",
   );
 
 const TriedTierSchema = z
@@ -2115,7 +2115,7 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
           `PMC IDs to fetch (e.g. ["PMC9575052"]). Combinable with \`pmids\` and \`dois\` — up to ${MAX_IDENTIFIERS} distinct identifiers across the three; the first ${FETCH_LIMIT} are fetched per call, the rest returned in \`overLimit\`. PMC IDs with no retrievable full text fall through to Europe PMC, then to Unpaywall on the DOI the chain resolves for them.`,
         ),
       pmids: z
-        .array(pmidStringSchema)
+        .array(pmidInputSchema('Pass PMC IDs as pmcids and DOIs as dois.'))
         .min(1)
         .max(MAX_IDENTIFIERS)
         .optional()

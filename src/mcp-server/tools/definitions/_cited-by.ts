@@ -146,6 +146,8 @@ export interface CitedByAttempt {
   readonly message: string;
   readonly provider: 'icite' | 'ncbi';
   readonly reason: string;
+  /** Whether a later call can clear the failure. */
+  readonly retryable: boolean;
 }
 
 /** What one load of a `cited_by` list produced. */

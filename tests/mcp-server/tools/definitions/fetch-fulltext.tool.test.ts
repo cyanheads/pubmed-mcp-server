@@ -198,6 +198,30 @@ describe('fetchFulltextTool', () => {
       expect(message).toContain('13054692');
     });
 
+    it('routes a PMC ID or DOI in pmids, each element under its own path, on both surfaces (#355)', async () => {
+      const result = await runToolContract(fetchFulltextTool, {
+        pmids: ['PMC3531190', 'https://doi.org/10.1093/nar/gks1195', '23193287', 'PMID:123'],
+      });
+      const route = 'Pass PMC IDs as pmcids and DOIs as dois.';
+
+      expect(result.isError).toBe(true);
+      const { error } = result.structuredContent as { error: { code: number; message: string } };
+      expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+      for (const surface of [
+        error.message,
+        textBlocks(result.content as ContentBlock[])[0]?.text,
+      ]) {
+        expect(surface).toContain(
+          `pmids.0: This is a PMC ID, not a PMID: its digits are not the article's PMID. ${route}`,
+        );
+        expect(surface).toContain(`pmids.1: This is a DOI, not a PMID. ${route}`);
+        expect(surface).not.toContain('pmids.2');
+        expect(surface).toContain('pmids.3: PMID must be a numeric identifier');
+      }
+      expect(mockIdConvert).not.toHaveBeenCalled();
+      expect(mockEFetch).not.toHaveBeenCalled();
+    });
+
     it('rejects input naming no identifier as invalid params, before any upstream request (issues #46, #192)', async () => {
       const parsed = fetchFulltextTool.input.safeParse({});
       expect(parsed.success).toBe(false);
@@ -2482,6 +2506,16 @@ describe('fetchFulltextTool', () => {
       );
       expect(byId.get('1')?.reason).toBe('no-oa');
       expect(byId.get('2')?.reason).toBe('doi-lookup-failed');
+    });
+
+    it('describes doi-lookup-failed as worth a retry only when NCBI did not refuse the request', () => {
+      const entry = fetchFulltextTool.output.shape.unavailable.unwrap().element.shape;
+      for (const field of [entry.reason, entry.triedTiers.element.shape.outcome]) {
+        const [, sentence = ''] =
+          /doi-lookup-failed: (.*?which a retry repeats)\./.exec(field.description ?? '') ?? [];
+        expect(sentence).toContain('retry the request, unless');
+        expect(sentence).not.toContain('transient');
+      }
     });
 
     it('advertises doi-lookup-failed on both the reason and the tier-outcome enums', () => {
@@ -12161,6 +12195,10 @@ describe('fetchFulltextTool reference notices (issue #343)', () => {
       `<related-article related-article-type="corrected-article">This corrects "<ext-link ${XLINK} ext-link-type="pmcid" xlink:href="PMC7489668">Original</ext-link>".</related-article>` +
       '</article-meta></front><body><p>Body text.</p><sec sec-type="ref-list"><ref-list>' +
       '<ref id="R1"><label>[1]</label><mixed-citation><named-content content-type="citation-string">Yang L. Tranexamic acid protocol. Medicine. 2020 99:e22069.</named-content>' +
+      `<ext-link ${XLINK} ext-link-type="doi" xlink:href="10.1097/MD.0000000000022069"/>` +
+      `<ext-link ${XLINK} ext-link-type="pmcid" xlink:href="PMC7489668"/>` +
+      `<ext-link ${XLINK} ext-link-type="pmid" xlink:href="32925743"/>` +
+      `<ext-link ${XLINK} ext-link-type="google-scholar" xlink:href="journal=Medicine&amp;pmid=32925743&amp;"/>` +
       `<related-article ${XLINK} related-article-type="retraction-forward" ext-link-type="pmcid" xlink:href="PMC8830871"/>` +
       '</mixed-citation></ref></ref-list></sec></body></article>';
     mockEFetch.mockResolvedValue([{ 'pmc-articleset': [] }]);
@@ -12199,11 +12237,18 @@ describe('fetchFulltextTool reference notices (issue #343)', () => {
     if (epmcArticle?.source !== 'pmc') throw new Error('expected a pmc article');
     expect(epmcArticle.viaSource).toBe('europepmc');
     expect('notices' in epmcArticle).toBe(false);
-    expect(epmcArticle.references?.[0]?.notices).toStrictEqual([
-      { type: 'retraction-forward', pmcId: 'PMC8830871' },
+    const epmcCitation =
+      'Yang L. Tranexamic acid protocol. Medicine. 2020 99:e22069. DOI 10.1097/MD.0000000000022069 PMCID PMC7489668 PMID 32925743';
+    expect(epmcArticle.references).toStrictEqual([
+      {
+        id: 'R1',
+        label: '1',
+        citation: epmcCitation,
+        notices: [{ type: 'retraction-forward', pmcId: 'PMC8830871' }],
+      },
     ]);
     expect(textOf(epmcCall)).toContain(
-      '- [1 R1] Yang L. Tranexamic acid protocol. Medicine. 2020 99:e22069.\n  - **retraction-forward:** PMCID PMC8830871',
+      `- [1 R1] ${epmcCitation}\n  - **retraction-forward:** PMCID PMC8830871`,
     );
   });
 

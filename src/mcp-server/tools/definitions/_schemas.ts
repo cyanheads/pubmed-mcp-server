@@ -1,8 +1,8 @@
 /**
  * @fileoverview Shared Zod schemas reused across tool definitions, plus the
  * normalizers for the PMID and PMC ID forms {@link pmidStringSchema} and
- * {@link pmcidStringSchema} accept. The DOI schemas are built on the DOI rules
- * in `src/services/doi.ts`.
+ * {@link pmcidStringSchema} accept, and the rejection a PMID input gives a PMC
+ * ID or DOI. The DOI schemas are built on the DOI rules in `src/services/doi.ts`.
  * @module src/mcp-server/tools/definitions/_schemas
  */
 
@@ -10,19 +10,55 @@ import { z } from '@cyanheads/mcp-ts-core';
 import { isDoi, normalizeDoi } from '@/services/doi.js';
 import { EUROPEPMC_ALL_SOURCES } from '@/services/europe-pmc/types.js';
 
+const PMID_PATTERN = /^\d+$/;
+
 /**
- * Zod string schema for a single PubMed ID. Accepts only digit characters.
- * The message is intentionally actionable so callers can self-correct without
- * inspecting the regex — names the domain, shows an example, and lists the
- * common failure modes we've seen in the wild (whitespace, comma-joined IDs,
- * stray prefixes like "PMID:").
+ * Actionable without the regex: names the domain, shows an example, and lists
+ * the common failure modes (whitespace, comma-joined IDs, a stray "PMID:"). It
+ * never advises removing non-digits in general, which would turn a PMC ID into
+ * an unrelated PMID: `PMC3531190` is PMID 23193287, not 3531190. (#355)
  */
-export const pmidStringSchema = z
-  .string()
-  .regex(
-    /^\d+$/,
-    'PMID must be a numeric identifier (e.g. "13054692"). Remove any whitespace, commas, or non-digit characters — provide each PMID separately.',
-  );
+const PMID_ERROR =
+  'PMID must be a numeric identifier (e.g. "13054692"). Remove any whitespace, commas, or "PMID:" prefix — provide each PMID separately.';
+
+/**
+ * Zod string schema for a single PubMed ID: digits only. A tool input takes
+ * {@link pmidInputSchema}, which also tells a caller where a PMC ID or DOI goes.
+ */
+export const pmidStringSchema = z.string().regex(PMID_PATTERN, PMID_ERROR);
+
+const PMC_ID_SHAPE = /^PMC\d+$/i;
+
+/**
+ * The rejection for a PMC ID or a DOI — bare, a DOI link, or a `doi:` form —
+ * sent where a PMID belongs: what it is, then `route`, the calling tool's own
+ * sentence on where it goes instead. `undefined` for any other value. The DOI
+ * test is looser than `isDoi`, so a comma-packed pair still reads as DOIs. (#355)
+ */
+export function otherIdRejection(value: string, route: string): string | undefined {
+  if (PMC_ID_SHAPE.test(value)) {
+    return `This is a PMC ID, not a PMID: its digits are not the article's PMID. ${route}`;
+  }
+  const doi = normalizeDoi(value);
+  if (doi.startsWith('10.') && doi.includes('/')) return `This is a DOI, not a PMID. ${route}`;
+  return;
+}
+
+/**
+ * A PMID as a tool's schema accepts it: {@link pmidStringSchema}, advertised the
+ * same, with a PMC ID or DOI rejected by {@link otherIdRejection} and `route`.
+ */
+export const pmidInputSchema = (route: string) =>
+  z.string().regex(PMID_PATTERN, {
+    error: (issue) => otherIdRejection(String(issue.input), route) ?? PMID_ERROR,
+  });
+
+/**
+ * {@link pmidInputSchema}'s route for a tool that reads PMIDs and nothing else.
+ * `pubmed_convert_ids` answers only for articles in PMC, so a DOI has a second way.
+ */
+export const CONVERT_TO_PMID_ROUTE =
+  'Convert PMC IDs and DOIs to PMIDs with pubmed_convert_ids, or look up a DOI outside PMC with pubmed_search_articles.';
 
 /**
  * Canonical form of a PMID {@link pmidStringSchema} accepted: leading zeros

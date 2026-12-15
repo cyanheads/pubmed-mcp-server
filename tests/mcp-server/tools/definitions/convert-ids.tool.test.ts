@@ -8,7 +8,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { textBlocks } from '../../../_helpers.js';
+import { readCommonMark, textBlocks } from '../../../_helpers.js';
 
 const mockIdConvert = vi.fn();
 vi.mock('@/services/ncbi/ncbi-service.js', () => ({
@@ -346,6 +346,57 @@ describe('convertIdsTool', () => {
       expect(text).toMatch(/Recovery:/);
       expect(text).toMatch(/one identifier per/i);
       expect(mockIdConvert).not.toHaveBeenCalled();
+    });
+
+    describe('a PMC ID or DOI sent as idType "pmid" (#355)', () => {
+      const OTHER_ID_ROUTE =
+        'Submit PMC IDs with idType "pmcid" and DOIs with idType "doi", one type per call.';
+      const CONTRACT_RECOVERY =
+        'Submit one identifier per `ids` element, in the declared idType format; the same packed value will be rejected again.';
+
+      const rejected = async (ids: string[], idType: 'pmid' | 'pmcid' | 'doi') => {
+        mockIdConvert.mockClear();
+        const result = await runToolContract(convertIdsTool, { ids, idType });
+        expect(result.isError).toBe(true);
+        expect(mockIdConvert).not.toHaveBeenCalled();
+        const { error } = result.structuredContent as {
+          error: { code: number; message: string; data: { reason: string; recovery: unknown } };
+        };
+        expect(error.code).toBe(JsonRpcErrorCode.ValidationError);
+        expect(error.data.reason).toBe('malformed_id');
+        const text = textBlocks(result.content as ContentBlock[])
+          .map((b) => b.text)
+          .join('\n');
+        return { error, text };
+      };
+
+      it.each([
+        ['PMC3531190', "This is a PMC ID, not a PMID: its digits are not the article's PMID."],
+        ['https://doi.org/10.1093/nar/gks1195', 'This is a DOI, not a PMID.'],
+      ])('routes %s to its own idType in the message and the recovery hint', async (id, what) => {
+        const { error, text } = await rejected(['23193287', id], 'pmid');
+
+        expect(error.message).toBe(`Invalid pmid element "${id}". ${what} ${OTHER_ID_ROUTE}`);
+        expect(error.data.recovery).toEqual({ hint: OTHER_ID_ROUTE });
+        expect(text).toContain(`${what} ${OTHER_ID_ROUTE}`);
+        expect(text).not.toContain('in the declared idType format');
+      });
+
+      it.each([
+        ['pmid', 'PMID:123', 'PMID must be a numeric identifier'],
+        ['pmcid', '10.1093/nar/gks1195', 'PMC ID must be digits'],
+        ['doi', 'PMC3531190', 'DOI must start with "10."'],
+      ] as const)(
+        'keeps the %s message and the contract recovery for %s',
+        async (idType, id, message) => {
+          const { error, text } = await rejected([id], idType);
+
+          expect(error.message).toContain(`Invalid ${idType} element "${id}". ${message}`);
+          expect(error.data.recovery).toEqual({ hint: CONTRACT_RECOVERY });
+          expect(readCommonMark(text)).toContain(`Recovery: ${CONTRACT_RECOVERY}`);
+          expect(text).not.toContain(OTHER_ID_ROUTE);
+        },
+      );
     });
 
     it('declares malformed_id as a non-retryable validation error', () => {

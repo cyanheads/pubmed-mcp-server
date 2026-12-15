@@ -18,7 +18,7 @@ import { getNcbiService } from '@/services/ncbi/ncbi-service.js';
 import { parseArticleSet } from '@/services/ncbi/parsing/article-parser.js';
 import { conceptMeta, EDAM_DATA_FORMATTING, SCHEMA_CREATIVE_WORK } from './_concepts.js';
 import { NoticeLinkSchema, noticeLines } from './_notices.js';
-import { normalizePmid, pmidStringSchema } from './_schemas.js';
+import { CONVERT_TO_PMID_ROUTE, normalizePmid, pmidInputSchema } from './_schemas.js';
 import { escapeMarkdownBlock, escapeMarkdownInline, markdownCodeFence } from './_text.js';
 
 const CitationStyleEnum = z.enum(['apa', 'mla', 'bibtex', 'ris', 'vancouver']);
@@ -51,7 +51,11 @@ export const formatCitationsTool = tool('pubmed_format_citations', {
   inputAliases: { ids: 'pmids', styles: 'format', style: 'format', formats: 'format' },
 
   input: z.object({
-    pmids: z.array(pmidStringSchema).min(1).max(50).describe('PubMed IDs to cite'),
+    pmids: z
+      .array(pmidInputSchema(CONVERT_TO_PMID_ROUTE))
+      .min(1)
+      .max(50)
+      .describe('PubMed IDs to cite'),
     format: z
       .union(
         [

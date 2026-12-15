@@ -23,7 +23,7 @@ import {
   SCHEMA_SCHOLARLY_ARTICLE,
 } from './_concepts.js';
 import { noticeLines, noticeLinks } from './_notices.js';
-import { normalizePmid, pmidStringSchema } from './_schemas.js';
+import { normalizePmid, pmidInputSchema } from './_schemas.js';
 import {
   escapeMarkdownBlock,
   escapeMarkdownInline,
@@ -480,38 +480,6 @@ const DeferredSchema = z
 const OTHER_ID_ROUTE =
   'Convert PMC IDs and DOIs to PMIDs with pubmed_convert_ids, or pass them to pubmed_fetch_fulltext as pmcids or dois.';
 
-const PMC_ID_SHAPE = /^PMC\d+$/i;
-
-/**
- * The rejection for a `pmids` element shaped like a PMC ID or a DOI, or
- * `undefined` for any other value. The shared PMID message tells a caller to
- * remove non-digit characters, which turns `PMC3531190` into PMID 3531190, an
- * unrelated article (PMC3531190 is PMID 23193287).
- */
-function otherIdRejection(value: unknown): string | undefined {
-  if (typeof value !== 'string') return;
-  if (PMC_ID_SHAPE.test(value)) {
-    return `This is a PMC ID, not a PMID: its digits are not the article's PMID. ${OTHER_ID_ROUTE}`;
-  }
-  if (value.startsWith('10.') && value.includes('/')) {
-    return `This is a DOI, not a PMID. ${OTHER_ID_ROUTE}`;
-  }
-  return;
-}
-
-/**
- * A `pmids` element. Advertised exactly as {@link pmidStringSchema}, whose
- * message every value takes except a PMC ID or DOI, which is routed to the
- * tools that read one. `pmidStringSchema` itself stays as it is: the tools that
- * share it include `pubmed_convert_ids` and `pubmed_fetch_fulltext`, where that
- * route would be wrong.
- */
-const pmidElementSchema = z.string().regex(/^\d+$/, {
-  error: (issue) =>
-    otherIdRejection(issue.input) ??
-    pmidStringSchema.safeParse(issue.input).error?.issues[0]?.message,
-});
-
 /** PMIDs one `pubmed_fetch_articles` call accepts. */
 export const FETCH_ARTICLES_MAX_PMIDS = 200;
 
@@ -539,7 +507,7 @@ export const fetchArticlesTool = tool('pubmed_fetch_articles', {
 
   input: z.object({
     pmids: z
-      .array(pmidElementSchema)
+      .array(pmidInputSchema(OTHER_ID_ROUTE))
       .min(1)
       .max(FETCH_ARTICLES_MAX_PMIDS)
       .describe('PubMed IDs to fetch'),

@@ -4,6 +4,7 @@
  */
 
 import type { ContentBlock } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toJSONSchema } from 'zod/v4/core';
@@ -202,6 +203,27 @@ describe('formatCitationsTool', () => {
     expect(message).toMatch(/PMID/);
     expect(message).toMatch(/numeric/);
     expect(message).toContain('13054692');
+  });
+
+  it('routes a PMC ID or DOI in pmids, each element under its own path, on both surfaces (#355)', async () => {
+    const result = await runToolContract(formatCitationsTool, {
+      pmids: ['PMC3531190', 'https://doi.org/10.1093/nar/gks1195', '23193287', 'PMID:123'],
+    });
+    const route =
+      'Convert PMC IDs and DOIs to PMIDs with pubmed_convert_ids, or look up a DOI outside PMC with pubmed_search_articles.';
+
+    expect(result.isError).toBe(true);
+    const { error } = result.structuredContent as { error: { code: number; message: string } };
+    expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+    for (const surface of [error.message, textBlocks(result.content as ContentBlock[])[0]?.text]) {
+      expect(surface).toContain(
+        `pmids.0: This is a PMC ID, not a PMID: its digits are not the article's PMID. ${route}`,
+      );
+      expect(surface).toContain(`pmids.1: This is a DOI, not a PMID. ${route}`);
+      expect(surface).not.toContain('pmids.2');
+      expect(surface).toContain('pmids.3: PMID must be a numeric identifier');
+    }
+    expect(mockEFetch).not.toHaveBeenCalled();
   });
 
   it('returns structured empty result when no articles match (no throw)', async () => {

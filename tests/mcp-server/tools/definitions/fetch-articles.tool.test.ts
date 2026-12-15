@@ -2649,8 +2649,12 @@ describe('fetchArticlesTool pmids rejection for a PMC ID or DOI', () => {
     },
   );
 
-  it('names a DOI a DOI and routes it', () => {
-    expect(messageFor('10.1056/NEJMoa1911303')).toBe(
+  it.each([
+    '10.1056/NEJMoa1911303',
+    'https://doi.org/10.1056/NEJMoa1911303',
+    'doi:10.1056/NEJMoa1911303',
+  ])('names %s a DOI and routes it', (value) => {
+    expect(messageFor(value)).toBe(
       'This is a DOI, not a PMID. Convert PMC IDs and DOIs to PMIDs with pubmed_convert_ids, or pass them to pubmed_fetch_fulltext as pmcids or dois.',
     );
   });
@@ -2664,7 +2668,6 @@ describe('fetchArticlesTool pmids rejection for a PMC ID or DOI', () => {
     'PMC 3531190',
     'PMC3531190x',
     '10.1056',
-    'https://doi.org/10.1056/NEJMoa1911303',
   ])('keeps the shared PMID message for %j', (value) => {
     expect(messageFor(value)).toBe(sharedMessageFor(value));
     expect(messageFor(value)).toMatch(/^PMID must be a numeric identifier/);

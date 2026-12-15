@@ -7,7 +7,7 @@
  * @module tests/mcp-server/tools/definitions/fetch-citation-metrics.tool.test
  */
 
-import type { ContentBlock } from '@cyanheads/mcp-ts-core';
+import { type ContentBlock, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -81,6 +81,44 @@ describe('input schema', () => {
   it('rejects a PMID that is not digits', () => {
     expect(parse(['PMID:23456789'])).toBe(false);
     expect(parse(['23456789,1'])).toBe(false);
+  });
+
+  it('routes a PMC ID or DOI in pmids, each element under its own path, on both surfaces (#355)', async () => {
+    const result = await runToolContract(fetchCitationMetricsTool, {
+      pmids: ['PMC3531190', 'https://doi.org/10.1093/nar/gks1195', '23193287', 'PMID:123'],
+    });
+    const route =
+      'Convert PMC IDs and DOIs to PMIDs with pubmed_convert_ids, or look up a DOI outside PMC with pubmed_search_articles.';
+
+    expect(result.isError).toBe(true);
+    const { error } = result.structuredContent as { error: { code: number; message: string } };
+    expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+    for (const surface of [error.message, textBlocks(result.content as ContentBlock[])[0]?.text]) {
+      expect(surface).toContain(
+        `pmids.0: This is a PMC ID, not a PMID: its digits are not the article's PMID. ${route}`,
+      );
+      expect(surface).toContain(`pmids.1: This is a DOI, not a PMID. ${route}`);
+      expect(surface).not.toContain('pmids.2');
+      expect(surface).toContain('pmids.3: PMID must be a numeric identifier');
+    }
+  });
+});
+
+describe('output schema', () => {
+  it('describes apt by every value iCite reports, as an optional number (#359)', () => {
+    const { properties } = z.toJSONSchema(fetchCitationMetricsTool.output) as unknown as {
+      properties: {
+        records: { items: { properties: Record<string, unknown>; required: string[] } };
+      };
+    };
+    const record = properties.records.items;
+
+    expect(record.properties.apt).toStrictEqual({
+      type: 'number',
+      description:
+        "Approximate Potential to Translate: iCite's estimate of the likelihood that a clinical article will cite this one, reported as 0.05, 0.25, 0.5, 0.75, or 0.95.",
+    });
+    expect(record.required).not.toContain('apt');
   });
 });
 
@@ -527,6 +565,19 @@ describe('errors', () => {
       },
     });
     expect(text).toContain('Recovery: Retry after a brief delay; NIH iCite was unreachable.');
+  });
+
+  it('offers no retry on an HTTP 501, which iCite would answer again', async () => {
+    const fetchMock = stubIciteFetch(() => new Response('not implemented', { status: 501 }));
+    const { result, text } = await call(['23456789']);
+
+    expect(result.isError).toBe(true);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(result.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.ServiceUnavailable, data: { retryable: false, status: 501 } },
+    });
+    expect(text).toContain('not retryable');
+    expect(text).not.toMatch(/retry after/i);
   });
 
   it('fails as a non-retryable icite_unrequested_record when iCite answers with a PMID the call did not send', async () => {

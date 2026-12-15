@@ -17,6 +17,7 @@ import {
   doiStringSchema,
   normalizePmcid,
   normalizePmid,
+  otherIdRejection,
   pmcidStringSchema,
   pmidStringSchema,
 } from './_schemas.js';
@@ -45,6 +46,13 @@ const ID_ELEMENT_SCHEMAS = {
   pmcid: pmcidStringSchema,
   pmid: pmidStringSchema,
 } as const;
+
+/**
+ * Where a PMC ID or DOI submitted as `idType` "pmid" goes instead. One type per
+ * call, because a bare-digit PMID left in a "pmcid" batch reads as a PMC ID.
+ */
+const OTHER_ID_ROUTE =
+  'Submit PMC IDs with idType "pmcid" and DOIs with idType "doi", one type per call.';
 
 /** Cap the offending value echoed back so an oversized element can't bloat the error. */
 const MAX_ECHOED_ID_LENGTH = 120;
@@ -154,9 +162,13 @@ export const convertIdsTool = tool('pubmed_convert_ids', {
       const parsed = elementSchema.safeParse(sentForm(id, input.idType));
       if (parsed.success) continue;
       const shown = id.length > MAX_ECHOED_ID_LENGTH ? `${id.slice(0, MAX_ECHOED_ID_LENGTH)}…` : id;
+      const otherId = input.idType === 'pmid' ? otherIdRejection(id, OTHER_ID_ROUTE) : undefined;
+      // The contract's recovery asks for the declared idType's format, which for
+      // another kind of ID reads as advice to strip it to digits. (#355)
       throw ctx.fail(
         'malformed_id',
-        `Invalid ${input.idType} element "${shown}". ${parsed.error.issues[0]?.message}`,
+        `Invalid ${input.idType} element "${shown}". ${otherId ?? parsed.error.issues[0]?.message}`,
+        otherId ? { recovery: { hint: OTHER_ID_ROUTE } } : undefined,
       );
     }
 

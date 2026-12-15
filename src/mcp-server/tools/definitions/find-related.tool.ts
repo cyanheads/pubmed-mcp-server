@@ -46,12 +46,6 @@ import {
   shareDeadline,
   startCallDeadline,
 } from '@/services/call-deadline.js';
-import {
-  EUROPEPMC_SERVICE_ERRORS,
-  ICITE_SERVICE_ERRORS,
-  NCBI_SERVICE_ERRORS,
-  OPENALEX_SERVICE_ERRORS,
-} from '@/services/error-contracts.js';
 import { getEuropePmcService } from '@/services/europe-pmc/europe-pmc-service.js';
 import { getIciteService } from '@/services/icite/icite-service.js';
 import type { IciteCitedBy } from '@/services/icite/types.js';
@@ -75,7 +69,8 @@ import {
 import { conceptMeta, EDAM_DATA_RETRIEVAL, SCHEMA_SCHOLARLY_ARTICLE } from './_concepts.js';
 import { noticeLines } from './_notices.js';
 import { pageSizeCeiling, pageSizeClampNotice } from './_page-size.js';
-import { normalizePmid, pmidStringSchema } from './_schemas.js';
+import { retryableFailure } from './_retryable-failure.js';
+import { CONVERT_TO_PMID_ROUTE, normalizePmid, pmidInputSchema } from './_schemas.js';
 import { summaryRow, summaryRowSchema } from './_summary-row.js';
 import { escapeMarkdownInParagraph, escapeMarkdownLineStart } from './_text.js';
 
@@ -161,6 +156,8 @@ interface ProviderAttempt {
   message: string;
   provider: ProviderName;
   reason: string;
+  /** Whether a later call can clear the failure, or reach a provider the deadline never did. */
+  retryable: boolean;
 }
 
 /**
@@ -174,21 +171,6 @@ interface CoverageFailure {
   reason: string;
   retryable: boolean;
 }
-
-/**
- * Declared retryability per reason a provider can throw, from the service contracts:
- * the two coverage fallbacks — `europepmc_deadline_exceeded` and
- * `openalex_deadline_exceeded` among them, both retryable — and the two `cited_by`
- * sources, whose partial-answer notice offers a retry only when one can help.
- */
-const RETRYABLE_BY_REASON = new Map<string, boolean>(
-  [
-    ...NCBI_SERVICE_ERRORS,
-    ...ICITE_SERVICE_ERRORS,
-    ...EUROPEPMC_SERVICE_ERRORS,
-    ...OPENALEX_SERVICE_ERRORS,
-  ].map((entry) => [entry.reason, entry.retryable]),
-);
 
 /**
  * Throws when a fallback's step has no time left on the call's deadline, before its
@@ -287,12 +269,10 @@ async function iciteCitedBy(
  * offer when a later call can reach it.
  */
 function partialListNote(failed: ProviderName, served: ProviderName, err: unknown): string {
-  const { reason } = attemptFrom(failed, err);
+  const { reason, retryable } = attemptFrom(failed, err);
   const label = (provider: ProviderName) =>
     provider === 'ncbi' ? 'NCBI ELink' : PROVIDER_LABELS[provider];
-  const retry = retryableFailure(reason, err)
-    ? ' Retry after a brief delay for the merged list.'
-    : '';
+  const retry = retryable ? ' Retry after a brief delay for the merged list.' : '';
   return `${label(failed)} did not answer (${reason}); these citing articles are ${label(served)}'s alone and can miss ones ${label(failed)} lists.${retry}`;
 }
 
@@ -565,52 +545,25 @@ async function openAlexProvider(
   };
 }
 
-/**
- * Codes a later call can clear: the framework's transient set. Its `defaultIsTransient`
- * is not used, since it also refuses a pacer shed and a caller-side deadline, which
- * its own retry loop must not repeat but a later call can.
- */
-const RETRYABLE_CODES = new Set<JsonRpcErrorCode>([
-  JsonRpcErrorCode.ServiceUnavailable,
-  JsonRpcErrorCode.Timeout,
-  JsonRpcErrorCode.RateLimited,
-]);
-
-/**
- * Whether a later call can clear a provider failure recorded under `reason`: the
- * retryability its service contract declares, or, with no declared reason, whether
- * its code is one a later call can clear and the error does not say otherwise
- * (`data.retryable: false`); any other code — a redirect chain `fetchWithTimeout`
- * refused, a rejected request — would only repeat. A failure that is not an
- * `McpError` is treated as transient.
- */
-function retryableFailure(reason: string, err: unknown): boolean {
-  return (
-    RETRYABLE_BY_REASON.get(reason) ??
-    (err instanceof McpError
-      ? err.data?.retryable !== false && RETRYABLE_CODES.has(err.code)
-      : true)
-  );
-}
-
-/**
- * Record a coverage-fallback failure with its declared reason. A provider off by
- * configuration never recovers on retry; one the deadline never reached is reached
- * by a new call, which starts a deadline of its own; any other failure is as
- * retryable as {@link retryableFailure} finds it.
- */
+/** Record a coverage-fallback failure as {@link attemptFrom} finds it, its message left out. */
 function coverageFailureFrom(provider: 'europepmc' | 'openalex', err: unknown): CoverageFailure {
-  const { reason } = attemptFrom(provider, err);
-  if (reason === PROVIDER_DISABLED) return { provider, reason, retryable: false };
-  if (reason === NOT_REACHED) return { provider, reason, retryable: true };
-  return { provider, reason, retryable: retryableFailure(reason, err) };
+  const { reason, retryable } = attemptFrom(provider, err);
+  return { provider, reason, retryable };
 }
 
-/** "A", "A or B", "A, B, or C" — the providers a notice may claim answered. */
-function joinWithOr(labels: readonly string[]): string {
+/** "A", "A or B", "A, B, or C", the last two joined by `conjunction`. */
+function joinLabels(labels: readonly string[], conjunction: 'and' | 'or'): string {
   if (labels.length <= 1) return labels[0] ?? '';
-  if (labels.length === 2) return `${labels[0]} or ${labels[1]}`;
-  return `${labels.slice(0, -1).join(', ')}, or ${labels[labels.length - 1]}`;
+  if (labels.length === 2) return `${labels[0]} ${conjunction} ${labels[1]}`;
+  return `${labels.slice(0, -1).join(', ')}, ${conjunction} ${labels[labels.length - 1]}`;
+}
+
+/** The entries' providers as a notice or hint lists them: `NCBI, NIH iCite, and OpenAlex`. */
+function listProviders(entries: readonly { provider: ProviderName }[]): string {
+  return joinLabels(
+    entries.map((e) => PROVIDER_LABELS[e.provider]),
+    'and',
+  );
 }
 
 /** One provider outcome per entry: `Europe PMC (provider_disabled), OpenAlex (openalex_unreachable)`. */
@@ -637,11 +590,9 @@ function summarizeCoverageFailures(failures: readonly CoverageFailure[]): string
  * brings back. Empty when every entry is a transient failure.
  */
 function disabledClause(entries: readonly { provider: ProviderName; reason: string }[]): string {
-  const disabled = entries
-    .filter((e) => e.reason === PROVIDER_DISABLED)
-    .map((e) => PROVIDER_LABELS[e.provider]);
+  const disabled = entries.filter((e) => e.reason === PROVIDER_DISABLED);
   if (disabled.length === 0) return '';
-  return ` ${disabled.join(' and ')} ${disabled.length > 1 ? 'are' : 'is'} turned off by server configuration and will not recover on retry.`;
+  return ` ${listProviders(disabled)} ${disabled.length > 1 ? 'are' : 'is'} turned off by server configuration and will not recover on retry.`;
 }
 
 /** Whether an outcome is a provider the deadline never reached, as opposed to one that ran. */
@@ -656,9 +607,9 @@ function wasNotReached(entry: { reason: string }): boolean {
 function notReachedSentence(
   entries: readonly { provider: ProviderName; reason: string }[],
 ): string {
-  const skipped = entries.filter(wasNotReached).map((e) => PROVIDER_LABELS[e.provider]);
+  const skipped = entries.filter(wasNotReached);
   if (skipped.length === 0) return '';
-  return `${skipped.join(' and ')} ${skipped.length > 1 ? 'were' : 'was'} not reached: ${notReachedReason(skipped.length)}`;
+  return `${listProviders(skipped)} ${skipped.length > 1 ? 'were' : 'was'} not reached: ${notReachedReason(skipped.length)}`;
 }
 
 /**
@@ -672,7 +623,7 @@ function retryClause(failed: readonly CoverageFailure[]): string {
   if (retryable.length === failed.length) {
     return ' Retry after a brief delay to complete the coverage check.';
   }
-  return ` Retry after a brief delay to check ${retryable.map((f) => PROVIDER_LABELS[f.provider]).join(' and ')}.`;
+  return ` Retry after a brief delay to check ${listProviders(retryable)}.`;
 }
 
 /**
@@ -699,9 +650,11 @@ function describeError(err: unknown): string {
 
 /**
  * Record a provider failure with the declared service-contract reason it
- * carries — or, without one, a label for its code — so the aggregate error names
- * each origin's own failure mode instead of collapsing the chain into one
- * opaque message.
+ * carries — or, without one, a label for its code — and whether a later call can
+ * clear it, so the aggregate error names each origin's own failure mode instead of
+ * collapsing the chain into one opaque message. A provider off by configuration
+ * never recovers on retry; one the deadline never reached is reached by a new call,
+ * which starts a deadline of its own.
  */
 function attemptFrom<P extends ProviderName>(
   provider: P,
@@ -713,21 +666,36 @@ function attemptFrom<P extends ProviderName>(
         REASON_BY_CODE.get(err.code) ??
         UNCLASSIFIED_ERROR)
       : UNCLASSIFIED_ERROR;
-  return { provider, reason, message: describeError(err) };
+  return { provider, reason, retryable: retryableFailure(err), message: describeError(err) };
 }
 
 /**
  * Recovery hint for a fully failed chain. Names only the providers actually
  * attempted and their observed outcomes — never another origin's health —
  * separates a configuration-disabled provider, which no retry brings back, from
- * the transient failures worth retrying, and names a provider the deadline never
- * reached in a sentence of its own rather than among the failures. NCBI always
- * runs, so the attempted list is never empty.
+ * the failures {@link retryAdvice} speaks to, and names a provider the deadline
+ * never reached in a sentence of its own rather than among the failures. NCBI
+ * always runs, so the attempted list is never empty.
  */
 function allProvidersFailedHint(attempts: readonly ProviderAttempt[]): string {
   const ran = attempts.filter((a) => !wasNotReached(a));
   const skipped = notReachedSentence(attempts);
-  return `Providers attempted: ${summarizeOutcomes(ran)}. Retry the transient failures after a brief delay.${disabledClause(ran)}${skipped && ` ${skipped}`}`;
+  return `Providers attempted: ${summarizeOutcomes(ran)}. ${retryAdvice(attempts)}${disabledClause(ran)}${skipped && ` ${skipped}`}`;
+}
+
+/**
+ * What calling again can do for a fully failed chain: nothing, reach only the
+ * providers it names, or reach every one. A provider turned off by configuration
+ * has {@link disabledClause} to itself, so it is never named here. (#351)
+ */
+function retryAdvice(attempts: readonly ProviderAttempt[]): string {
+  const reachable = attempts.filter((a) => a.retryable);
+  if (reachable.length === 0) {
+    return 'None of these failures is transient, so calling again now will fail the same way.';
+  }
+  const permanent = attempts.filter((a) => !a.retryable && a.reason !== PROVIDER_DISABLED);
+  if (permanent.length === 0) return 'Retry the transient failures after a brief delay.';
+  return `Retry after a brief delay to reach ${listProviders(reachable)}; ${listProviders(permanent)} will fail the same way.`;
 }
 
 // ─── Tool Definition ─────────────────────────────────────────────────────────
@@ -752,7 +720,7 @@ export const findRelatedTool = tool('pubmed_find_related', {
       code: JsonRpcErrorCode.ServiceUnavailable,
       when: "Every provider eligible for the requested relationship failed, or was not asked because the call's deadline ran out first; none answered.",
       recovery:
-        "Read data.attempted for each provider outcome, then retry the transient failures after a brief delay; an entry marked provider_disabled is turned off by server configuration and will not recover, and one marked not_reached was never asked because the call's deadline ran out before it.",
+        "Read data.attempted for each provider outcome, and retry after a brief delay only when an entry's `retryable` is true; an entry marked provider_disabled is turned off by server configuration and will not recover, and one marked not_reached was never asked because the call's deadline ran out before it.",
       retryable: true,
     },
   ] as const,
@@ -763,7 +731,7 @@ export const findRelatedTool = tool('pubmed_find_related', {
   inputAliases: { limit: 'maxResults', pageSize: 'maxResults', relation: 'relationship' },
 
   input: z.object({
-    pmid: pmidStringSchema.describe('Source PubMed ID'),
+    pmid: pmidInputSchema(CONVERT_TO_PMID_ROUTE).describe('Source PubMed ID'),
     relationship: z
       .enum(['similar', 'cited_by', 'references'])
       .default('similar')
@@ -1028,6 +996,7 @@ export const findRelatedTool = tool('pubmed_find_related', {
           sourcePmid: input.pmid,
           relationship: input.relationship,
           attempted: attempts,
+          retryable: attempts.some((a) => a.retryable),
           recovery: { hint: allProvidersFailedHint(attempts) },
         },
       );
@@ -1149,7 +1118,10 @@ export const findRelatedTool = tool('pubmed_find_related', {
           ctx.enrich({ source: 'ncbi' });
           if (coverageFailures.length > 0) ctx.enrich({ coverageFailures });
           const sourcePmcId = sourceSummary.pmcId;
-          const checked = joinWithOr(coverageChecked.map((p) => PROVIDER_LABELS[p]));
+          const checked = joinLabels(
+            coverageChecked.map((p) => PROVIDER_LABELS[p]),
+            'or',
+          );
           const noReferences = sourcePmcId
             ? `No reference list found for PMID ${input.pmid} (PMCID ${sourcePmcId}) via ${checked}.`
             : `No reference list available for PMID ${input.pmid} via ${checked}. Use pubmed_fetch_articles to inspect the article record, or try relationship: "similar" / "cited_by".`;
@@ -1303,7 +1275,9 @@ export const findRelatedTool = tool('pubmed_find_related', {
           err: describeError(err),
         });
         notices.push(
-          'Article metadata is temporarily unavailable (NCBI eSummary did not respond); returning related PMIDs only. Retry for full metadata, or use pubmed_fetch_articles.',
+          retryableFailure(err)
+            ? 'Article metadata is temporarily unavailable (NCBI eSummary did not respond); returning related PMIDs only. Retry for full metadata, or use pubmed_fetch_articles.'
+            : 'Article metadata is unavailable (NCBI eSummary failed); returning related PMIDs only. Try pubmed_fetch_articles for full metadata.',
         );
       }
     }

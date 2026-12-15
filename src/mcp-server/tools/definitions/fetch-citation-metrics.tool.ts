@@ -20,7 +20,7 @@ import {
   EDAM_PUBMED_ID,
   SCHEMA_SCHOLARLY_ARTICLE,
 } from './_concepts.js';
-import { normalizePmid, pmidStringSchema } from './_schemas.js';
+import { CONVERT_TO_PMID_ROUTE, normalizePmid, pmidInputSchema } from './_schemas.js';
 import { escapeMarkdownInParagraph } from './_text.js';
 
 /** Distinct PMIDs one call fetches; the rest are returned unfetched in `overLimit`. */
@@ -102,7 +102,7 @@ const MetricsRecordSchema = z
       .number()
       .optional()
       .describe(
-        "Approximate Potential to Translate: iCite's estimate of the likelihood that a clinical article will cite this one, reported as 0.05, 0.25, 0.75, or 0.95.",
+        "Approximate Potential to Translate: iCite's estimate of the likelihood that a clinical article will cite this one, reported as 0.05, 0.25, 0.5, 0.75, or 0.95.",
       ),
     human: z
       .number()
@@ -168,7 +168,7 @@ export const fetchCitationMetricsTool = tool('pubmed_fetch_citation_metrics', {
 
   input: z.object({
     pmids: z
-      .array(pmidStringSchema)
+      .array(pmidInputSchema(CONVERT_TO_PMID_ROUTE))
       .min(1)
       .max(MAX_PMIDS)
       .describe(

@@ -1,12 +1,14 @@
 /**
  * @fileoverview Tests for the identifier schemas and normalizers shared by the
- * tool definitions: the PMID and PMC ID normalizers (#161, #170, #329), the DOI
- * schema the DOI-taking tools validate with, and the DOI link and `doi:` reading
+ * tool definitions: the PMID and PMC ID normalizers (#161, #170, #329), the
+ * rejection a PMID input gives a PMC ID or DOI (#355), the DOI schema the
+ * DOI-taking tools validate with, and the DOI link and `doi:` reading
  * (`normalizeDoi`, from `src/services/doi.ts`) that `doiInputSchema` applies
  * before it (#299).
  * @module tests/mcp-server/tools/definitions/_schemas.test
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -152,6 +154,125 @@ describe('normalizePmid', () => {
         expect(schemas.normalizePmid(normalized)).toBe(normalized);
       }),
       { seed: 161 },
+    );
+  });
+});
+
+describe('a PMC ID or DOI sent to a PMID input (#355)', () => {
+  const ROUTE = 'Take it to the other tool.';
+  const PMC_ID_MESSAGE =
+    "This is a PMC ID, not a PMID: its digits are not the article's PMID. Take it to the other tool.";
+  const DOI_AS_PMID_MESSAGE = 'This is a DOI, not a PMID. Take it to the other tool.';
+  const PMID_MESSAGE =
+    'PMID must be a numeric identifier (e.g. "13054692"). Remove any whitespace, commas, or "PMID:" prefix — provide each PMID separately.';
+
+  const messageFor = (value: unknown) =>
+    schemas.pmidInputSchema(ROUTE).safeParse(value).error?.issues[0]?.message;
+
+  it.each([
+    ['PMC3531190', PMC_ID_MESSAGE],
+    ['pmc3531190', PMC_ID_MESSAGE],
+    ['Pmc3531190', PMC_ID_MESSAGE],
+    ['PMC0003531190', PMC_ID_MESSAGE],
+    ['10.1093/nar/gks1195', DOI_AS_PMID_MESSAGE],
+    ['https://doi.org/10.1093/nar/gks1195', DOI_AS_PMID_MESSAGE],
+    ['http://dx.doi.org/10.1093/nar/gks1195', DOI_AS_PMID_MESSAGE],
+    ['https://doi.org/10.1093%2Fnar%2Fgks1195?utm_source=x', DOI_AS_PMID_MESSAGE],
+    ['doi:10.1093/nar/gks1195', DOI_AS_PMID_MESSAGE],
+    ['DOI: 10.1093/nar/gks1195', DOI_AS_PMID_MESSAGE],
+    // No DOI the DOI inputs accept, but DOIs all the same: their rejection says how to send them.
+    ['10.1093/nar/gks1195,10.1056/NEJMoa1911303', DOI_AS_PMID_MESSAGE],
+    ['10.1093/nar/gks1195 ', DOI_AS_PMID_MESSAGE],
+  ])('names %j for what it is and ends in the route', (value, message) => {
+    expect(schemas.otherIdRejection(value, ROUTE)).toBe(message);
+    expect(messageFor(value)).toBe(message);
+  });
+
+  it.each([
+    'abc',
+    '',
+    '13054692 ',
+    '13054692,20502474',
+    'PMID:123',
+    'PMID: 13054692',
+    'https://pubmed.ncbi.nlm.nih.gov/13054692/',
+    'PMC',
+    'PMC 3531190',
+    'PMC3531190x',
+    'PMC3531190.1',
+    'PMC3531190\n',
+    'PMCID: PMC3531190',
+    'https://pmc.ncbi.nlm.nih.gov/articles/PMC3531190/',
+    'PMC3531190,PMC3531191',
+    '10.1056',
+    '1.10/x',
+    'doi:10.1056',
+    'https://example.org/10.1093/nar/gks1195',
+  ])('gives %j the plain PMID message, which never advises stripping to the digits', (value) => {
+    expect(schemas.otherIdRejection(value, ROUTE)).toBeUndefined();
+    expect(messageFor(value)).toBe(PMID_MESSAGE);
+    expect(schemas.pmidStringSchema.safeParse(value).error?.issues[0]?.message).toBe(PMID_MESSAGE);
+  });
+
+  it.each(['23193287', '00023193287', '0', '3531190'])('accepts %s as sent', (value) => {
+    expect(schemas.pmidInputSchema(ROUTE).safeParse(value)).toEqual({ success: true, data: value });
+  });
+
+  it('judges each array element by its own shape, under its own path', () => {
+    const result = z
+      .array(schemas.pmidInputSchema(ROUTE))
+      .safeParse(['PMC3531190', 'https://doi.org/10.1093/nar/gks1195', '23193287', 'PMID:123']);
+
+    expect(result.error?.issues.map(({ path, message }) => [path, message])).toEqual([
+      [[0], PMC_ID_MESSAGE],
+      [[1], DOI_AS_PMID_MESSAGE],
+      [[3], PMID_MESSAGE],
+    ]);
+  });
+
+  it('leaves a value that is no string to the type check', () => {
+    const result = schemas.pmidInputSchema(ROUTE).safeParse(null);
+    expect(result.error?.issues.map(({ code }) => code)).toEqual(['invalid_type']);
+  });
+
+  it('is advertised as the plain PMID pattern, with no trace of the route', () => {
+    const target = { target: 'draft-2020-12' } as const;
+    const advertised = {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      type: 'string',
+      pattern: '^\\d+$',
+    };
+    expect(schemas.pmidInputSchema(ROUTE)['~standard'].jsonSchema.input(target)).toStrictEqual(
+      advertised,
+    );
+    expect(schemas.pmidStringSchema['~standard'].jsonSchema.input(target)).toStrictEqual(
+      advertised,
+    );
+  });
+
+  describe('linear time on caller-sized input', () => {
+    it.each<[string, (n: number) => string, string | undefined]>([
+      ['a PMC ID', (n) => `PMC${'1'.repeat(n)}`, PMC_ID_MESSAGE],
+      ['a PMC ID with a tail', (n) => `PMC${'1'.repeat(n)}x`, PMID_MESSAGE],
+      ['a digit run with a tail', (n) => `${'1'.repeat(n)}x`, PMID_MESSAGE],
+      ['a DOI', (n) => `10.${'/'.repeat(n)}`, DOI_AS_PMID_MESSAGE],
+      [
+        'an encoded DOI link',
+        (n) => `https://doi.org/10.1/${'%2F'.repeat(n / 3)}`,
+        DOI_AS_PMID_MESSAGE,
+      ],
+      ['a DOI link that names none', (n) => `https://doi.org/${'/'.repeat(n)} `, PMID_MESSAGE],
+      ['a doi: form', (n) => `doi:${' '.repeat(n)}10.1/x`, DOI_AS_PMID_MESSAGE],
+      ['a doi: form that names none', (n) => `doi:${' '.repeat(n)}`, PMID_MESSAGE],
+      ['one long line ending in a break', (n) => `doi:10.${'/x'.repeat(n / 2)}\ny`, PMID_MESSAGE],
+      ['line breaks throughout', (n) => `doi:${'  \r\n'.repeat(n / 4)}`, PMID_MESSAGE],
+    ])(
+      'stays linear (%s)',
+      (_label, build, message) => {
+        // Zod builds an issue's message when it is read, so the timed call reads it.
+        expectLinear(build, messageFor, message);
+      },
+      0,
     );
   });
 });

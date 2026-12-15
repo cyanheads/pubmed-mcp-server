@@ -181,7 +181,7 @@ const aDeadline = expect.objectContaining({
 
 /** Structured payload the `all_providers_failed` contract entry carries. */
 interface AllProvidersFailedData {
-  attempted: Array<{ provider: string; reason: string; message: string }>;
+  attempted: Array<{ provider: string; reason: string; retryable: boolean; message: string }>;
   reason: string;
   recovery?: { hint: string };
   relationship: string;
@@ -241,6 +241,32 @@ describe('findRelatedTool', () => {
     expect(message).toMatch(/PMID/);
     expect(message).toMatch(/numeric/);
     expect(message).toContain('13054692');
+  });
+
+  it('names a PMC ID or DOI for what it is and routes it, on both surfaces (#355)', async () => {
+    const rejected = async (pmid: string) => {
+      const result = await runToolContract(findRelatedTool, { pmid });
+      expect(result.isError).toBe(true);
+      const { error } = result.structuredContent as { error: { code: number; message: string } };
+      expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+      return [error.message, textBlocks(result.content as ContentBlock[])[0]?.text ?? ''];
+    };
+    const route =
+      'Convert PMC IDs and DOIs to PMIDs with pubmed_convert_ids, or look up a DOI outside PMC with pubmed_search_articles.';
+
+    for (const surface of await rejected('PMC3531190')) {
+      expect(surface).toContain(
+        `pmid: This is a PMC ID, not a PMID: its digits are not the article's PMID. ${route}`,
+      );
+    }
+    for (const surface of await rejected('doi:10.1093/nar/gks1195')) {
+      expect(surface).toContain(`pmid: This is a DOI, not a PMID. ${route}`);
+    }
+    for (const surface of await rejected('PMID:123')) {
+      expect(surface).toContain('pmid: PMID must be a numeric identifier');
+      expect(surface).not.toContain('pubmed_convert_ids');
+    }
+    expect(mockELink).not.toHaveBeenCalled();
   });
 
   // ── Offset pagination (#36) ────────────────────────────────────────────────
@@ -511,9 +537,14 @@ describe('findRelatedTool', () => {
     expect(data.relationship).toBe('cited_by');
     // Every eligible provider is named with its own declared failure reason.
     expect(data.attempted).toEqual([
-      { provider: 'ncbi', reason: 'ncbi_unreachable', message: 'NCBI down' },
-      { provider: 'europepmc', reason: 'europepmc_unreachable', message: 'EPMC down' },
-      { provider: 'openalex', reason: 'openalex_unreachable', message: 'OA down' },
+      { provider: 'ncbi', reason: 'ncbi_unreachable', retryable: true, message: 'NCBI down' },
+      {
+        provider: 'europepmc',
+        reason: 'europepmc_unreachable',
+        retryable: true,
+        message: 'EPMC down',
+      },
+      { provider: 'openalex', reason: 'openalex_unreachable', retryable: true, message: 'OA down' },
     ]);
     expect(data.recovery?.hint).toContain('Retry');
     // No provider's health is asserted — only the outcomes actually observed.
@@ -557,6 +588,7 @@ describe('findRelatedTool', () => {
       expect(failureData(error).attempted[0]).toEqual({
         provider: 'ncbi',
         reason: 'ncbi_unreachable',
+        retryable: true,
         message:
           'NCBI request failed: Malformed_HTTP_Response fetching "https://eutils.ncbi.nlm.nih.gov/…?…"',
       });
@@ -730,8 +762,18 @@ describe('findRelatedTool', () => {
 
     const data = failureData(error);
     expect(data.attempted).toEqual([
-      { provider: 'ncbi', reason: 'unclassified_error', message: 'socket hang up' },
-      { provider: 'openalex', reason: 'unclassified_error', message: 'socket hang up' },
+      {
+        provider: 'ncbi',
+        reason: 'unclassified_error',
+        retryable: true,
+        message: 'socket hang up',
+      },
+      {
+        provider: 'openalex',
+        reason: 'unclassified_error',
+        retryable: true,
+        message: 'socket hang up',
+      },
     ]);
   });
 
@@ -1594,10 +1636,25 @@ describe('findRelatedTool', () => {
           const error = await rejection(input, ctx);
 
           expect(failureData(error).attempted).toEqual([
-            { provider: 'ncbi', reason: 'ncbi_timed_out', message: 'NCBI timed out' },
-            { provider: 'europepmc', reason, message: expect.stringContaining('Status: ') },
+            {
+              provider: 'ncbi',
+              reason: 'ncbi_timed_out',
+              retryable: true,
+              message: 'NCBI timed out',
+            },
+            {
+              provider: 'europepmc',
+              reason,
+              retryable: true,
+              message: expect.stringContaining('Status: '),
+            },
             // A reason-less Timeout is named by its code.
-            { provider: 'openalex', reason: 'timed_out', message: 'OA timed out' },
+            {
+              provider: 'openalex',
+              reason: 'timed_out',
+              retryable: true,
+              message: 'OA timed out',
+            },
           ]);
           expect(failureData(error).recovery?.hint).toContain(
             `NCBI (ncbi_timed_out), Europe PMC (${reason}), OpenAlex (timed_out)`,
@@ -1911,8 +1968,8 @@ describe('findRelatedTool', () => {
       const error = await rejection(input, ctx);
 
       expect(failureData(error).attempted).toEqual([
-        { provider: 'ncbi', reason: 'rate_limited', message: 'NCBI 429' },
-        { provider: 'openalex', reason: 'timed_out', message: 'OA timed out' },
+        { provider: 'ncbi', reason: 'rate_limited', retryable: true, message: 'NCBI 429' },
+        { provider: 'openalex', reason: 'timed_out', retryable: true, message: 'OA timed out' },
       ]);
       expect(failureData(error).recovery?.hint).toContain(
         'NCBI (rate_limited), OpenAlex (timed_out)',
@@ -3930,6 +3987,7 @@ describe('findRelatedTool call deadline (issue #310)', () => {
           expected.map(([provider, reason, ms]) => ({
             provider,
             reason,
+            retryable: true,
             message: `deadline (${ms}ms) exceeded`,
           })),
         );
@@ -3998,16 +4056,19 @@ describe('findRelatedTool call deadline (issue #310)', () => {
         {
           provider: 'ncbi',
           reason: 'ncbi_deadline_exceeded',
+          retryable: true,
           message: 'NCBI request deadline (25000ms) exceeded',
         },
         {
           provider: 'europepmc',
           reason: 'not_reached',
+          retryable: true,
           message: `Europe PMC was not reached: ${NOT_REACHED_ONE}`,
         },
         {
           provider: 'openalex',
           reason: 'not_reached',
+          retryable: true,
           message: `OpenAlex was not reached: ${NOT_REACHED_ONE}`,
         },
       ]);
@@ -4122,11 +4183,13 @@ describe('findRelatedTool call deadline (issue #310)', () => {
           {
             provider: 'europepmc',
             reason: 'provider_disabled',
+            retryable: false,
             message: 'Europe PMC is turned off by server configuration.',
           },
           {
             provider: 'openalex',
             reason: 'not_reached',
+            retryable: true,
             message: `OpenAlex was not reached: ${NOT_REACHED_ONE}`,
           },
         ],
@@ -4138,11 +4201,13 @@ describe('findRelatedTool call deadline (issue #310)', () => {
           {
             provider: 'europepmc',
             reason: 'not_reached',
+            retryable: true,
             message: `Europe PMC was not reached: ${NOT_REACHED_ONE}`,
           },
           {
             provider: 'openalex',
             reason: 'provider_disabled',
+            retryable: false,
             message: 'OpenAlex is not configured on this server.',
           },
         ],
@@ -4173,6 +4238,7 @@ describe('findRelatedTool call deadline (issue #310)', () => {
           {
             provider: 'ncbi',
             reason: 'ncbi_deadline_exceeded',
+            retryable: true,
             message: 'NCBI request deadline (25000ms) exceeded',
           },
           ...fallbacks,
@@ -4638,10 +4704,25 @@ describe('findRelatedTool cited_by from NIH iCite merged with NCBI ELink (issue 
 
       expect(failureData(error).reason).toBe('all_providers_failed');
       expect(failureData(error).attempted).toEqual([
-        { provider: 'ncbi', reason: 'ncbi_unreachable', message: 'NCBI down' },
-        { provider: 'icite', reason: 'icite_unreachable', message: 'NIH iCite request failed' },
-        { provider: 'europepmc', reason: 'europepmc_unreachable', message: 'EPMC down' },
-        { provider: 'openalex', reason: 'openalex_unreachable', message: 'OpenAlex down' },
+        { provider: 'ncbi', reason: 'ncbi_unreachable', retryable: true, message: 'NCBI down' },
+        {
+          provider: 'icite',
+          reason: 'icite_unreachable',
+          retryable: true,
+          message: 'NIH iCite request failed',
+        },
+        {
+          provider: 'europepmc',
+          reason: 'europepmc_unreachable',
+          retryable: true,
+          message: 'EPMC down',
+        },
+        {
+          provider: 'openalex',
+          reason: 'openalex_unreachable',
+          retryable: true,
+          message: 'OpenAlex down',
+        },
       ]);
       expect(failureData(error).recovery?.hint).toBe(
         'Providers attempted: NCBI (ncbi_unreachable), NIH iCite (icite_unreachable), Europe PMC (europepmc_unreachable), OpenAlex (openalex_unreachable). Retry the transient failures after a brief delay.',

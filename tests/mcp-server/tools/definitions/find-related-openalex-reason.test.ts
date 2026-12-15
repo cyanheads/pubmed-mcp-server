@@ -119,10 +119,11 @@ describe('pubmed_find_related reports an OpenAlex non-JSON body as openalex_inva
     expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
     expect(error.data.reason).toBe('all_providers_failed');
     expect(error.data.attempted).toEqual([
-      { provider: 'ncbi', reason: 'ncbi_unreachable', message: 'NCBI down' },
+      { provider: 'ncbi', reason: 'ncbi_unreachable', retryable: true, message: 'NCBI down' },
       {
         provider: 'openalex',
         reason: 'openalex_invalid_response',
+        retryable: true,
         message: 'OpenAlex returned a non-JSON body. (failed after 2 attempts)',
       },
     ]);
@@ -230,11 +231,13 @@ describe('pubmed_find_related cuts a hung OpenAlex at its share of the call dead
       {
         provider: 'ncbi',
         reason: 'ncbi_deadline_exceeded',
+        retryable: true,
         message: 'NCBI request deadline (25000ms) exceeded',
       },
       {
         provider: 'openalex',
         reason: 'openalex_deadline_exceeded',
+        retryable: true,
         message: 'OpenAlex request deadline (12500ms) exceeded',
       },
     ]);
