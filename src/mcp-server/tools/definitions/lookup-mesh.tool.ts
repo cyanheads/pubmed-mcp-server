@@ -26,6 +26,7 @@ import {
   SCHEMA_DEFINED_TERM_SET,
 } from './_concepts.js';
 import { pageSizeCeiling, pageSizeClampNotice } from './_page-size.js';
+import { retryableFailure } from './_retryable-failure.js';
 import { escapeMarkdownInline, markdownCodeSpan } from './_text.js';
 import { hasVisibleText } from './_visible-text.js';
 
@@ -99,12 +100,39 @@ interface MeshSummary {
 }
 
 /**
- * Records the exact-heading (`[MH]`) search reads to choose its pin. A heading
+ * Records the exact-match search reads to choose its pin. A heading or a unique ID
  * usually matches one record; a drug class matches two (its pharmacological-action
  * record and its descriptor), as do a heading named like a qualifier and a name
  * NCBI translates to another heading. The rest is headroom.
  */
 const EXACT_MATCH_CANDIDATES = 5;
+
+/**
+ * A MeSH unique ID: `D`, `C`, or `Q` and six or more digits. NLM's carry six or nine,
+ * so names such as `C60` and `Q10` fall short of it. (#354)
+ */
+const MESH_UI_RE = /^[CDQ]\d{6,}$/i;
+
+/**
+ * The db=mesh ESearch term that matches the record `query` names exactly.
+ *
+ * A MeSH unique ID is searched as `[MHUI]`, which matches either letter case; `[MH]`
+ * holds no IDs. The few MeSH names shaped like one belong to supplementary concepts,
+ * which `[MH]` doesn't match either, so nothing is lost by not asking it. (#354)
+ *
+ * Any other query is searched as `[MH]`. NCBI translates an unquoted `X[MH]`, which is
+ * what maps an entry term to its heading, but it can map a heading's own name past it
+ * too: `Randomized Controlled Trial[MH]` reads as "randomized controlled trials as
+ * topic"[MeSH Terms] and leaves out the publication type. The quoted literal adds the
+ * record the query names, in the same request. A query holding a double quote can't be
+ * quoted, so it is searched unquoted alone.
+ */
+function exactMatchTerm(query: string): string {
+  const trimmed = query.trim();
+  if (MESH_UI_RE.test(trimmed)) return `${trimmed}[MHUI]`;
+  if (query.includes('"')) return `${query}[MH]`;
+  return `(${query}[MH]) OR "${trimmed}"[MH]`;
+}
 
 /** Records one call returns; a larger `maxResults` is served at this size. (#232) */
 const MAX_RESULTS_CAP = 50;
@@ -307,7 +335,7 @@ export const lookupMeshTool = tool('pubmed_lookup_mesh', {
       .string()
       .min(1)
       .describe(
-        'MeSH term (a heading, supplementary concept, or qualifier name) or free-text term to look up. Must carry a term: a value of only whitespace or invisible characters, such as a zero-width space, is rejected rather than searched.',
+        'MeSH term (a heading, supplementary concept, or qualifier name), MeSH unique ID (e.g. "D006333"), or free-text term to look up. Must carry a term: a value of only whitespace or invisible characters, such as a zero-width space, is rejected rather than searched.',
       ),
     maxResults: z
       .number()
@@ -399,7 +427,7 @@ export const lookupMeshTool = tool('pubmed_lookup_mesh', {
               .array(z.string())
               .optional()
               .describe(
-                'Qualifiers this heading accepts, each combined as `"Heading/qualifier"[mh]`; a qualifier the heading does not accept matches nothing. Present only with includeDetails, on the exact heading match pinned to the first page of a query with no field tag. Its absence on any other record does not mean the heading takes none: look that heading up by name to get its list.',
+                'Qualifiers this heading accepts, each combined as `"Heading/qualifier"[mh]`; a qualifier the heading does not accept matches nothing. Present only with includeDetails, on the exact heading match pinned to the first page of a query with no field tag. Its absence on any other record does not mean the heading takes none: look that heading up by name or `meshId` to get its list.',
               ),
             pharmacologicalActions: z
               .array(MeshLinkSchema)
@@ -417,13 +445,13 @@ export const lookupMeshTool = tool('pubmed_lookup_mesh', {
               .array(MeshLinkSchema)
               .optional()
               .describe(
-                "Headings one level up the MeSH tree: the parent at each of this heading's tree positions, each listed once. A heading at the top of a tree has none, its parent being a MeSH category, which no clause searches. Present only with includeDetails, on the exact heading match pinned to the first page of a query with no field tag. Its absence on any other record does not mean the heading has none: look that heading up by name to get them.",
+                "Headings one level up the MeSH tree: the parent at each of this heading's tree positions, each listed once. A heading at the top of a tree has none, its parent being a MeSH category, which no clause searches. Present only with includeDetails, on the exact heading match pinned to the first page of a query with no field tag. Its absence on any other record does not mean the heading has none: look that heading up by name or `meshId` to get them.",
               ),
             narrowerHeadings: z
               .array(MeshLinkSchema)
               .optional()
               .describe(
-                "Headings one level down the MeSH tree: the children at each of this heading's tree positions, each listed once. A descriptor's own `[mh]` clause already matches them, since `[mh]` explodes to every heading below it; search one alone to narrow the query. Present only with includeDetails, on the exact heading match pinned to the first page of a query with no field tag; look any other heading up by name to get them.",
+                "Headings one level down the MeSH tree: the children at each of this heading's tree positions, each listed once. A descriptor's own `[mh]` clause already matches them, since `[mh]` explodes to every heading below it; search one alone to narrow the query. Present only with includeDetails, on the exact heading match pinned to the first page of a query with no field tag; look any other heading up by name or `meshId` to get them.",
               ),
           })
           .describe('Matching MeSH record'),
@@ -469,21 +497,15 @@ export const lookupMeshTool = tool('pubmed_lookup_mesh', {
       { db: 'mesh', term: query, retmax: maxResults, retstart: offset },
       callOpts,
     );
-    // NCBI translates an unquoted `X[MH]`, which is what maps an entry term to its
-    // heading, but it can map a heading's own name past it too:
-    // `Randomized Controlled Trial[MH]` reads as "randomized controlled trials as
-    // topic"[MeSH Terms] and leaves out the publication type. The quoted literal adds
-    // the record the query names, in the same request. A query holding a double quote
-    // can't be quoted, so it is searched unquoted alone.
-    const exactTerm = query.includes('"')
-      ? `${query}[MH]`
-      : `(${query}[MH]) OR "${query.trim()}"[MH]`;
     // The exact match is resolved on every page, not just the first: it is
     // normally a member of the ranked list too, so every page has to know which UID to
     // hold back. The first page leads with it; later pages skip it where it ranks.
     const exactSearch = hasFieldTag
       ? undefined
-      : ncbi.eSearch({ db: 'mesh', term: exactTerm, retmax: EXACT_MATCH_CANDIDATES }, callOpts);
+      : ncbi.eSearch(
+          { db: 'mesh', term: exactMatchTerm(query), retmax: EXACT_MATCH_CANDIDATES },
+          callOpts,
+        );
     const [broadResult, exactResult] = await Promise.all([broadSearch, exactSearch]);
 
     const totalCount = broadResult.count;
@@ -616,8 +638,8 @@ export const lookupMeshTool = tool('pubmed_lookup_mesh', {
 
     // The pinned heading match alone carries its allowable subheadings: on every
     // result they repeat record to record and add about a third to a ten-result page,
-    // while looking a heading up by name makes it the pinned match. The pin is
-    // served only on the first page of a query with no field tag. (#296)
+    // while looking a heading up by name or unique ID makes it the pinned match. The
+    // pin is served only on the first page of a query with no field tag. (#296)
     const results = ids.map((id): MeshRecord => {
       const summary = summaries.get(id);
       if (summary === undefined) return { entrezUid: id, name: id };
@@ -649,8 +671,9 @@ export const lookupMeshTool = tool('pubmed_lookup_mesh', {
     }
     if (linkFailure) {
       const reason = linkFailure.data?.reason;
+      const retry = retryableFailure(linkFailure) ? ' Retry the call to get them.' : '';
       notices.push(
-        `NCBI did not resolve this page's linked MeSH records${typeof reason === 'string' ? ` (${markdownCodeSpan(reason)})` : ''}, so its records are returned without pharmacological actions, mapped headings, or broader and narrower headings. Retry the call to get them.`,
+        `NCBI did not resolve this page's linked MeSH records${typeof reason === 'string' ? ` (${markdownCodeSpan(reason)})` : ''}, so its records are returned without pharmacological actions, mapped headings, or broader and narrower headings.${retry}`,
       );
     } else if (unresolvedLinks > 0) {
       notices.push(

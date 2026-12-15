@@ -46,8 +46,9 @@ const PAGE_UID = '68009203';
 /** Its two parents and six children, the UIDs the link request asks for. */
 const LINK_UIDS = '68017202,68007238,68056988,68056989,2101083,2016755,68012770,2016754';
 const SEARCH_XML = `<?xml version="1.0" encoding="UTF-8" ?>\n<eSearchResult><Count>1</Count><RetMax>1</RetMax><RetStart>0</RetStart><IdList><Id>${PAGE_UID}</Id></IdList></eSearchResult>\n`;
+/** The notice a failure leaves: its reason when it carries one, a retry only when one can help. */
 const NOT_RESOLVED =
-  /^NCBI did not resolve this page's linked MeSH records(?: \(`([a-z_]+)`\))?, so its records are returned without pharmacological actions, mapped headings, or broader and narrower headings\. Retry the call to get them\.$/;
+  /^NCBI did not resolve this page's linked MeSH records(?: \(`([a-z_]+)`\))?, so its records are returned without pharmacological actions, mapped headings, or broader and narrower headings\.( Retry the call to get them\.)?$/;
 const LINK_FIELDS = [
   'pharmacologicalActions',
   'headingsMappedTo',
@@ -114,7 +115,7 @@ afterEach(() => {
 
 describe('pubmed_lookup_mesh when the linked-record request fails (#326)', () => {
   it.each([
-    ['HTTP 404', () => new Response('Not Found', { status: 404 }), undefined],
+    ['HTTP 404', () => new Response('Not Found', { status: 404 }), undefined, false],
     [
       'HTTP 400',
       () =>
@@ -122,17 +123,36 @@ describe('pubmed_lookup_mesh when the linked-record request fails (#326)', () =>
           status: 400,
         }),
       undefined,
+      false,
+    ],
+    ['HTTP 501', () => new Response('Not Implemented', { status: 501 }), undefined, false],
+    [
+      'a not-found error',
+      () =>
+        new Response(
+          '<eSummaryResult><ERROR>UID=1: cannot get document summary</ERROR></eSummaryResult>',
+          { status: 200 },
+        ),
+      'ncbi_resource_not_found',
+      false,
     ],
     [
       'HTTP 429',
       () => new Response('', { status: 429, headers: { 'Retry-After': '1' } }),
       'ncbi_rate_limited',
+      true,
     ],
-    ['HTTP 500', () => new Response('Internal Server Error', { status: 500 }), 'ncbi_unreachable'],
+    [
+      'HTTP 500',
+      () => new Response('Internal Server Error', { status: 500 }),
+      'ncbi_unreachable',
+      true,
+    ],
     [
       'a malformed body',
       () => new Response('<eSummaryResult><DocumentSummarySet>', { status: 200 }),
       'ncbi_invalid_response',
+      true,
     ],
     [
       'a per-request timeout',
@@ -140,10 +160,11 @@ describe('pubmed_lookup_mesh when the linked-record request fails (#326)', () =>
         throw new DOMException('The operation timed out.', 'TimeoutError');
       },
       'ncbi_unreachable',
+      true,
     ],
   ])(
     '%s: returns the record without links, with a notice on both surfaces',
-    async (_label, reply, reason) => {
+    async (_label, reply, reason, retryable) => {
       stubNcbi(async () => reply());
 
       const result = await runToolContract(lookupMeshTool, { query: 'Myocardial Infarction' });
@@ -160,10 +181,12 @@ describe('pubmed_lookup_mesh when the linked-record request fails (#326)', () =>
       const match = notice?.match(NOT_RESOLVED);
       expect(match).not.toBeNull();
       expect(match?.[1]).toBe(reason);
+      expect(match?.[2]).toBe(retryable ? ' Retry the call to get them.' : undefined);
       const text = textBlocks(result.content as ContentBlock[])
         .map((b) => b.text)
         .join('\n');
       expect(text).toContain("NCBI did not resolve this page's linked MeSH records");
+      expect(text.includes('Retry the call')).toBe(retryable);
       expect(text).not.toMatch(/Broader Headings|Narrower Headings/);
       // One attempt at the link request, after the page's.
       expect(summaryRequests()).toEqual([PAGE_UID, LINK_UIDS]);

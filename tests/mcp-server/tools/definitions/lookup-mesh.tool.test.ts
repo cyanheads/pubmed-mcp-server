@@ -4,7 +4,7 @@
  */
 
 import { type ContentBlock, z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, notFound, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -2671,6 +2671,22 @@ describe('lookupMeshTool linked records (#326)', () => {
       expect(textOf(result)).toContain('served at 50');
     });
 
+    it('keeps the page-size notice beside a link notice that offers no retry', async () => {
+      const ranked = ['68009203', ...Array.from({ length: 60 }, (_, i) => String(68100000 + i))];
+      mockLookup(['68009203'], ranked);
+      failLinks(notFound('No summary', { reason: 'ncbi_resource_not_found' }));
+
+      const result = await runToolContract(lookupMeshTool, {
+        query: 'Myocardial Infarction',
+        maxResults: 60,
+      });
+
+      const notice =
+        "`maxResults` 60 is past the per-call cap of 50, so it is served at 50. Pass `offset: 50`, this page's `nextOffset`, for the next page. NCBI did not resolve this page's linked MeSH records (`ncbi_resource_not_found`), so its records are returned without pharmacological actions, mapped headings, or broader and narrower headings.";
+      expect(noticeOf(result)).toBe(notice);
+      expect(textOf(result)).toContain(notice);
+    });
+
     it('names no reason when the failure carries none', async () => {
       mockLookup(['68009203'], ['68009203']);
       failLinks(serviceUnavailable('NCBI answered 503'));
@@ -2753,5 +2769,237 @@ describe('lookupMeshTool linked records (#326)', () => {
     expect(read).toContain('Agents *A* (D000001): ⟨code_inline:"Agents *A*"[pa]⟩');
     expect(read).toContain('Mapped [1] (D000003): ⟨code_inline:"Mapped [1]"[mh]⟩');
     expect(read).toContain('Narrow_1 (D000007): ⟨code_inline:"Narrow_1"[mh]⟩');
+  });
+});
+
+describe('lookupMeshTool MeSH unique ID queries (#354)', () => {
+  /** The qualifier `therapy`, with two of its seven children. */
+  const THERAPY = meshDoc('81000628', {
+    terms: ['therapy'],
+    ui: 'Q000628',
+    recordType: 'qualifier',
+    treeNums: ['Y11'],
+    children: ['81000627', '81000188'],
+  });
+  /**
+   * The records db=mesh holds here, in the order it lists them, each with its UI and the
+   * terms it answers. `D159687` is the name of one supplementary concept and no record's
+   * UI; `C118335` is one concept's UI and another's entry term.
+   */
+  const INDEX: {
+    uid: string;
+    ui: string;
+    terms: string[];
+    headingTerms?: boolean;
+    doc?: string;
+  }[] = [
+    { uid: '82000900', ui: 'D000900', terms: ['Anti-Bacterial Agents'] },
+    { uid: '81000628', ui: 'Q000628', terms: ['therapy'], doc: THERAPY },
+    { uid: '68009203', ui: 'D009203', terms: ['Myocardial Infarction'] },
+    { uid: '68000900', ui: 'D000900', terms: ['Anti-Bacterial Agents'] },
+    {
+      uid: '2005924',
+      ui: 'C000596953',
+      terms: ['D159687'],
+      headingTerms: false,
+      doc: meshDoc('2005924', {
+        terms: ['D159687'],
+        ui: 'C000596953',
+        recordType: 'supplemental-record',
+      }),
+    },
+    {
+      uid: '2013210',
+      ui: 'C000606526',
+      terms: ['CORT118335', 'C118335'],
+      headingTerms: false,
+      doc: meshDoc('2013210', {
+        terms: ['CORT118335', 'C118335'],
+        ui: 'C000606526',
+        recordType: 'supplemental-record',
+      }),
+    },
+    {
+      uid: '67118335',
+      ui: 'C118335',
+      terms: ['president, silicone impression material'],
+      headingTerms: false,
+      doc: meshDoc('67118335', {
+        terms: ['president, silicone impression material'],
+        ui: 'C118335',
+        recordType: 'supplemental-record',
+      }),
+    },
+  ];
+
+  beforeEach(() => {
+    mockESearch.mockReset();
+    mockESummary.mockReset();
+    // db=mesh as NCBI answers it: `[MHUI]` matches a UI in either letter case and nothing
+    // else, `[MH]` matches a heading's terms and no supplementary concept's, and a term
+    // with no field matches the records that use it as a term, or else the one it is the
+    // UI of (untagged `C118335` finds CORT118335 alone).
+    mockESearch.mockImplementation(
+      async ({
+        term,
+        retmax,
+        retstart = 0,
+      }: {
+        term: string;
+        retmax: number;
+        retstart?: number;
+      }) => {
+        const same = (a: string, b: string) => a.toLowerCase() === b.trim().toLowerCase();
+        const byUi = /^(\S+)\[MHUI\]$/.exec(term)?.[1];
+        const byHeading = /"([^"]*)"\[MH\]$/.exec(term)?.[1];
+        const isTerm = INDEX.some(({ terms }) => terms.some((t) => same(t, term)));
+        const hits = INDEX.filter(({ ui, terms, headingTerms = true }) => {
+          if (byUi !== undefined) return same(ui, byUi);
+          if (byHeading !== undefined) return headingTerms && terms.some((t) => same(t, byHeading));
+          return isTerm ? terms.some((t) => same(t, term)) : same(ui, term);
+        }).map(({ uid }) => uid);
+        return { idList: hits.slice(retstart, retstart + retmax), count: hits.length };
+      },
+    );
+    mockESummary.mockImplementation(async (params: { id: string }) =>
+      parseSummary(
+        params.id
+          .split(',')
+          .map((uid) => INDEX.find((record) => record.uid === uid)?.doc ?? docFor(uid)),
+      ),
+    );
+  });
+
+  const lookup = async (args: { query: string; offset?: number }) => {
+    const result = await runToolContract(lookupMeshTool, args);
+    expect(result.isError).toBeFalsy();
+    const { results, notice } = result.structuredContent as {
+      results: Record<string, unknown>[];
+      notice?: string;
+    };
+    const text = textBlocks(result.content as ContentBlock[])
+      .map((b) => b.text)
+      .join('\n');
+    return { results, notice, text };
+  };
+  /** The term of the exact-match ESearch: the one that pages nothing. */
+  const exactTerm = () =>
+    mockESearch.mock.calls
+      .map((call) => call[0] as { term: string; retstart?: number })
+      .find((params) => params.retstart === undefined)?.term;
+
+  it.each(['D009203', 'd009203', ' D009203\n'])(
+    'returns for %j what the heading’s name returns, on both surfaces',
+    async (query) => {
+      const byUi = await lookup({ query });
+      const byName = await lookup({ query: 'Myocardial Infarction' });
+
+      expect(byUi.results).toEqual(byName.results);
+      const names = (field: string) =>
+        (byUi.results[0]?.[field] as { name: string }[] | undefined)?.map((link) => link.name);
+      expect(names('broaderHeadings')).toEqual(['Myocardial Ischemia', 'Infarction']);
+      expect(names('narrowerHeadings')).toHaveLength(6);
+      // The rendered records are the same too; only the heading echoes the query.
+      const records = (text: string) => text.slice(text.indexOf('\n## '));
+      expect(records(byUi.text)).toBe(records(byName.text));
+      expect(byUi.text).toContain('- **Broader Headings:**\n  - Myocardial Ischemia (D017202)');
+    },
+  );
+
+  it('lists a drug class’s descriptor, with its subheadings, before its pharmacological-action record', async () => {
+    const { results, text } = await lookup({ query: 'D000900' });
+
+    expect(results.map((r) => [r.entrezUid, r.recordType])).toEqual([
+      ['68000900', 'descriptor'],
+      ['82000900', 'pharmacological-action'],
+    ]);
+    expect(results[0]?.subheadings).toHaveLength(23);
+    expect(results[1]).not.toHaveProperty('subheadings');
+    expect(text.indexOf('descriptor')).toBeLessThan(text.indexOf('pharmacological-action'));
+    expect(text).toContain('- **Subheadings:** administration and dosage, adverse effects, ');
+  });
+
+  it('gives a qualifier its child qualifiers, each with a [sh] clause', async () => {
+    const { results, text } = await lookup({ query: 'Q000628' });
+
+    expect(results).toHaveLength(1);
+    expect(results[0]?.narrowerHeadings).toEqual([
+      { name: 'therapeutic use', meshId: 'Q000627', searchTerm: '"therapeutic use"[sh]' },
+      { name: 'drug therapy', meshId: 'Q000188', searchTerm: '"drug therapy"[sh]' },
+    ]);
+    expect(text).toContain('  - therapeutic use (Q000627): `"therapeutic use"[sh]`');
+  });
+
+  it.each([
+    ['D000094024', 'D000094024[MHUI]'],
+    ['d000094024', 'd000094024[MHUI]'],
+    ['  C000722731 ', 'C000722731[MHUI]'],
+    ['Q000628', 'Q000628[MHUI]'],
+    ['Q000000981', 'Q000000981[MHUI]'],
+  ])('searches %j for its exact match as %s', async (query, term) => {
+    await lookup({ query });
+
+    expect(exactTerm()).toBe(term);
+  });
+
+  it.each([
+    // Names: vitamins, coenzymes, and compounds written as a letter and a short number.
+    'C60',
+    'Q10',
+    'Vitamin D3',
+    'D60000',
+    // Other identifiers: a concept UI, a term UI, an Entrez UID, a tree number.
+    'M0000115',
+    'T000001',
+    '68009203',
+    'C14.280.647',
+    // A UI among other text is free text.
+    'D009203 D000900',
+    'D009203x',
+  ])('keeps the heading-name exact term for %j', async (query) => {
+    await lookup({ query });
+
+    expect(exactTerm()).toBe(`(${query}[MH]) OR "${query}"[MH]`);
+  });
+
+  it.each(['D009203[MHUI]', 'D009203[MeSH Unique ID]'])(
+    'runs no exact search for %s, which carries a field tag',
+    async (query) => {
+      await lookup({ query });
+
+      expect(exactTerm()).toBeUndefined();
+    },
+  );
+
+  it('returns the no-match notice for a UI no record carries', async () => {
+    const { results, notice, text } = await lookup({ query: 'D999999999' });
+
+    expect(results).toEqual([]);
+    expect(notice).toMatch(/^No MeSH records matched `D999999999`\. Try `pubmed_spell_check`/);
+    expect(text).toContain('No MeSH records matched `D999999999`');
+  });
+
+  it('still returns the record named by an ID-shaped query that is no record’s UI', async () => {
+    const { results } = await lookup({ query: 'D159687' });
+
+    expect(results.map((r) => [r.entrezUid, r.name])).toEqual([['2005924', 'D159687']]);
+  });
+
+  it('lists the record a UI belongs to before another record that uses it as a name', async () => {
+    const { results } = await lookup({ query: 'C118335' });
+
+    expect(results.map((r) => [r.entrezUid, r.meshId])).toEqual([
+      ['67118335', 'C118335'],
+      ['2013210', 'C000606526'],
+    ]);
+  });
+
+  it('serves the pinned record on the first page only', async () => {
+    const { results, notice } = await lookup({ query: 'D000900', offset: 1 });
+
+    expect(results).toEqual([]);
+    expect(notice).toBe(
+      'Offset 1 held only the exact match for `D000900`, which was returned on the first page.',
+    );
   });
 });
