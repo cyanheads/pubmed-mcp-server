@@ -11,8 +11,9 @@
  * attempts stop without it — retries ran out, or the next backoff would not fit
  * the time left — the last attempt's `data.reason` is kept
  * (`icite_invalid_response` for a body that is not the JSON envelope), a
- * `ServiceUnavailable` with no reason — a network failure or an HTTP 5xx — is
- * reported as `icite_unreachable`, and a `Timeout` as `icite_timed_out`. A
+ * `ServiceUnavailable` with no reason — a network failure or an HTTP 5xx other
+ * than 501 and 504 — is reported as `icite_unreachable`, and a `Timeout` as
+ * `icite_timed_out`. A 501, which a retry repeats, carries no reason, and a
  * `RateLimited` keeps its own code and any upstream `retryAfter`.
  *
  * Reuses the Europe PMC per-request timeout and retry count (the same settings

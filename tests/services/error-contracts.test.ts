@@ -248,6 +248,8 @@ describe('ICITE_SERVICE_ERRORS', () => {
   it('describes icite_unreachable as every attempt failing, whichever way the loop stopped', () => {
     const entry = entryFor('icite_unreachable');
     expect(entry?.when).toMatch(/failed on every attempt the retry budget allowed/);
+    // A 501 carries no reason, and a 504 is `icite_timed_out`.
+    expect(entry?.when).toMatch(/an HTTP 5xx other than 501 and 504/);
     expect(entry?.when).toMatch(/retries ran out, or the next backoff would overrun the deadline/);
   });
 

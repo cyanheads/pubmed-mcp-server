@@ -202,7 +202,7 @@ export const ICITE_SERVICE_ERRORS = [
   {
     reason: 'icite_unreachable',
     code: JsonRpcErrorCode.ServiceUnavailable,
-    when: 'NIH iCite failed on every attempt the retry budget allowed — a network failure or an HTTP 5xx — and the call stopped there: retries ran out, or the next backoff would overrun the deadline.',
+    when: 'NIH iCite failed on every attempt the retry budget allowed — a network failure or an HTTP 5xx other than 501 and 504 — and the call stopped there: retries ran out, or the next backoff would overrun the deadline.',
     recovery:
       'Retry after a brief delay; NIH iCite was unreachable. The other pubmed_* tools do not depend on it.',
     retryable: true,
