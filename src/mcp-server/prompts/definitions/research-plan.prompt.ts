@@ -13,147 +13,180 @@ const ArgsSchema = z.object({
   keywords: z.string().describe('Research keywords (comma-separated)'),
   organism: z.string().optional().describe('Target organism'),
   /**
-   * `.optional()` rather than `.default('false')`: the SDK derives each prompt
+   * `.optional()` rather than `.default('false')`: the SDK derives a prompt
    * argument's `required` flag from whether the field is optional, and a
-   * `ZodDefault` does not read as optional — a defaulted field is advertised as
-   * required in `prompts/list`. `buildPlan` compares against `'true'`, so an
-   * omitted value behaves exactly as `'false'` did.
+   * `ZodDefault` is advertised as required in `prompts/list`. `''` is accepted
+   * as unset, the form a client sends for an argument left blank.
    */
   includeAgentPrompts: z
-    .enum(['true', 'false'])
+    .enum(['true', 'false', ''])
     .optional()
     .describe(
       'Include inline guidance blocks under each phase with execution-time hints ("true" or "false"; omitted = "false")',
     ),
 });
 
-function agentBlock(text: string, include: boolean): string {
-  return include ? `\n> **Agent guidance:** ${text}\n` : '';
+interface PlanSection {
+  /** The text of the section's `> **Agent guidance:**` block. */
+  guidance: string;
+  heading: string;
+  items: string[];
 }
 
+interface PlanPhase {
+  heading: string;
+  sections: PlanSection[];
+}
+
+function planPhases(goal: string, keywords: string): PlanPhase[] {
+  return [
+    {
+      heading: 'Phase 1: Conception & Planning',
+      sections: [
+        {
+          heading: '1.1 Hypothesis & Research Question',
+          items: [
+            `Formulate a clear, testable hypothesis addressing: *${goal}*`,
+            'Identify the specific knowledge gap this research fills',
+            'Define primary and secondary research questions',
+          ],
+          guidance:
+            'Evaluate the hypothesis for testability and falsifiability. Consider alternative hypotheses.',
+        },
+        {
+          heading: '1.2 Literature Review',
+          items: [
+            `Conduct a systematic search using keywords: ${keywords}`,
+            'Databases: PubMed, EMBASE, Scopus',
+            'Identify seminal papers, recent reviews, and conflicting findings',
+            'Use MeSH terms for PubMed; document search strategy for reproducibility',
+          ],
+          guidance:
+            'Use pubmed_search_articles and pubmed_lookup_mesh tools to build and execute the literature search.',
+        },
+        {
+          heading: '1.3 Experimental Design',
+          items: [
+            'Define experimental paradigm and study type',
+            'Plan data acquisition: existing datasets, new data generation',
+            'Specify controls (positive, negative, internal) and blinding strategy',
+            'Anticipate methodological challenges and mitigation strategies',
+            'Calculate required sample sizes for adequate statistical power',
+          ],
+          guidance: 'Ensure the design addresses potential confounders and meets SMART criteria.',
+        },
+      ],
+    },
+    {
+      heading: 'Phase 2: Data Collection & Processing',
+      sections: [
+        {
+          heading: '2.1 Data Collection',
+          items: [
+            'Wet-lab: standardize protocols, document deviations',
+            'Dry-lab: record exact queries, API parameters, tool versions',
+            'Maintain provenance tracking for all data sources',
+          ],
+          guidance: 'Implement robust labeling and organization from the outset.',
+        },
+        {
+          heading: '2.2 Quality Control & Preprocessing',
+          items: [
+            'Define QC metrics and acceptance thresholds',
+            'Data cleaning: outlier detection, missing value handling',
+            'Normalization and transformation appropriate for downstream analysis',
+            'Validate data quality before and after preprocessing',
+          ],
+          guidance: 'Document every preprocessing step to ensure reproducibility.',
+        },
+      ],
+    },
+    {
+      heading: 'Phase 3: Analysis & Interpretation',
+      sections: [
+        {
+          heading: '3.1 Statistical & Computational Analysis',
+          items: [
+            'Select statistical tests justified by data distribution and assumptions',
+            'Apply multiple testing corrections where applicable',
+            'Bioinformatics pipeline: specify tools, parameters, and workflow',
+            'Conduct sensitivity analyses to assess robustness',
+          ],
+          guidance:
+            'Clearly distinguish correlation from causation. Report effect sizes alongside p-values.',
+        },
+        {
+          heading: '3.2 Interpretation & Contextualization',
+          items: [
+            'Evaluate results against the original hypothesis',
+            'Contextualize with existing literature — consistencies and discrepancies',
+            'Acknowledge limitations and their impact on conclusions',
+            'Discuss clinical or translational implications if relevant',
+          ],
+          guidance:
+            'Use pubmed_search_articles to find recent papers that support or contradict findings.',
+        },
+      ],
+    },
+    {
+      heading: 'Phase 4: Dissemination',
+      sections: [
+        {
+          heading: '4.1 Manuscript & Data Deposition',
+          items: [
+            'Draft manuscript: core message, target journal, key figures/tables',
+            'Deposit data in public repositories (GEO, SRA, Zenodo) following FAIR principles',
+            'Obtain DOIs or accession numbers for all deposited data',
+          ],
+          guidance:
+            'Follow journal-specific author guidelines. Ensure data is de-identified if needed.',
+        },
+        {
+          heading: '4.2 Peer Review & Future Directions',
+          items: [
+            'Prepare cover letter highlighting significance and novelty',
+            'Address reviewer comments constructively, point by point',
+            'Consider preprint servers for early dissemination',
+            'Identify next steps and new questions arising from the work',
+          ],
+          guidance:
+            "Suggest concrete follow-up experiments based on the study's outcomes and limitations.",
+        },
+      ],
+    },
+  ];
+}
+
+/**
+ * The plan as Markdown blocks, one blank line between them: a `---` directly
+ * under a paragraph would turn it into a Setext heading. (#357)
+ */
 function buildPlan(args: z.infer<typeof ArgsSchema>): string {
-  const kw = args.keywords
+  const keywords = args.keywords
     .split(',')
-    .map((k) => k.trim())
-    .filter(Boolean);
-  const kwList = kw.join(', ');
-  const org = args.organism ?? 'Not specified';
-  const ap = args.includeAgentPrompts === 'true';
+    .map((keyword) => keyword.trim())
+    .filter(Boolean)
+    .join(', ');
+  const withGuidance = args.includeAgentPrompts === 'true';
 
-  const lines: string[] = [];
-
-  lines.push(`# Research Plan: ${args.title}`);
-  lines.push('');
-  lines.push(`**Goal:** ${args.goal}`);
-  lines.push(`**Keywords:** ${kwList}`);
-  lines.push(`**Organism:** ${org}`);
-  lines.push('');
-
-  // Phase 1
-  lines.push('---');
-  lines.push('## Phase 1: Conception & Planning');
-  lines.push('');
-  lines.push('### 1.1 Hypothesis & Research Question');
-  lines.push(`- Formulate a clear, testable hypothesis addressing: *${args.goal}*`);
-  lines.push('- Identify the specific knowledge gap this research fills');
-  lines.push('- Define primary and secondary research questions');
-  lines.push(
-    agentBlock(
-      'Evaluate the hypothesis for testability and falsifiability. Consider alternative hypotheses.',
-      ap,
-    ),
-  );
-  lines.push('### 1.2 Literature Review');
-  lines.push(`- Conduct a systematic search using keywords: ${kwList}`);
-  lines.push('- Databases: PubMed, EMBASE, Scopus');
-  lines.push('- Identify seminal papers, recent reviews, and conflicting findings');
-  lines.push('- Use MeSH terms for PubMed; document search strategy for reproducibility');
-  lines.push(
-    agentBlock(
-      'Use pubmed_search_articles and pubmed_lookup_mesh tools to build and execute the literature search.',
-      ap,
-    ),
-  );
-  lines.push('### 1.3 Experimental Design');
-  lines.push('- Define experimental paradigm and study type');
-  lines.push('- Plan data acquisition: existing datasets, new data generation');
-  lines.push('- Specify controls (positive, negative, internal) and blinding strategy');
-  lines.push('- Anticipate methodological challenges and mitigation strategies');
-  lines.push('- Calculate required sample sizes for adequate statistical power');
-  lines.push(
-    agentBlock('Ensure the design addresses potential confounders and meets SMART criteria.', ap),
-  );
-
-  // Phase 2
-  lines.push('---');
-  lines.push('## Phase 2: Data Collection & Processing');
-  lines.push('');
-  lines.push('### 2.1 Data Collection');
-  lines.push('- Wet-lab: standardize protocols, document deviations');
-  lines.push('- Dry-lab: record exact queries, API parameters, tool versions');
-  lines.push('- Maintain provenance tracking for all data sources');
-  lines.push(agentBlock('Implement robust labeling and organization from the outset.', ap));
-  lines.push('### 2.2 Quality Control & Preprocessing');
-  lines.push('- Define QC metrics and acceptance thresholds');
-  lines.push('- Data cleaning: outlier detection, missing value handling');
-  lines.push('- Normalization and transformation appropriate for downstream analysis');
-  lines.push('- Validate data quality before and after preprocessing');
-  lines.push(agentBlock('Document every preprocessing step to ensure reproducibility.', ap));
-
-  // Phase 3
-  lines.push('---');
-  lines.push('## Phase 3: Analysis & Interpretation');
-  lines.push('');
-  lines.push('### 3.1 Statistical & Computational Analysis');
-  lines.push('- Select statistical tests justified by data distribution and assumptions');
-  lines.push('- Apply multiple testing corrections where applicable');
-  lines.push('- Bioinformatics pipeline: specify tools, parameters, and workflow');
-  lines.push('- Conduct sensitivity analyses to assess robustness');
-  lines.push(
-    agentBlock(
-      'Clearly distinguish correlation from causation. Report effect sizes alongside p-values.',
-      ap,
-    ),
-  );
-  lines.push('### 3.2 Interpretation & Contextualization');
-  lines.push('- Evaluate results against the original hypothesis');
-  lines.push('- Contextualize with existing literature — consistencies and discrepancies');
-  lines.push('- Acknowledge limitations and their impact on conclusions');
-  lines.push('- Discuss clinical or translational implications if relevant');
-  lines.push(
-    agentBlock(
-      'Use pubmed_search_articles to find recent papers that support or contradict findings.',
-      ap,
-    ),
-  );
-
-  // Phase 4
-  lines.push('---');
-  lines.push('## Phase 4: Dissemination');
-  lines.push('');
-  lines.push('### 4.1 Manuscript & Data Deposition');
-  lines.push('- Draft manuscript: core message, target journal, key figures/tables');
-  lines.push('- Deposit data in public repositories (GEO, SRA, Zenodo) following FAIR principles');
-  lines.push('- Obtain DOIs or accession numbers for all deposited data');
-  lines.push(
-    agentBlock(
-      'Follow journal-specific author guidelines. Ensure data is de-identified if needed.',
-      ap,
-    ),
-  );
-  lines.push('### 4.2 Peer Review & Future Directions');
-  lines.push('- Prepare cover letter highlighting significance and novelty');
-  lines.push('- Address reviewer comments constructively, point by point');
-  lines.push('- Consider preprint servers for early dissemination');
-  lines.push('- Identify next steps and new questions arising from the work');
-  lines.push(
-    agentBlock(
-      "Suggest concrete follow-up experiments based on the study's outcomes and limitations.",
-      ap,
-    ),
-  );
-
-  return lines.filter((l) => l !== '').join('\n');
+  const blocks = [
+    `# Research Plan: ${args.title}`,
+    [
+      `**Goal:** ${args.goal}`,
+      `**Keywords:** ${keywords}`,
+      `**Organism:** ${args.organism?.trim() || 'Not specified'}`,
+    ].join('\n'),
+    ...planPhases(args.goal, keywords).flatMap((phase) => [
+      '---',
+      `## ${phase.heading}`,
+      ...phase.sections.flatMap((section) => [
+        `### ${section.heading}`,
+        section.items.map((item) => `- ${item}`).join('\n'),
+        ...(withGuidance ? [`> **Agent guidance:** ${section.guidance}`] : []),
+      ]),
+    ]),
+  ];
+  return blocks.join('\n\n');
 }
 
 export const researchPlanPrompt = prompt('research_plan', {
