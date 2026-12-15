@@ -27,7 +27,7 @@
 
 | Name | Description | Args |
 |:-----|:------------|:-----|
-| `research_plan` | Generate a structured 4-phase biomedical research plan outline. | `topic`, `scope?` |
+| `research_plan` | Generate a structured 4-phase biomedical research plan outline. | `title`, `goal`, `keywords`, `organism?`, `includeAgentPrompts?` |
 
 ## Rename Summary
 

@@ -4,7 +4,7 @@ description: PubMed query syntax, identifier crosswalks, and gates for the pubme
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.4"
+  version: "1.5"
 ---
 
 ## Scope
@@ -23,12 +23,12 @@ Biomedical literature: PubMed records (MEDLINE, PubMed Central, NCBI Bookshelf),
 | PMCID | `PMC` + digits | `pmcId` on `pubmed_fetch_articles` records, search summaries, and `pubmed_find_related` rows; `pubmed_convert_ids` |
 | DOI | `10.…/…`; `pubmed_convert_ids` and `pubmed_fetch_fulltext` also read its `https://doi.org/…` link or `doi:` form as the bare DOI | `doi` on `pubmed_fetch_articles` records, search summaries, `pubmed_find_related` rows, and Europe PMC hits |
 | Europe PMC `source` + `epmcId` | `PPR1306463` | `pubmed_europepmc_search` hits, and `versionLinks` and `notices` entries on Europe PMC hits and records; preprints and patents often carry no PMID or DOI |
-| MeSH record | descriptor name, or the clause in `searchTerm` | `name` and `searchTerm` on `pubmed_lookup_mesh` results |
+| MeSH record | descriptor name, the clause in `searchTerm`, or the unique ID: `D`, `C`, or `Q` + six or nine digits, which `pubmed_lookup_mesh` reads as it does a name | `name`, `searchTerm`, and `meshId` on `pubmed_lookup_mesh` results; on `pubmed_fetch_articles` records, the `descriptorUi` and `qualifierUi` in `meshTerms` and the `ui` in `chemicals` |
 | ORCID | `0000-0002-5446-9969` | `orcid` on `pubmed_fetch_articles` authors, when the record carries one |
 
 Crosswalks:
 
-- **PMID → DOI or PMCID:** `pubmed_fetch_articles`, for any PubMed record. It takes PMIDs only: a PMC ID or DOI there is rejected with a pointer to `pubmed_convert_ids` or `pubmed_fetch_fulltext`.
+- **PMID → DOI or PMCID:** `pubmed_fetch_articles`, for any PubMed record. Every `pmid` or `pmids` input takes PMIDs only: a PMC ID or DOI there is rejected with a pointer to the tool or field that reads one. Never strip a PMC ID to its digits: PMC3531190 is PMID 23193287, and PMID 3531190 is an unrelated article.
 - **DOI → PMID:** `pubmed_convert_ids` takes the bare DOI, its `https://doi.org/…` link, or the `doi:` form, and answers only for articles in PMC; `10.1056/NEJMoa1911303` (not in PMC) fails there. Search `10.1056/NEJMoa1911303[doi]` with `pubmed_search_articles` (returns 31535829), or `DOI:"10.1056/NEJMoa1911303"` with `pubmed_europepmc_search`, whose hit carries the PMID.
 - **ORCID → an author's papers:** `0000-0002-5446-9969[auid]` in `pubmed_search_articles` returned 46 records. It matches only records whose author entry carries that ORCID, however the name is spelled.
 
@@ -74,7 +74,7 @@ Crosswalks:
 - **Read `notices` before relying on an article.** Search summaries, `pubmed_find_related` rows, `pubmed_fetch_articles` records, and `pubmed_format_citations` results carry the retraction, erratum, expression-of-concern, and republication links NCBI records, and `pubmed_europepmc_search` `core` hits and `pubmed_europepmc_fetch` records carry Europe PMC's (`lite` hits none); their text opens with a `**Retracted:**` or `**Notices:**` block. Absent `notices` on a search or related row can also mean ESummary did not describe the record. `pubmed_fetch_fulltext` `notices` — on the article and on flagged `references[]` entries — come from the JATS deposit itself: a missing list does not prove an article or cited reference was never retracted outside PMC, and `pubmed_fetch_articles` reads NCBI's links for any PMID.
 - **Front-matter notes come last.** On a PMC article, notes a publisher places in the front matter, such as a data availability statement, come back as sections after the back matter; find one by filtering `sections` on its title, not by position.
 - **A `sections` filter that matched in part is not a missing section.** When some terms matched an article and others did not, the `notice` names the unmatched terms per article; a results section titled "Findings" misses a filter on "Results". Call again with `overflowMode` `outline`, a small `maxCharacters`, and no `sections` to read the article's headings, then filter by those.
-- **An `unavailable` entry is not proof that no free full text exists.** `unqueriedTiers` names a tier this deployment skipped that could have served it (Unpaywall without `UNPAYWALL_EMAIL`), `fetch-failed` can mean an Unpaywall copy over the 50 MiB read limit (the tier `detail` says), a `not-attempted` tier whose `detail` says the tool call's deadline left it no time was never asked (call again for that id alone), and `service-error` is an upstream failure: Europe PMC answered PPR829124's full text with HTTP 500 although its search hit set `hasFullTextXml`. Say which tiers answered.
+- **An `unavailable` entry is not proof that no free full text exists.** `unqueriedTiers` names a tier this deployment skipped that could have served it (Unpaywall without `UNPAYWALL_EMAIL`), `fetch-failed` can mean an Unpaywall copy over the 50 MiB read limit (the tier `detail` says), a `not-attempted` tier whose `detail` says the tool call's deadline left it no time was never asked (call again for that id alone), and `service-error` is an upstream failure (Europe PMC answered PPR829124's full text with HTTP 500 although its search hit set `hasFullTextXml`) or, when the `detail` names `UNPAYWALL_EMAIL`, an address Unpaywall refuses for every DOI: calling again won't help, so tell the user the server's operator has to change that setting. Say which tiers answered.
 
 ## Workflows
 
