@@ -163,14 +163,24 @@ function extractArticleId(
 
 // ─── Authors & Affiliations ─────────────────────────────────────────────────
 
+/** A `<contrib-group>` role naming people who are not authors, in any number or qualified (`issue-editors`). */
+const NON_AUTHOR_GROUP_ROLE = /editor|reviewer|referee|translator/i;
+
 /**
- * True for a `<contrib>` that is an author: `contrib-type="author"` or no type
- * at all. Editors, reviewers and every other typed contributor are not, and
- * neither they nor their affiliations reach the output.
+ * True for a `<contrib>` of `group` that is an author: `contrib-type="author"`,
+ * or no type of its own in a group whose `content-type` names no other role.
+ * JATS defines that attribute as the role every member shares, and Europe PMC's
+ * converted copies move each `contrib-type` up to it, so an academic editor
+ * arrives untyped in a `content-type="editor"` group (PMC10707391). It takes any
+ * text, so a role this doesn't know (`author-group`, `section`) leaves the
+ * members authors rather than emptying the list. Editors, reviewers and every
+ * other typed contributor are not authors, and neither they nor their
+ * affiliations reach the output.
  */
-function isAuthorContrib(contrib: JatsNode): boolean {
+function isAuthorContrib(contrib: JatsNode, group: JatsNode): boolean {
   const contribType = attrOf(contrib, 'contrib-type');
-  return !contribType || contribType === 'author';
+  if (contribType) return contribType === 'author';
+  return !NON_AUTHOR_GROUP_ROLE.test(attrOf(group, 'content-type') ?? '');
 }
 
 /**
@@ -204,7 +214,7 @@ export function extractJatsAuthors(contribGroup: JatsNode | undefined): ParsedPm
 
   const authors: ParsedPmcAuthor[] = [];
   for (const contrib of findAll(contribGroup, 'contrib')) {
-    if (!isAuthorContrib(contrib)) continue;
+    if (!isAuthorContrib(contrib, contribGroup)) continue;
 
     const collab = findOne(contrib, 'collab');
     if (collab) {
@@ -251,11 +261,12 @@ function extractAffiliations(articleMeta: JatsNode | undefined): string[] {
     if (tag === 'aff') affs.push(child);
     if (tag !== 'contrib-group') continue;
     const contribs = findAll(child, 'contrib');
-    const holdsAuthor = contribs.length === 0 || contribs.some(isAuthorContrib);
+    const holdsAuthor =
+      contribs.length === 0 || contribs.some((contrib) => isAuthorContrib(contrib, child));
     for (const member of childrenOf(child)) {
       const memberTag = tagNameOf(member);
       if (memberTag === 'aff' && holdsAuthor) affs.push(member);
-      else if (memberTag === 'contrib' && isAuthorContrib(member)) {
+      else if (memberTag === 'contrib' && isAuthorContrib(member, child)) {
         affs.push(...findAll(member, 'aff'));
       }
     }
@@ -1754,14 +1765,60 @@ function parseAsset(
 // ─── References ─────────────────────────────────────────────────────────────
 
 /**
- * `pub-id-type` → human label, so the trailing identifiers in a rendered
- * `<element-citation>` read as `PMID 37657419` rather than a bare number run.
+ * Identifier type → human label, so an identifier in a rendered citation reads
+ * as `PMID 37657419` rather than a bare number run. The type is a `<pub-id>`'s
+ * `pub-id-type`, or the `ext-link-type` of the empty `<ext-link>` that replaces
+ * it in Europe PMC's converted copies. (#352)
  */
-const PUB_ID_LABELS: Readonly<Record<string, string>> = {
-  pmid: 'PMID',
-  doi: 'DOI',
-  pmcid: 'PMCID',
-};
+const PUB_ID_LABELS: ReadonlyMap<string, string> = new Map([
+  ['pmid', 'PMID'],
+  ['doi', 'DOI'],
+  ['pmcid', 'PMCID'],
+]);
+
+/**
+ * A DOI as text prints it, bare or inside a link, up to the next whitespace.
+ * Its registrant prefix has a bounded length, so each `10.` in a run of digits
+ * and periods is read once.
+ */
+const PRINTED_DOI = /10\.\d{4}[\d.]{0,16}\/\S+/g;
+
+/** A PMID or PMCID as text prints it, its type in front: `PMID: 8912763`, `PMCID PMC7489668`. */
+const PRINTED_PMC_ID = /(pmid|pmcid) ?[:.]? ?(?:pmc)?(\d+)/g;
+
+/** An ASCII character percent-encoded in a link, as `/`, `<` and `>` are in a DOI's. */
+const PERCENT_ENCODED = /%[2-7][\da-f]/gi;
+
+/**
+ * The identifiers a rendered citation prints, in one spelling each: lowercase,
+ * percent-decoded, a DOI without the punctuation that closes its sentence or the
+ * `[doi]` tag PubMed prints after one.
+ *
+ * A DOI counts where it stands whole, so the start of a longer one is not it.
+ * A PMID or PMCID counts only with its type in front: finding its digits proves
+ * nothing, since a DOI can end in them (`10.1164/ajrccm.154.5.8912763`). (#352)
+ */
+function printedIds(citation: string): ReadonlySet<string> {
+  const text = citation
+    .replace(/\s+/g, ' ')
+    .replace(PERCENT_ENCODED, (code) => String.fromCharCode(Number.parseInt(code.slice(1), 16)))
+    .toLowerCase()
+    .replaceAll('[doi]', ' ');
+  const ids = new Set<string>();
+  for (const [doi] of text.matchAll(PRINTED_DOI)) {
+    let end = doi.length;
+    while (CLOSING_PUNCTUATION.has(doi.charAt(end - 1))) end--;
+    ids.add(doi.slice(0, end));
+  }
+  for (const [, type, digits] of text.matchAll(PRINTED_PMC_ID)) ids.add(`${type} ${digits}`);
+  return ids;
+}
+
+/** True when `printed` holds the identifier in `labeled` (`DOI 10.1000/x`). */
+function holdsId(printed: ReadonlySet<string>, labeled: string): boolean {
+  const [id] = printedIds(labeled);
+  return id !== undefined && printed.has(id);
+}
 
 /**
  * Render one `<person-group>` child — a `<name>`, `<collab>`, or `<etal>`. A
@@ -1788,8 +1845,8 @@ function renderCitationName(node: JatsNode): string {
  * Its child elements carry no punctuation between them, so a flat
  * `textContent()` runs every field together (`DomanJ.L.…Cell18618…`). Walk the
  * direct children in document order, joining author names with `, ` and
- * labeling typed `<pub-id>`s, so the output reads as a citation rather than a
- * token run. (#69)
+ * labeling typed `<pub-id>`s ({@link PUB_ID_LABELS}), so the output reads as a
+ * citation rather than a token run. (#69)
  *
  * Two field pairs are joined the way a citation prints them rather than by a
  * space, which read as two unrelated numbers: an `<fpage>` followed by its
@@ -1809,9 +1866,7 @@ function renderElementCitation(node: JatsNode): string {
     if (tag === 'person-group') {
       part = childrenOf(child).map(renderCitationName).filter(Boolean).join(', ');
     } else if (tag === 'pub-id') {
-      const value = textContent(child);
-      const label = PUB_ID_LABELS[attrOf(child, 'pub-id-type') ?? ''];
-      part = value && label ? `${label} ${value}` : value;
+      part = renderCitationId(attrOf(child, 'pub-id-type'), textContent(child))?.text ?? '';
     } else {
       // Element field (source, volume, year, fpage, …) or a bare text node;
       // textContent renders both, and empty results drop out of the join.
@@ -1866,28 +1921,62 @@ interface CitationRun {
 
 /** One child element of a citation run, rendered. */
 interface CitationPart extends CitationRun {
-  /** The renderer inserted a `pub-id-type` label in front of the value. */
+  /** The renderer inserted a {@link PUB_ID_LABELS} label in front of the value. */
   labeled: boolean;
 }
 
+/** True when the citation's own text already prints the linked identifier `labeled` (`DOI 10.1000/x`). */
+type PrintsId = (labeled: string) => boolean;
+
 /**
- * Render one child element of a `<mixed-citation>` or name wrapper. `before` is
- * the end of the citation text written so far ({@link ID_PREFIX_WINDOW}), which
- * a `<pub-id>` reads for a literal prefix already naming its type. An `<etal>` reads as its own text, or as
- * `et al.` when it is empty — as nearly every deposit leaves it. A `<collab>` reads its own name,
- * without nested members or footnote markers. (#251)
+ * Render an identifier: its label and value, or the value alone when its type
+ * has no label or `before`, the text it follows, already ends on a literal
+ * prefix naming that type. Undefined when the deposit gives no value.
  */
-function renderCitationPart(child: JatsNode, tag: string, before: string): CitationPart {
+function renderCitationId(
+  type: string | undefined,
+  value: string,
+  before = '',
+): CitationPart | undefined {
+  if (!value) return;
+  const label = type && PUB_ID_LABELS.get(type);
+  return label && !hasLiteralIdPrefix(before, type)
+    ? { text: `${label} ${value}`, labeled: true, suppliedEtal: false }
+    : { text: value, labeled: false, suppliedEtal: false };
+}
+
+/**
+ * Render one child element of a `<mixed-citation>` or name wrapper, or undefined
+ * for one that contributes nothing, not even the element the next one follows.
+ *
+ * `before` is the end of the citation text written so far
+ * ({@link ID_PREFIX_WINDOW}), which an identifier reads for a literal prefix
+ * already naming its type. An `<ext-link>` without text whose `ext-link-type` is
+ * a labeled type is the `<pub-id>` a converted copy replaced: it reads as one,
+ * unless it would be labeled and the citation's own text `prints` it. (#352) Any
+ * other link reads as its text.
+ *
+ * An `<etal>` reads as its own text, or as `et al.` when it is empty — as nearly
+ * every deposit leaves it. A `<collab>` reads its own name, without nested
+ * members or footnote markers. (#251)
+ */
+function renderCitationPart(
+  child: JatsNode,
+  tag: string,
+  before: string,
+  prints: PrintsId,
+): CitationPart | undefined {
   if (tag === 'pub-id') {
-    const value = textContent(child);
-    const type = attrOf(child, 'pub-id-type') ?? '';
-    const label = PUB_ID_LABELS[type];
-    if (value && label && !hasLiteralIdPrefix(before, type)) {
-      return { text: `${label} ${value}`, labeled: true, suppliedEtal: false };
-    }
-    return { text: value, labeled: false, suppliedEtal: false };
+    return renderCitationId(attrOf(child, 'pub-id-type'), textContent(child), before);
   }
-  if (NAME_WRAPPER_TAGS.has(tag)) return { ...renderCitationRun(child, true), labeled: false };
+  const linkType = tag === 'ext-link' ? attrOf(child, 'ext-link-type') : undefined;
+  if (linkType && PUB_ID_LABELS.has(linkType) && !textContent(child)) {
+    const id = renderCitationId(linkType, attrOf(child, 'xlink:href')?.trim() ?? '', before);
+    return id?.labeled && prints(id.text) ? undefined : id;
+  }
+  if (NAME_WRAPPER_TAGS.has(tag)) {
+    return { ...renderCitationRun(child, true, prints), labeled: false };
+  }
   const text = rawTextContent(child, tag === 'collab' ? COLLAB_NON_NAME_TAGS : undefined);
   if (tag === 'etal' && !text) return { text: SUPPLIED_ETAL, labeled: false, suppliedEtal: true };
   return { text, labeled: false, suppliedEtal: false };
@@ -1920,14 +2009,15 @@ function renderCitationPart(child: JatsNode, tag: string, before: string): Citat
  * `<string-name>`'s parts — are kept as written, so a fixed separator never
  * doubles punctuation the source has. Inside a wrapper an element that renders
  * nothing is skipped; at the citation's own level it still counts as the
- * element the next one follows. Returns raw text; the caller collapses
- * whitespace once over the finished citation.
+ * element the next one follows, unless it is an identifier with no value or one
+ * the text already `prints`. Returns raw text; the caller collapses whitespace
+ * once over the finished citation.
  *
  * Whitespace is held in `gap` until what follows it decides whether it is
  * written, so no step re-reads the text already written and the cost stays
  * linear in the size of the citation.
  */
-function renderCitationRun(node: JatsNode, wrapper: boolean): CitationRun {
+function renderCitationRun(node: JatsNode, wrapper: boolean, prints: PrintsId): CitationRun {
   let text = '';
   /** Whitespace not yet written: the end of the last element's text, then source whitespace after it. */
   let gap = '';
@@ -1973,8 +2063,8 @@ function renderCitationRun(node: JatsNode, wrapper: boolean): CitationRun {
     if (tag === 'related-article' && isNoticeType(attrOf(child, 'related-article-type'))) {
       continue;
     }
-    const part = renderCitationPart(child, tag, recent);
-    if (!part.text && (wrapper || tag === 'pub-id')) continue;
+    const part = renderCitationPart(child, tag, recent, prints);
+    if (!part || (wrapper && !part.text)) continue;
 
     if (previous && PERSON_TAGS.has(previous) && PERSON_TAGS.has(tag)) write(', ');
     else write((previous && !gap) || part.labeled ? `${gap} ` : gap);
@@ -2012,19 +2102,43 @@ function hasLiteralIdPrefix(rendered: string, pubIdType: string): boolean {
  * which abstracts, titles, and body paragraphs share and where zero-gap
  * adjacency is often intentional.
  *
- * Typed `<pub-id>`s are labeled (unless literal prefix text already names the
- * type), and a single space separates two adjacent elements that carry nothing
- * between them. A label is text this renderer inserts rather than source
- * content, so it is separated from whatever precedes it as well — publisher
- * styles routinely close the prose on punctuation (`… (2020).`, `…021]`) and a
- * label butted against that reads as one token. Source transitions that already
- * carry punctuation or whitespace are emitted unchanged; the trailing whitespace
- * collapse keeps a whitespace-only gap at one space. An author list whose names
- * the source left unseparated reads with `, ` between them and `et al.` for an
- * empty `<etal/>` (see {@link renderCitationRun}). (#209)
+ * Typed `<pub-id>`s, and the empty `<ext-link>`s a converted copy holds in
+ * their place, are labeled (unless literal prefix text already names the type),
+ * and a single space separates two adjacent elements that carry nothing between
+ * them. A linked identifier the citation prints without its links is left out:
+ * that text is rendered and read once, when the first link asks. (#352)
+ *
+ * A label is text this renderer inserts rather than source content, so it is
+ * separated from whatever precedes it as well — publisher styles routinely close
+ * the prose on punctuation (`… (2020).`, `…021]`) and a label butted against
+ * that reads as one token. Source transitions that already carry punctuation or
+ * whitespace are emitted unchanged; the trailing whitespace collapse keeps a
+ * whitespace-only gap at one space. An author list whose names the source left
+ * unseparated reads with `, ` between them and `et al.` for an empty `<etal/>`
+ * (see {@link renderCitationRun}). (#209)
  */
 function renderMixedCitation(node: JatsNode): string {
-  return renderCitationRun(node, false).text.replace(/\s+/g, ' ').trim();
+  let own: ReadonlySet<string> | undefined;
+  const prints: PrintsId = (labeled) => {
+    own ??= printedIds(renderCitationRun(node, false, () => true).text);
+    return holdsId(own, labeled);
+  };
+  return renderCitationRun(node, false, prints).text.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * `citation`, the rendered mixed form of a `<citation-alternatives>`, followed by
+ * each labeled identifier that only the structured form beside it carries: a
+ * mixed form can give the PMID and leave the DOI out (PMC11176230 `CR15`).
+ */
+function withStructuredIds(citation: string, structured: JatsNode): string {
+  const printed = printedIds(citation);
+  const missing = new Set<string>();
+  for (const child of findAll(structured, 'pub-id')) {
+    const id = renderCitationId(attrOf(child, 'pub-id-type'), textContent(child));
+    if (id?.labeled && !holdsId(printed, id.text)) missing.add(id.text);
+  }
+  return [citation, ...missing].join(' ');
 }
 
 /** The elements a citation is deposited in, in a `<ref>` or set in prose. */
@@ -2037,7 +2151,9 @@ const CITATION_TAGS: ReadonlySet<string> = new Set([
 /**
  * Render a citation: a `<mixed-citation>` or `<element-citation>` by its own
  * renderer, and a container of them — a `<citation-alternatives>` or a `<ref>` —
- * by the mixed form it holds, else the structured one. One rule for a reference
+ * by the mixed form it holds, else the structured one. Only a
+ * `<citation-alternatives>` states that its forms cite one work, so only there
+ * does the structured form add to the mixed one. One rule for a reference
  * and for a citation set in prose, such as the self-citation Wiley deposits in a
  * front `<notes>`, which plain flow text would render with its adjacent
  * `<pub-id>`s fused into one number (`PMC1280606341675504`) and an
@@ -2050,8 +2166,13 @@ function renderCitation(node: JatsNode): string {
     case 'element-citation':
       return renderElementCitation(node);
     default: {
-      const form = findOne(node, 'mixed-citation') ?? findOne(node, 'element-citation');
-      return form ? renderCitation(form) : '';
+      const mixed = findOne(node, 'mixed-citation');
+      const structured = findOne(node, 'element-citation');
+      if (!mixed) return structured ? renderElementCitation(structured) : '';
+      const citation = renderMixedCitation(mixed);
+      return citation && structured && tagNameOf(node) === 'citation-alternatives'
+        ? withStructuredIds(citation, structured)
+        : citation;
     }
   }
 }

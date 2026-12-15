@@ -4600,6 +4600,9 @@ describe('reference rendering runs in linear time (#209)', () => {
   const nameNode = el('name', [el('surname', [t('A')]), el('given-names', [t('B')])]);
   const inPersonGroup = (children: JatsNode[]) =>
     el('mixed-citation', [el('person-group', children)]);
+  /** The empty `<ext-link>` a converted copy holds in place of a `<pub-id>`. */
+  const linkedId = (type: string, href: string) =>
+    el('ext-link', [], { '@_ext-link-type': type, '@_xlink:href': href });
 
   it.each([
     // `<name>…</name><name>…</name>`: a ", " owed between every pair.
@@ -4632,6 +4635,44 @@ describe('reference rendering runs in linear time (#209)', () => {
       [el('fpage', [t('1')]), el('lpage', [t('2')])],
       32,
     ],
+    // Every linked identifier asks whether the citation's own text prints it. (#352)
+    [
+      'linked identifiers',
+      (units: JatsNode[]) => el('mixed-citation', units),
+      [linkedId('pmid', '1')],
+      49,
+    ],
+    // Every structured identifier asks the same of the mixed form.
+    [
+      'identifiers of both citation forms',
+      (units: JatsNode[]) =>
+        el('citation-alternatives', [el('element-citation', units), el('mixed-citation', units)]),
+      [el('pub-id', [t('1')], { '@_pub-id-type': 'pmid' })],
+      74,
+    ],
+    ...(
+      [
+        ['DOI prefixes that never reach a suffix', '', '10.1234.', ''],
+        ['a DOI holding a run of closing punctuation', '10.1000/x', ').', 'y'],
+        ['DOIs on one line before a line break', '', '10.1000/x ', '\ny'],
+        ['identifier types without a value', '', 'pmid : pmcid', ''],
+        ['percent-encoded characters', '', '%2F', ''],
+        ['line breaks throughout', '', 'x  \r\n', ''],
+      ] as const
+    ).map(
+      ([label, start, unit, end]): [
+        string,
+        (units: JatsNode[]) => JatsNode,
+        JatsNode[],
+        number,
+      ] => [
+        `a linked DOI after ${label}`,
+        (units) =>
+          el('mixed-citation', [t(start), ...units, t(end), linkedId('doi', '10.1000/x.1')]),
+        [t(unit)],
+        unit.length,
+      ],
+    ),
   ])(
     'renders %s in linear CPU time',
     (_label, wrap, unit, unitChars) => {
@@ -4642,6 +4683,11 @@ describe('reference rendering runs in linear time (#209)', () => {
             el('ref', [wrap(repeat(unit as JatsNode[], unitChars as number, chars))]),
           ]),
         ]);
+      // Smaller sizes first: a quadratic render fails here rather than holding the suite at 320k
+      for (const chars of [20_000, 80_000]) {
+        const back = at(chars);
+        expect(cpuMs(() => extractReferences(back))).toBeLessThan(200);
+      }
       const small = at(5_000);
       const large = at(320_000);
       // The whole input must render, or the timing below measures an empty walk
@@ -5855,5 +5901,366 @@ describe('reference notice links (#343)', () => {
     expect(parsed.references?.[1]?.notices).toEqual([
       { type: 'expression-of-concern', pmcId: 'PMC666' },
     ]);
+  });
+});
+
+describe('identifiers Europe PMC links in a converted reference (#352)', () => {
+  const XLINK = 'xmlns:xlink="http://www.w3.org/1999/xlink"';
+
+  /** The empty `<ext-link>` a converted copy holds in place of each `<pub-id>`. */
+  const link = (type: string, href: string) =>
+    `<ext-link ${XLINK} ext-link-type="${type}" xlink:href="${href}"/>`;
+
+  /** The one reference of an article whose `<ref>` holds `ref`. */
+  const reference = (ref: string) =>
+    parsePmcArticle(
+      jatsArticle(
+        `<article><body><sec sec-type="ref-list"><ref-list><ref id="R1">${ref}</ref></ref-list></sec></body></article>`,
+      ),
+    ).references?.[0];
+
+  /** The rendered citation of a converted reference: its text in one element, then its links. */
+  const converted = (text: string, ...links: string[]) =>
+    reference(
+      `<mixed-citation><named-content content-type="citation-string">${text}</named-content>${links.join('')}</mixed-citation>`,
+    )?.citation;
+
+  it('labels the DOI, PMCID and PMID in document order beside an unchanged notice (PMC7909120 R1)', () => {
+    expect(
+      reference(
+        '<label>[1]</label><mixed-citation><named-content content-type="citation-string">Yang L, Jia X, Yang J. Tranexamic acid reduces blood cost in long-segment spinal fusion surgery: A randomized controlled study protocol. <italic>Medicine</italic>. 2020. \n99:e22069.</named-content>' +
+          link('doi', '10.1097/MD.0000000000022069') +
+          link('pmcid', 'PMC7489668') +
+          link('pmid', '32925743') +
+          link(
+            'google-scholar',
+            'journal=Medicine&amp;volume=99&amp;publication_year=2020&amp;pages=e22069&amp;pmid=32925743&amp;doi=10.1097/MD.0000000000022069&amp;',
+          ) +
+          `<related-article ${XLINK} related-article-type="retraction-forward" ext-link-type="pmcid" xlink:href="PMC8830871"/></mixed-citation>`,
+      ),
+    ).toEqual({
+      id: 'R1',
+      label: '1',
+      citation:
+        'Yang L, Jia X, Yang J. Tranexamic acid reduces blood cost in long-segment spinal fusion surgery: A randomized controlled study protocol. Medicine. 2020. 99:e22069. DOI 10.1097/MD.0000000000022069 PMCID PMC7489668 PMID 32925743',
+      notices: [{ type: 'retraction-forward', pmcId: 'PMC8830871' }],
+    });
+  });
+
+  it.each([
+    [
+      'the same DOI closing a sentence (PMC13316373 R1)',
+      'Lancet. 2024;403(10428):710–711. doi: 10.1016/S0140-6736(23)01011-5.',
+      '10.1016/S0140-6736(23)01011-5',
+      '38364837',
+    ],
+    [
+      'the DOI in another casing (PMC11176230 CR24)',
+      'Ren Fail 26:339–344. 10.1081/JDI-120039812\n',
+      '10.1081/jdi-120039812',
+      '15462098',
+    ],
+    [
+      'a DOI ending in the digits of the PMID (PMC4769382 R8)',
+      'Am J Respir Crit Care Med\n1996;154:\n1450–5. 10.1164/ajrccm.154.5.8912763',
+      '10.1164/ajrccm.154.5.8912763',
+      '8912763',
+    ],
+    [
+      'the DOI inside a link (PMC13520915 bib0039)',
+      'N Engl J Med. 2020;382(25) http://www.nejm.org/doi/10.1056/NEJMoa2007621 June 18',
+      '10.1056/NEJMoa2007621',
+      '32356626',
+    ],
+    [
+      'the DOI percent-encoded inside a link',
+      'Stat Med. 1998. https://doi.org/10.1002%2F(SICI)1097-0258(19980430)17:8%3C873::AID-SIM779%3E3.0.CO;2-I.',
+      '10.1002/(SICI)1097-0258(19980430)17:8&lt;873::AID-SIM779&gt;3.0.CO;2-I',
+      '9595616',
+    ],
+    ['the DOI in parentheses', 'Cell (doi:10.1000/x.1).', '10.1000/x.1', '11'],
+    [
+      'the DOI with a [doi] tag attached (PMC11176230 CR6)',
+      'Amino Acids 40:1325–1331. 10.1007/s00726-011-0853-y[doi]\n',
+      '10.1007/s00726-011-0853-y',
+      '21387089',
+    ],
+    [
+      'a DOI with brackets of its own',
+      'Ecology 82:290. 10.1890/0012-9658(2001)082[0290:FMMTMD]2.0.CO;2.',
+      '10.1890/0012-9658(2001)082[0290:FMMTMD]2.0.CO;2',
+      '11',
+    ],
+    ['a DOI divided by inline markup', 'Cell. 10.1000/<italic>x</italic>.1', '10.1000/x.1', '11'],
+  ])(
+    'prints the DOI once and still adds the PMID where the text holds %s',
+    (_label, text, doi, pmid) => {
+      const printed = converted(text);
+      expect(converted(text, link('doi', doi), link('pmid', pmid))).toBe(`${printed} PMID ${pmid}`);
+    },
+  );
+
+  it.each([
+    ['only a longer DOI that starts with the linked one', 'Cell. 10.1000/x.12', '10.1000/x.1'],
+    ['a component of the linked DOI', 'Cell. 10.1000/x.1.s001', '10.1000/x.1'],
+    ['only the start of the linked DOI', 'Cell. 10.1000/x', '10.1000/x.1'],
+    ['no DOI', 'Cell. 2020.', '10.1000/x.1'],
+  ])('adds the DOI where the text holds %s', (_label, text, doi) => {
+    expect(converted(text, link('doi', doi))).toBe(`${text} DOI ${doi}`);
+  });
+
+  it('adds a DOI that only a notice link names, which the citation leaves out', () => {
+    expect(
+      reference(
+        `<mixed-citation>Cell. 2020.${link('doi', '10.1000/x.1')}` +
+          `<related-article related-article-type="retraction-forward">Retracts 10.1000/x.1 </related-article></mixed-citation>`,
+      )?.citation,
+    ).toBe('Cell. 2020. DOI 10.1000/x.1');
+  });
+
+  it.each([
+    ['PMID', 'pmid', '7489668'],
+    ['PMCID', 'pmcid', 'PMC7489668'],
+  ])('adds a %s unless the text names its type in front of it', (label, type, id) => {
+    const inDoi = `Cell. 10.1000/${id}`;
+    expect(converted(inDoi, link(type, id))).toBe(`${inDoi} ${label} ${id}`);
+    expect(converted(`Cell 1:${id}`, link(type, id))).toBe(`Cell 1:${id} ${label} ${id}`);
+    const longer = `Cell. ${label}: ${id}1.`;
+    expect(converted(longer, link(type, id))).toBe(`${longer} ${label} ${id}`);
+    const named = `Cell. ${label}: ${id}.`;
+    expect(converted(named, link(type, id))).toBe(named);
+  });
+
+  it('does not repeat an identifier a <pub-id> of the same citation already gives', () => {
+    expect(
+      reference(
+        '<mixed-citation>Cell. 2020.<pub-id pub-id-type="doi">10.1000/x.1</pub-id><pub-id pub-id-type="pmid">11</pub-id>' +
+          `${link('doi', '10.1000/x.1')}${link('pmid', '11')}${link('pmcid', 'PMC12')}</mixed-citation>`,
+      )?.citation,
+    ).toBe('Cell. 2020. DOI 10.1000/x.1 PMID 11 PMCID PMC12');
+  });
+
+  it('leaves no space or separator where a repeated DOI is left out', () => {
+    const doi = link('doi', '10.1000/x.1');
+    const citation = (content: string) =>
+      reference(`<mixed-citation>${content}</mixed-citation>`)?.citation;
+    expect(citation(`<source>10.1000/x.1</source>${doi}.`)).toBe('10.1000/x.1.');
+    expect(citation(`${doi}10.1000/x.1`)).toBe('10.1000/x.1');
+    expect(citation(`<source>Cell</source>${doi}<comment>(10.1000/x.1)</comment>`)).toBe(
+      'Cell (10.1000/x.1)',
+    );
+    expect(
+      citation(
+        `10.1000/x.1 <person-group><name><surname>A</surname></name>${doi}<name><surname>B</surname></name></person-group>`,
+      ),
+    ).toBe('10.1000/x.1 A, B');
+  });
+
+  it('fills a literal prefix the text ends on, without a second label', () => {
+    expect(converted('Cell. 2020. doi:', link('doi', '10.1000/x.1'), link('pmid', '11'))).toBe(
+      'Cell. 2020. doi: 10.1000/x.1 PMID 11',
+    );
+    expect(converted('Cell. https://doi.org/10.1000/x.1. doi:', link('doi', '10.1000/x.1'))).toBe(
+      'Cell. https://doi.org/10.1000/x.1. doi: 10.1000/x.1',
+    );
+  });
+
+  it('renders every other <ext-link> as its own text', () => {
+    expect(
+      converted(
+        `Cell. 2020. <ext-link ${XLINK} ext-link-type="uri" xlink:href="https://example.org/a">https://example.org/a</ext-link>`,
+        link('google-scholar', 'journal=Cell&amp;pmid=11&amp;doi=10.1000/x.1&amp;'),
+        link('uri', 'https://example.org/b'),
+        link('doi', ' '),
+      ),
+    ).toBe('Cell. 2020. https://example.org/a');
+    expect(
+      reference(
+        `<mixed-citation>See <ext-link ${XLINK} ext-link-type="doi" xlink:href="10.1000/x.1">the article</ext-link> and <ext-link ${XLINK} ext-link-type="pmcid" xlink:href="PMC12">its correction</ext-link>.</mixed-citation>`,
+      )?.citation,
+    ).toBe('See the article and its correction.');
+  });
+
+  it('applies to a citation set in prose', () => {
+    expect(
+      parsePmcArticle(
+        jatsArticle(
+          articleXml(
+            '',
+            `<sec><title>S</title><p>See <mixed-citation><named-content>Doman JL. Cell. doi: 10.1000/x.1</named-content>${link('doi', '10.1000/x.1')}${link('pmid', '37657419')}</mixed-citation>, and others.</p></sec>`,
+          ),
+        ),
+      ).sections[0]?.text,
+    ).toBe('See Doman JL. Cell. doi: 10.1000/x.1 PMID 37657419, and others.');
+  });
+});
+
+describe('identifiers only the structured form of a citation carries', () => {
+  const id = (type: string, value: string) => `<pub-id pub-id-type="${type}">${value}</pub-id>`;
+
+  /** The citation of a `<ref>` holding a structured form with `structured`, and the mixed form `mixed`. */
+  const alternatives = (structured: string, mixed: string) =>
+    `<citation-alternatives><element-citation publication-type="journal"><source>J Biol Chem</source>${structured}</element-citation>` +
+    `<mixed-citation publication-type="journal">${mixed}</mixed-citation></citation-alternatives>`;
+
+  const citationOf = (ref: string) =>
+    parsePmcArticle(
+      jatsArticle(
+        `<article><back><ref-list><ref id="CR1">${ref}</ref></ref-list></back></article>`,
+      ),
+    ).references?.[0]?.citation;
+
+  it('follows the mixed form with a DOI it leaves out (PMC11176230 CR15)', () => {
+    expect(
+      citationOf(
+        alternatives(
+          id('doi', '10.1016/S0021-9258(18)64389-3') + id('pmid', '13700027'),
+          `Fitch CD, Hsu C, Dinning JS (1961) The mechanism of kidney transamidinase reduction in vitamin E-deficient rabbits. J Biol Chem 236:490–492${id('pmid', '13700027')}\n`,
+        ),
+      ),
+    ).toBe(
+      'Fitch CD, Hsu C, Dinning JS (1961) The mechanism of kidney transamidinase reduction in vitamin E-deficient rabbits. J Biol Chem 236:490–492 PMID 13700027 DOI 10.1016/S0021-9258(18)64389-3',
+    );
+  });
+
+  it('adds nothing the mixed form prints as text or tags (PMC11176230 CR4, CR24)', () => {
+    expect(
+      citationOf(
+        alternatives(
+          id('doi', '10.1016/s0021-9258(17)30910-9') + id('pmid', '20238607'),
+          `J Biol Chem 168:493–510. 10.1016/s0021-9258(17)30910-9${id('pmid', '20238607')}\n`,
+        ),
+      ),
+    ).toBe('J Biol Chem 168:493–510. 10.1016/s0021-9258(17)30910-9 PMID 20238607');
+    expect(
+      citationOf(
+        alternatives(
+          id('doi', '10.1081/JDI-120039812') + id('pmid', '15462098'),
+          `Ren Fail 26:339–344. 10.1081/JDI-120039812${id('pmid', '15462098')}\n<pub-id pub-id-type="doi" assigning-authority="pmc">10.1081/jdi-120039812</pub-id>`,
+        ),
+      ),
+    ).toBe('Ren Fail 26:339–344. 10.1081/JDI-120039812 PMID 15462098 DOI 10.1081/jdi-120039812');
+  });
+
+  it('judges a PMID and PMCID by the type named in front, never by their digits alone', () => {
+    const structured = id('pmid', '8912763') + id('pmcid', 'PMC12');
+    expect(citationOf(alternatives(structured, 'Chest. 10.1164/ajrccm.154.5.8912763'))).toBe(
+      'Chest. 10.1164/ajrccm.154.5.8912763 PMID 8912763 PMCID PMC12',
+    );
+    expect(citationOf(alternatives(structured, 'Chest. PMID: 8912763; PMCID: PMC12.'))).toBe(
+      'Chest. PMID: 8912763; PMCID: PMC12.',
+    );
+  });
+
+  it('adds only labeled identifiers, each once', () => {
+    expect(
+      citationOf(
+        alternatives(
+          id('publisher-id', 'P1') +
+            id('pii', 'S00') +
+            id('doi', '10.1000/x.1') +
+            id('doi', '10.1000/x.1') +
+            id('pmid', ''),
+          'Cell. 2020.',
+        ),
+      ),
+    ).toBe('Cell. 2020. DOI 10.1000/x.1');
+  });
+
+  it('keeps two citations of one <ref> apart, since only <citation-alternatives> says they are the same work', () => {
+    expect(
+      citationOf(
+        `<element-citation><source>Cell</source>${id('doi', '10.1000/other')}</element-citation><mixed-citation>Nature. 2020.</mixed-citation>`,
+      ),
+    ).toBe('Nature. 2020.');
+  });
+
+  it('applies to a citation set in prose', () => {
+    expect(
+      parsePmcArticle(
+        jatsArticle(
+          articleXml(
+            '',
+            `<sec><title>S</title><p>See ${alternatives(id('doi', '10.1000/x.1'), 'Cell. 2020')}, and others.</p></sec>`,
+          ),
+        ),
+      ).sections[0]?.text,
+    ).toBe('See Cell. 2020 DOI 10.1000/x.1, and others.');
+  });
+});
+
+describe('a contributor group whose content-type names the role its members share', () => {
+  /** A `<contrib-group>` of `contribs`, its role named on the group. */
+  const group = (contentType: string | undefined, contribs: string) =>
+    `<contrib-group${contentType === undefined ? '' : ` content-type="${contentType}"`}>${contribs}</contrib-group>`;
+
+  const contrib = (surname: string, type?: string) =>
+    `<contrib${type ? ` contrib-type="${type}"` : ''}><name><surname>${surname}</surname></name><aff>${surname} Institute</aff></contrib>`;
+
+  /** Author surnames, and the affiliations, of an article holding `groups`. */
+  const read = (...groups: string[]) => {
+    const { authors, affiliations } = parsePmcArticle(jatsArticle(articleXml(groups.join(''))));
+    return { authors: authors?.map((author) => author.lastName), affiliations };
+  };
+
+  it('leaves out the academic editor of a converted copy (PMC10707391)', () => {
+    expect(
+      parsePmcArticle(
+        jatsArticle(
+          articleXml(
+            '<contrib-group content-type="author"><contrib><name name-style="western"><surname>Rondagh</surname><given-names initials="M">Mathies</given-names></name><xref ref-type="aff" rid="af1-jcm-12-07211">1</xref></contrib></contrib-group>' +
+              '<contrib-group content-type="editor"><contrib><name name-style="western"><surname>Klinge</surname><given-names initials="P">Petra</given-names></name><role>Academic Editor</role></contrib></contrib-group>',
+          ),
+        ),
+      ).authors,
+    ).toEqual([{ lastName: 'Rondagh', givenNames: 'Mathies' }]);
+  });
+
+  it.each([
+    'editor',
+    'conference-editors',
+    'issue-editors',
+    'Editors',
+    'Academic Editor',
+    'reviewer',
+    'reviewers',
+    'translator',
+  ])('leaves an untyped contributor of a "%s" group out of authors and affiliations', (role) => {
+    expect(
+      read(
+        group('author', contrib('Author')),
+        group(role, `${contrib('Other')}<aff>Shared Institute</aff>`),
+      ),
+    ).toEqual({ authors: ['Author'], affiliations: ['Author Institute'] });
+  });
+
+  // JATS takes any text here, so a role that names no editor, reviewer, or translator settles nothing.
+  it.each([
+    undefined,
+    '',
+    'author',
+    'authors',
+    'Authors',
+    'author-group',
+    'corresponding-author',
+    'contributors',
+    'section',
+  ])(
+    'keeps an untyped contributor of a group typed %j, and the affiliation the group shares',
+    (role) => {
+      expect(read(group(role, `${contrib('Author')}<aff>Shared Institute</aff>`))).toEqual({
+        authors: ['Author'],
+        affiliations: ['Author Institute', 'Shared Institute'],
+      });
+    },
+  );
+
+  it("reads a contributor's own type over the group's", () => {
+    expect(
+      read(
+        group('editor', contrib('Typed author', 'author') + contrib('Untyped')),
+        group('author', contrib('Typed editor', 'editor')),
+      ),
+    ).toEqual({ authors: ['Typed author'], affiliations: ['Typed author Institute'] });
   });
 });
