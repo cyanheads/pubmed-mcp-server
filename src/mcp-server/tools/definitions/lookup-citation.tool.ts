@@ -2,7 +2,8 @@
  * @fileoverview Citation lookup tool. Resolves partial bibliographic references
  * to PubMed IDs using NCBI's ECitMatch service, then verifies author agreement
  * against ESummary to catch cases where ECitMatch's journal+volume+page weighting
- * returns a PMID whose author roster doesn't contain the queried author.
+ * returns a PMID whose author roster doesn't contain the queried author, and
+ * checks a queried year against the article's print and electronic dates.
  * `citations` is advertised as an array of 1–25 citations. A lone citation
  * object is wrapped into a one-element array before validation, and `citation`
  * is accepted as an alias for `citations`. Every citation-shape rule lives in
@@ -31,6 +32,11 @@ import { hasVisibleText } from './_visible-text.js';
 /** Extract the surname token (first whitespace-separated part) from an author string. */
 function surname(name: string): string {
   return name.trim().split(/\s+/)[0]?.toLowerCase() ?? '';
+}
+
+/** The years a date spans: one, or both ends of a range (`2006-12-12/2007-01-01`). (#293) */
+function yearsOf(date: string): string[] {
+  return [...new Set(date.split('/').map((end) => end.slice(0, 4)))];
 }
 
 /**
@@ -283,7 +289,7 @@ export const lookupCitationTool = tool('pubmed_lookup_citation', {
 
     const summaryByPmid = new Map<
       string,
-      { authors?: string; authorNames?: string[]; pubDate?: string }
+      { authors?: string; authorNames?: string[]; epubDate?: string; pubDate?: string }
     >();
     if (matchedPmids.length > 0) {
       // Version 2.0, because the version 1 DocSum drops what verification
@@ -300,6 +306,7 @@ export const lookupCitationTool = tool('pubmed_lookup_citation', {
           ...(s.authors && { authors: s.authors }),
           ...(s.authorNames?.length && { authorNames: s.authorNames }),
           ...(s.pubDate && { pubDate: s.pubDate }),
+          ...(s.epubDate && { epubDate: s.epubDate }),
         });
       }
     }
@@ -338,7 +345,7 @@ export const lookupCitationTool = tool('pubmed_lookup_citation', {
       if (!summary) return base;
 
       const warnings: Warning[] = [];
-      const { authors, authorNames, pubDate } = summary;
+      const { authors, authorNames, epubDate, pubDate } = summary;
 
       if (authors) {
         const firstAuthor = authors.split(', ')[0]?.trim();
@@ -365,25 +372,23 @@ export const lookupCitationTool = tool('pubmed_lookup_citation', {
         }
       }
 
-      if (queriedYear && pubDate) {
-        // A range (`2006-12-12/2007-01-01`) matches a citation dated by either end's year (#293)
-        const [startYear = '', endYear = startYear] = pubDate
-          .split('/')
-          .map((end) => end.slice(0, 4));
-        const year = queriedYear.trim();
-        const matchedYear = endYear === startYear ? startYear : `${startYear}/${endYear}`;
-        if (year !== startYear && year !== endYear) {
-          warnings.push({
-            code: 'year_mismatch',
-            message: `Queried year "${queriedYear}" does not match matched article year "${matchedYear}" (pubDate ${pubDate}). ECitMatch tolerates year disagreement — verify before using this PMID.`,
-          });
-          ctx.log.warning('Citation match returned PMID with year mismatch', {
-            key: r.key,
-            pmid: r.pmid,
-            queriedYear,
-            matchedYear,
-          });
-        }
+      // A citation may give the year of the print issue or of the online version,
+      // and ECitMatch matches an online year that came first. (#356) A record with no
+      // readable print date isn't checked: the queried year may be that date.
+      const acceptedYears = [pubDate, epubDate].flatMap((date) => (date ? yearsOf(date) : []));
+      if (queriedYear && pubDate && !acceptedYears.includes(queriedYear.trim())) {
+        const matchedYear = yearsOf(pubDate).join('/');
+        const dates = `pubDate ${pubDate}${epubDate ? `, epubDate ${epubDate}` : ''}`;
+        warnings.push({
+          code: 'year_mismatch',
+          message: `Queried year "${queriedYear}" does not match matched article year "${matchedYear}" (${dates}). ECitMatch tolerates year disagreement — verify before using this PMID.`,
+        });
+        ctx.log.warning('Citation match returned PMID with year mismatch', {
+          key: r.key,
+          pmid: r.pmid,
+          queriedYear,
+          matchedYear,
+        });
       }
 
       if (warnings.length > 0) base.warnings = warnings;

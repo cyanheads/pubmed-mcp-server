@@ -42,7 +42,10 @@ const { lookupCitationTool } = await import(
  * every Bookshelf line tried (`genereviews|1993`, `genereviews|2018`, the NICE
  * book's title), and `NOT_FOUND` to the 2025 Health Technol Assess line. It
  * matched `nurs times|2006|102|35` to 17212296 and answered `NOT_FOUND` to the
- * 2007 and 2005 lines, which stand in for a match here.
+ * 2007 and 2005 lines, which stand in for a match here. It matched
+ * `j plan educ res|43|525` to 38883690 dated 2020 or 2023, and `endoscopy|55|C14`
+ * to 39701556 dated 2023; their other years answered `NOT_FOUND` and stand in for
+ * a match here, as do the PLoS One and `undated j` lines.
  */
 const ECITMATCH_PMIDS: Record<string, string> = {
   'health technol assess|2026|30|1': '42474064',
@@ -55,6 +58,16 @@ const ECITMATCH_PMIDS: Record<string, string> = {
   'nurs times|2006|102|35': '17212296',
   'nurs times|2007|102|35': '17212296',
   'nurs times|2005|102|35': '17212296',
+  'j plan educ res|2020|43|525': '38883690',
+  'j plan educ res|2021|43|525': '38883690',
+  'j plan educ res|2023|43|525': '38883690',
+  'endoscopy|2022|55|C14': '39701556',
+  'endoscopy|2023|55|C14': '39701556',
+  'endoscopy|2024|55|C14': '39701556',
+  'plos one|2020|15|e0244611': '33383578',
+  'plos one|2021|15|e0244611': '33383578',
+  'undated j|2020|1|1': '99999998',
+  'undated j|2023|1|1': '99999998',
 };
 
 /** How version 2.0 answers a UID it holds no record for, verbatim from a live response. */
@@ -67,6 +80,29 @@ const UNKNOWN_UID_V2_RECORD =
  */
 const WEEKLY_ISSUE_V2_RECORD =
   '<DocumentSummary uid = "17212296"><PubDate>2006 Dec 12-2007 Jan 1</PubDate><EPubDate/><Source>Nurs Times</Source><Authors><Author><Name>Coad J</Name><AuthType>Author</AuthType><ClusterID/></Author><Author><Name>Hardicre J</Name><AuthType>Author</AuthType><ClusterID/></Author><Author><Name>Devitt P</Name><AuthType>Author</AuthType><ClusterID/></Author></Authors><Title>How to search for and use \'grey literature\' in research.</Title><DocType>citation</DocType><DocDate/></DocumentSummary>';
+
+const datedRecord = (
+  uid: string,
+  pubDate: string,
+  epubDate: string,
+  source: string,
+  name: string,
+) =>
+  `<DocumentSummary uid = "${uid}"><PubDate>${pubDate}</PubDate><EPubDate>${epubDate}</EPubDate><Source>${source}</Source><Authors><Author><Name>${name}</Name><AuthType>Author</AuthType><ClusterID/></Author></Authors><DocType>citation</DocType><DocDate/></DocumentSummary>`;
+
+/**
+ * Records dated by print and online publication, their `PubDate` and `EPubDate`
+ * as ESummary returned them 2026-12-14: online three years before print, online
+ * a year after print, and online only, where `PubDate` is the issue's bare year.
+ * 99999998 is made up: ESummary gave a `PubDate` on every record read, so a date
+ * the parser cannot read stands for a missing one. (#356)
+ */
+const ELECTRONIC_DATE_V2_RECORDS: [uid: string, record: string][] = [
+  ['38883690', datedRecord('38883690', '2023 Sep', '2020 Feb 18', 'J Plan Educ Res', 'Boeing G')],
+  ['39701556', datedRecord('39701556', '2023 Dec', '2024 Dec 19', 'Endoscopy', 'Maisterra S')],
+  ['33383578', datedRecord('33383578', '2020', '2020 Dec 31', 'PLoS One', 'Holcombe AO')],
+  ['99999998', datedRecord('99999998', 'Undated', '2020 Feb 18', 'Undated J', 'Boeing G')],
+];
 
 /** ecitmatch.cgi: one row per submitted line, the line echoed with its outcome appended. */
 function ecitmatchAnswer(bdata: string): string {
@@ -86,8 +122,8 @@ const V1_RECORD = /<DocSum><Id>(\d+)<\/Id>[\s\S]*?<\/DocSum>/g;
 /**
  * esummary.fcgi: the requested PMIDs, in request order, in the format the
  * request names. In version 2.0, 99999999 answers with the error record
- * ESummary returns for a UID it cannot summarize, and 17212296 with its own
- * record; any other PMID the fixtures do not hold is left out.
+ * ESummary returns for a UID it cannot summarize, and 17212296 and the
+ * {@link ELECTRONIC_DATE_V2_RECORDS} with their own records; any other PMID the fixtures do not hold is left out.
  */
 function esummaryAnswer(params: { id?: string; version?: string }): string {
   const v2 = params.version === '2.0';
@@ -98,6 +134,7 @@ function esummaryAnswer(params: { id?: string; version?: string }): string {
   if (v2) {
     records.set('99999999', UNKNOWN_UID_V2_RECORD);
     records.set('17212296', WEEKLY_ISSUE_V2_RECORD);
+    for (const [uid, record] of ELECTRONIC_DATE_V2_RECORDS) records.set(uid, record);
   }
   const head = xml.slice(0, xml.search(v2 ? /<DocumentSummary uid/ : /<DocSum>/));
   const body = (params.id ?? '')
@@ -413,6 +450,63 @@ describe('a match dated by a range is year-checked against either end (#293)', (
     expect(result.structured.totalWarnings).toBe(1);
     expect(result.text).toContain(`**Warnings:**\n- [year_mismatch] ${message}`);
     expect(result.text).toContain('**Next Step:** year_mismatch detected');
+  });
+});
+
+describe('a match is year-checked against its print and its electronic date (#356)', () => {
+  const PLANNING = { journal: 'J Plan Educ Res', volume: '43', firstPage: '525' };
+  const ENDOSCOPY = { journal: 'Endoscopy', volume: '55', firstPage: 'C14' };
+  const PLOS = { journal: 'PLoS One', volume: '15', firstPage: 'e0244611' };
+  const UNDATED = { journal: 'Undated J', volume: '1', firstPage: '1' };
+
+  it.each([
+    ['the electronic year, before print', { ...PLANNING, year: '2020' }],
+    ['the print year', { ...PLANNING, year: '2023' }],
+    ['the electronic year, after print', { ...ENDOSCOPY, year: '2024' }],
+    ['the print year, before the electronic one', { ...ENDOSCOPY, year: '2023' }],
+    ['the one year an online-only record has', { ...PLOS, year: '2020' }],
+    ['the electronic year, where no print date reads', { ...UNDATED, year: '2020' }],
+    ['any other year, where no print date reads to compare', { ...UNDATED, year: '2023' }],
+  ])('accepts %s, on both surfaces', async (_label, citation) => {
+    const result = await call([citation]);
+
+    expect(result.structured.results[0]).toMatchObject({ matched: true, status: 'matched' });
+    expect(result.structured.results[0]).not.toHaveProperty('warnings');
+    expect(result.structured.totalWarnings).toBe(0);
+    expect(result.text).not.toContain('year_mismatch');
+    expect(result.text).toContain('**Next Step:** PMID is ready');
+  });
+
+  it.each([
+    [
+      'between the two',
+      { ...PLANNING, year: '2021' },
+      'Queried year "2021" does not match matched article year "2023" (pubDate 2023-09, epubDate 2020-02-18).',
+    ],
+    [
+      'before both',
+      { ...ENDOSCOPY, year: '2022' },
+      'Queried year "2022" does not match matched article year "2023" (pubDate 2023-12, epubDate 2024-12-19).',
+    ],
+    [
+      'off an online-only record',
+      { ...PLOS, year: '2021' },
+      'Queried year "2021" does not match matched article year "2020" (pubDate 2020, epubDate 2020-12-31).',
+    ],
+  ])('flags a year %s, naming both dates, on both surfaces', async (_label, citation, opening) => {
+    const result = await call([citation]);
+    const message = `${opening} ECitMatch tolerates year disagreement — verify before using this PMID.`;
+
+    expect(result.structured.results[0]?.warnings).toEqual([{ code: 'year_mismatch', message }]);
+    expect(result.structured.totalWarnings).toBe(1);
+    expect(result.text).toContain(`**Warnings:**\n- [year_mismatch] ${message}`);
+    expect(result.text).toContain('**Next Step:** year_mismatch detected');
+  });
+
+  it('still checks the author on a match the electronic year clears', async () => {
+    const result = await call([{ ...PLANNING, year: '2020', authorName: 'nobody x' }]);
+
+    expect(result.structured.results[0]?.warnings?.map((w) => w.code)).toEqual(['author_mismatch']);
   });
 });
 
