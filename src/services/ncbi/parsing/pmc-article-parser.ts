@@ -1947,7 +1947,7 @@ function renderCitationId(
 
 /**
  * Render one child element of a `<mixed-citation>` or name wrapper, or undefined
- * for one that contributes nothing, not even the element the next one follows.
+ * for an identifier left out: one with no value, or a linked one already printed.
  *
  * `before` is the end of the citation text written so far
  * ({@link ID_PREFIX_WINDOW}), which an identifier reads for a literal prefix
@@ -2009,9 +2009,10 @@ function renderCitationPart(
  * `<string-name>`'s parts — are kept as written, so a fixed separator never
  * doubles punctuation the source has. Inside a wrapper an element that renders
  * nothing is skipped; at the citation's own level it still counts as the
- * element the next one follows, unless it is an identifier with no value or one
- * the text already `prints`. Returns raw text; the caller collapses whitespace
- * once over the finished citation.
+ * element the next one follows. An identifier left out there counts only when no
+ * element precedes it, so a space still parts the text before it from the element
+ * after it. Returns raw text; the caller collapses whitespace once over the
+ * finished citation.
  *
  * Whitespace is held in `gap` until what follows it decides whether it is
  * written, so no step re-reads the text already written and the cost stays
@@ -2054,6 +2055,7 @@ function renderCitationRun(node: JatsNode, wrapper: boolean, prints: PrintsId): 
       }
       write(gap + raw);
       gap = '';
+      gapInside = false;
       previous = undefined;
       suppliedEtal = false;
       continue;
@@ -2064,7 +2066,10 @@ function renderCitationRun(node: JatsNode, wrapper: boolean, prints: PrintsId): 
       continue;
     }
     const part = renderCitationPart(child, tag, recent, prints);
-    if (!part || (wrapper && !part.text)) continue;
+    if (!part || (wrapper && !part.text)) {
+      if (!wrapper) previous ??= tag;
+      continue;
+    }
 
     if (previous && PERSON_TAGS.has(previous) && PERSON_TAGS.has(tag)) write(', ');
     else write((previous && !gap) || part.labeled ? `${gap} ` : gap);

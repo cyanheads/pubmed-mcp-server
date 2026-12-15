@@ -6056,6 +6056,15 @@ describe('identifiers Europe PMC links in a converted reference (#352)', () => {
     ).toBe('10.1000/x.1 A, B');
   });
 
+  it('keeps the space between the text before a link it leaves out and the element after it', () => {
+    const citation = (doi: string) =>
+      reference(
+        `<mixed-citation>Cell. 10.1000/x.1${link('doi', doi)}<comment>Epub 2020.</comment></mixed-citation>`,
+      )?.citation;
+    expect(citation('10.1000/x.1')).toBe('Cell. 10.1000/x.1 Epub 2020.');
+    expect(citation('')).toBe('Cell. 10.1000/x.1 Epub 2020.');
+  });
+
   it('fills a literal prefix the text ends on, without a second label', () => {
     expect(converted('Cell. 2020. doi:', link('doi', '10.1000/x.1'), link('pmid', '11'))).toBe(
       'Cell. 2020. doi: 10.1000/x.1 PMID 11',
