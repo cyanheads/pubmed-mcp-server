@@ -71,10 +71,12 @@ await createApp({
       },
       { label: 'MeSH Browser', href: 'https://meshb.nlm.nih.gov/', external: true },
     ],
+    // The sample emails are not address-shaped on purpose: the config refuses them by
+    // name at startup, where a pasted `you@example.com` would run and reach no one.
     envExample: {
       NCBI_API_KEY: 'your-ncbi-api-key',
-      NCBI_ADMIN_EMAIL: 'you@example.com',
-      UNPAYWALL_EMAIL: 'you@example.com',
+      NCBI_ADMIN_EMAIL: 'your-email-address',
+      UNPAYWALL_EMAIL: 'your-email-address',
       OPENALEX_API_KEY: 'your-openalex-api-key',
     },
   },
