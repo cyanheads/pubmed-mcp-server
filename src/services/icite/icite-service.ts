@@ -178,7 +178,11 @@ function unrequestedRecord(pmid: unknown): McpError {
 
 const OPERATION = 'NIH iCite /pubs';
 
-/** The reason a failure the attempts stopped on is reported under, by its code, when it carries none. */
+/**
+ * The reason a failure the attempts stopped on is reported under, by its code, when it
+ * carries none. Each one's contract offers a retry, so a failure marked `retryable: false`
+ * (an HTTP 501) is never given one.
+ */
 const REASON_BY_CODE = new Map<JsonRpcErrorCode, string>([
   [JsonRpcErrorCode.ServiceUnavailable, 'icite_unreachable'],
   [JsonRpcErrorCode.Timeout, 'icite_timed_out'],
@@ -204,8 +208,8 @@ function deadlineExceeded(deadlineMs: number, cause?: unknown): McpError {
  *   `retry_deadline_exceeded` an expiry does, and its timing cannot tell the two
  *   apart (timers can fire early), so the loop's own signal does.
  * - Every other failure keeps its `data.reason`; one with none is stamped the
- *   reason {@link REASON_BY_CODE} names for its code, and any other code passes
- *   through unchanged.
+ *   reason {@link REASON_BY_CODE} names for its code, and any other code, or a
+ *   failure marked `retryable: false`, passes through unchanged.
  */
 function toServiceError(error: unknown, deadlineFired: boolean, deadlineMs: number): unknown {
   if (!(error instanceof McpError)) return error;
@@ -214,7 +218,8 @@ function toServiceError(error: unknown, deadlineFired: boolean, deadlineMs: numb
     if (deadlineFired) return deadlineExceeded(deadlineMs, error);
     failure = asExhausted(error.cause, Number(error.data.retryAttempts));
   }
-  const reason = failure.data?.reason === undefined ? REASON_BY_CODE.get(failure.code) : undefined;
+  const unnamed = failure.data?.reason === undefined && failure.data?.retryable !== false;
+  const reason = unnamed ? REASON_BY_CODE.get(failure.code) : undefined;
   if (reason === undefined) return failure;
   return new McpError(
     failure.code,

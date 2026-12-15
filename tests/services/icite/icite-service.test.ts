@@ -357,6 +357,18 @@ describe('failures and retries', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it('leaves an HTTP 501 without a reason, since every iCite outage reason promises a retry can help', async () => {
+    const fetchMock = stubIciteFetch(() => new Response('not implemented', { status: 501 }));
+    const error = await settle(makeService(2).fetchRecords(['23456789'], createMockContext()));
+
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      data: { retryable: false, status: 501 },
+    });
+    expect((error as McpError).data).not.toHaveProperty('reason');
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it('reports a network failure on every attempt as icite_unreachable', async () => {
     stubIciteFetch(() => Promise.reject(new TypeError('fetch failed')));
     const error = await settle(makeService(1).fetchRecords(['23456789'], createMockContext()));
