@@ -94,7 +94,8 @@ describe('CitingListCache', () => {
     pmids: new Uint32Array(Array.from({ length: count }, (_, i) => count - i)),
     source,
   });
-  const entryBytes = (count: number) => count * 4 + CACHE_ENTRY_OVERHEAD_BYTES;
+  /** Its bytes under a one-character key, which counts two. */
+  const entryBytes = (count: number) => count * 4 + CACHE_ENTRY_OVERHEAD_BYTES + 2;
 
   it('returns the list cached for a PMID, and nothing for one never cached', () => {
     const cache = new CitingListCache(1_000_000, 60_000);
@@ -188,6 +189,28 @@ describe('CitingListCache', () => {
     cache.set('2', listOf(100));
     expect(cache.get('1')?.source).toBe('ncbi');
     expect(cache.get('2')).toBeDefined();
+  });
+
+  /**
+   * A filtered list's key holds the caller's query and its notices quote it (#370), so a
+   * fixed count per entry would let long queries of few matches pass the bound.
+   */
+  it.each([
+    ['key', (n: number) => ({ key: 'q'.repeat(n), notices: [] })],
+    ['notices', (n: number) => ({ key: 'q', notices: ['n'.repeat(n - 1), 'n'] })],
+  ])('counts the characters of a filtered list’s %s against the bound', (_label, entry) => {
+    const filtered = (n: number) => {
+      const { key, notices } = entry(n);
+      return { key, list: { ...listOf(0), filter: { notices, unfilteredCount: 615 } } };
+    };
+    const { key, list } = filtered(10_000);
+    // 10,000 characters at two bytes each, whichever string holds them.
+    const roomy = new CitingListCache(CACHE_ENTRY_OVERHEAD_BYTES + 20_002, 60_000);
+    roomy.set(key, list);
+    expect(roomy.get(key)).toBe(list);
+    const tight = new CitingListCache(CACHE_ENTRY_OVERHEAD_BYTES + 19_999, 60_000);
+    tight.set(key, list);
+    expect(tight.get(key)).toBeUndefined();
   });
 
   it('holds the 14907713 union, the largest known citing list, in its default bound', () => {

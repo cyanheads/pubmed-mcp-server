@@ -102,6 +102,25 @@ export const NCBI_SERVICE_ERRORS = [
 ] as const;
 
 /**
+ * Input failure the NCBI service throws when ESearch refuses to run a term. Separate from
+ * {@link NCBI_SERVICE_ERRORS} because only a tool that sends a caller's own text to
+ * ESearch, and lets its failures propagate, can produce it: `pubmed_search_articles`,
+ * `pubmed_find_related`, and `pubmed_lookup_mesh`.
+ * The service's own `data.recovery` names the fix for whichever refusal it was.
+ */
+export const NCBI_QUERY_ERRORS = [
+  {
+    reason: 'ncbi_query_refused',
+    code: JsonRpcErrorCode.ValidationError,
+    when: 'NCBI refused to run the query, so nothing was searched: it holds `#` and a number standing as a word, such as `#1` or `"patient #1"`, which NCBI reads as a reference to an earlier search, or the term sent to PubMed is over a limit: 204,800 UTF-8 bytes, 2,048 Boolean operators, or the number of search terms PubMed takes.',
+    recovery:
+      'Rewrite the query: write a number without its `#`, or shorten a query past a limit; NCBI will refuse the same query again.',
+    retryable: false,
+    thrownBy: 'service',
+  },
+] as const;
+
+/**
  * Input failure the free-text query tools reject before any call is made —
  * the NCBI query tools and `pubmed_europepmc_search` alike. Declared here
  * rather than inside a service array so only the tools that actually throw it
@@ -115,7 +134,7 @@ export const QUERY_INPUT_ERRORS = [
   {
     reason: 'blank_query',
     code: JsonRpcErrorCode.ValidationError,
-    when: 'The query contains no search term: nothing is left once whitespace and invisible characters such as a zero-width space are disregarded. pubmed_search_articles and pubmed_europepmc_search first decode HTML entities and also disregard markup and parentheses, so `()`, `<b></b>`, and `&nbsp;` hold no term there; pubmed_search_articles also disregards bracketed field tags such as `[pdat]`. On pubmed_search_articles an exactly-empty `query` is not blank: it means no query, and the search runs on its filters.',
+    when: 'The query contains no search term: nothing is left once whitespace and invisible characters such as a zero-width space are disregarded. pubmed_search_articles, pubmed_find_related, and pubmed_europepmc_search first decode HTML entities and also disregard markup and parentheses, so `()`, `<b></b>`, and `&nbsp;` hold no term there; pubmed_search_articles and pubmed_find_related also disregard bracketed field tags such as `[pdat]`. On pubmed_search_articles and pubmed_find_related an exactly-empty `query` is not blank: it means no query, so the search runs on its filters and the related list comes back unfiltered.',
     recovery: 'Supply a nonblank search term; retrying the same blank input will not help.',
     retryable: false,
   },

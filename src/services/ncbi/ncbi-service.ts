@@ -46,6 +46,7 @@ import {
   emptyEFetchResultFor,
   NcbiResponseHandler,
   reclassifyNcbiHttpError,
+  refusedTerm,
 } from './response-handler.js';
 import {
   type ECitMatchCitation,
@@ -626,6 +627,10 @@ export class NcbiService {
     private readonly totalDeadlineMs: number,
   ) {}
 
+  /**
+   * One ESearch. A term NCBI refuses to run rejects as `ncbi_query_refused`
+   * ({@link refusedTerm}) rather than resolving as zero records.
+   */
   async eSearch(params: NcbiRequestParams, options?: NcbiCallOptions): Promise<ESearchResult> {
     const response = await this.performRequest<ESearchResponseContainer>('esearch', params, {
       ...options,
@@ -656,6 +661,10 @@ export class NcbiService {
     }
     const errorList = normalizeDiagnosticList(esResult.ErrorList);
     const warningList = normalizeDiagnosticList(esResult.WarningList);
+    if (Number(count) === 0) {
+      const refusal = refusedTerm(warningList?.OutputMessage ?? []);
+      if (refusal) throw refusal;
+    }
     return {
       count: Number(count),
       retmax: parseInt(esResult.RetMax, 10) || 0,

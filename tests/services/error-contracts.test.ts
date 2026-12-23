@@ -10,6 +10,7 @@ import {
   EUROPEPMC_SERVICE_ERRORS,
   ICITE_SERVICE_ERRORS,
   NCBI_ID_INPUT_ERRORS,
+  NCBI_QUERY_ERRORS,
   NCBI_SERVICE_ERRORS,
   OPENALEX_SERVICE_ERRORS,
   QUERY_INPUT_ERRORS,
@@ -19,6 +20,7 @@ describe('contract provenance', () => {
   it("marks every service-layer entry thrownBy: 'service'", () => {
     for (const entry of [
       ...NCBI_SERVICE_ERRORS,
+      ...NCBI_QUERY_ERRORS,
       ...EUROPEPMC_SERVICE_ERRORS,
       ...OPENALEX_SERVICE_ERRORS,
       ...ICITE_SERVICE_ERRORS,
@@ -35,8 +37,8 @@ describe('contract provenance', () => {
 });
 
 describe('blank_query', () => {
-  // Declared by pubmed_search_articles, pubmed_spell_check, pubmed_lookup_mesh,
-  // and pubmed_europepmc_search, so its text has to hold for an upstream other
+  // Declared by pubmed_search_articles, pubmed_find_related, pubmed_spell_check,
+  // pubmed_lookup_mesh, and pubmed_europepmc_search, so its text has to hold for an upstream other
   // than NCBI. (#176)
   const entry = QUERY_INPUT_ERRORS.find((e) => e.reason === 'blank_query');
 

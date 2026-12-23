@@ -4,10 +4,12 @@
  * every return path (#147), Doc Type rendering (#146), the label an exhausted
  * OpenAlex Timeout or RateLimited reports — named by its code — and the reason
  * Europe PMC declares for one, in the coverage summary and the all-providers-failed
- * attempts (#160, #315), a `maxResults` past the cap served at the cap on every
- * return path (#232), the one call deadline every step shares, with a step that
- * had no time left reported not reached (#310), and whether a retry can reach each
- * failed coverage fallback, in the trailer and the notice's retry guidance (#318).
+ * attempts (#160, #315), a 500-row page on every provider's window (#369), the
+ * one call deadline every step shares, with a step that
+ * had no time left reported not reached (#310), whether a retry can reach each
+ * failed coverage fallback, in the trailer and the notice's retry guidance (#318), and
+ * the `query` that filters the list before the page is cut (#370), whose ESearch steps
+ * are tested at `_related-filter.test.ts`.
  * @module tests/mcp-server/tools/definitions/find-related.tool.test
  */
 
@@ -18,13 +20,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type {
   CitedByLoad,
+  CitingList,
   CitingListCache,
   SingleFlight,
 } from '@/mcp-server/tools/definitions/_cited-by.js';
 import type { CallDeadline } from '@/services/call-deadline.js';
 import type { IciteService } from '@/services/icite/icite-service.js';
 import type { IciteCitedBy } from '@/services/icite/types.js';
-import type { ESummaryResult, ParsedBriefSummary } from '@/services/ncbi/types.js';
+import type { ESearchResult, ESummaryResult, ParsedBriefSummary } from '@/services/ncbi/types.js';
 
 import { readCommonMark, textBlocks } from '../../../_helpers.js';
 import {
@@ -59,9 +62,12 @@ const mockEpmcReferences = vi.fn();
 const mockOaSimilar = vi.fn();
 const mockOaCitedBy = vi.fn();
 const mockOaReferences = vi.fn();
+/** Asked only by a call with a `query` (#370). */
+const mockESearch =
+  vi.fn<(params: { term: string }, options: { signal: AbortSignal }) => Promise<ESearchResult>>();
 
 vi.mock('@/services/ncbi/ncbi-service.js', () => ({
-  getNcbiService: () => ({ eLink: mockELink, eSummary: mockESummary }),
+  getNcbiService: () => ({ eLink: mockELink, eSearch: mockESearch, eSummary: mockESummary }),
 }));
 vi.mock('@/services/ncbi/parsing/esummary-parser.js', () => ({
   extractBriefSummaries: mockExtractBriefSummaries,
@@ -103,12 +109,12 @@ vi.mock('@/services/icite/icite-service.js', () => ({
   getIciteService: () => mockIcite.service ?? { fetchCitedBy: mockIciteCitedBy },
 }));
 /**
- * A fresh merged-list cache and shared-load registry for every test (set in the
- * file-level `beforeEach` below), so one test's cached `cited_by` list never answers
- * another's.
+ * A fresh list cache and shared-load registries for every test (set in the
+ * file-level `beforeEach` below), so one test's cached list never answers another's.
  */
 const mockCitedBy: {
   cache?: CitingListCache;
+  filterFlights?: SingleFlight<CitingList>;
   flights?: SingleFlight<CitedByLoad>;
 } = {};
 vi.mock('@/mcp-server/tools/definitions/_cited-by.js', async (importOriginal) => {
@@ -121,6 +127,9 @@ vi.mock('@/mcp-server/tools/definitions/_cited-by.js', async (importOriginal) =>
     },
     get citedByFlights() {
       return mockCitedBy.flights;
+    },
+    get filterFlights() {
+      return mockCitedBy.filterFlights;
     },
   };
 });
@@ -141,6 +150,9 @@ beforeEach(() => {
     citedBy.CITED_BY_CACHE_TTL_MS,
   );
   mockCitedBy.flights = new citedBy.SingleFlight<CitedByLoad>();
+  mockCitedBy.filterFlights = new citedBy.SingleFlight<CitingList>();
+  mockESearch.mockReset();
+  mockESearch.mockRejectedValue(new Error('unmocked eSearch'));
 });
 
 /**
@@ -890,11 +902,30 @@ describe('findRelatedTool', () => {
       expect(await topLevelReason({ pmid: '12345', relationship: 'references' })).toBeUndefined();
     });
 
-    it('declares only the reason the handler itself throws', () => {
-      expect(findRelatedTool.errors?.map((entry) => entry.reason)).toEqual([
+    it('declares the reasons the `query` filter lets through beside the one the chain throws', () => {
+      expect(findRelatedTool.errors?.map((entry) => entry.reason).sort()).toEqual([
         'all_providers_failed',
+        'blank_query',
+        'ncbi_deadline_exceeded',
+        'ncbi_invalid_response',
+        'ncbi_query_refused',
+        'ncbi_rate_limited',
+        'ncbi_resource_not_found',
+        'ncbi_timed_out',
+        'ncbi_unreachable',
+        'queue_full',
       ]);
     });
+
+    it.each(['ncbi_unreachable', 'ncbi_timed_out', 'ncbi_deadline_exceeded'])(
+      'offers the unfiltered list on %s, which only the filter lets through',
+      (reason) => {
+        const entry = findRelatedTool.errors?.find((e) => e.reason === reason);
+        expect(entry?.recovery).toContain('omit `query`');
+        // The shared text's advice for a batch of IDs fits no input of this tool.
+        expect(entry?.recovery).not.toContain('batch');
+      },
+    );
   });
 
   // ── Europe PMC paging + PMID-addressable disclosure (#101) ─────────────────
@@ -3302,7 +3333,7 @@ describe('findRelatedTool content[] escaping of the row lines (issue #255)', () 
   });
 });
 
-describe('findRelatedTool page-size clamp (#232)', () => {
+describe('findRelatedTool page size (#232, #369)', () => {
   beforeEach(() => {
     mockELink.mockReset();
     mockESummary.mockReset();
@@ -3321,7 +3352,6 @@ describe('findRelatedTool page-size clamp (#232)', () => {
   /** `count` PMIDs from 1001 up, in rank order. */
   const ranked = (count: number, from = 1001) =>
     Array.from({ length: count }, (_, i) => String(from + i));
-  const CLAMPED = '`maxResults` 60 is past the per-call cap of 50, so it is served at 50.';
   const noticeOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
     (result.structuredContent as { notice?: string }).notice;
   const pmidsOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
@@ -3354,7 +3384,7 @@ describe('findRelatedTool page-size clamp (#232)', () => {
     expect(mockELink).not.toHaveBeenCalled();
   });
 
-  it('advertises the 500 ceiling and states the per-call cap', () => {
+  it('advertises 500 as the maximum and states no other page size', () => {
     const schema = z.toJSONSchema(findRelatedTool.input, { io: 'input' }) as unknown as {
       properties: Record<string, Record<string, unknown>>;
     };
@@ -3364,183 +3394,103 @@ describe('findRelatedTool page-size clamp (#232)', () => {
       maximum: 500,
       default: 10,
     });
-    expect(schema.properties.maxResults?.description).toContain('up to 50 per call');
+    for (const field of ['maxResults', 'offset']) {
+      const description = String(schema.properties[field]?.description);
+      expect(description).toContain('500');
+      expect(description).not.toMatch(/\b50\b/);
+    }
   });
 
-  it('serves 50 and names the next offset on both surfaces; following it reads the next 50', async () => {
-    mockELink.mockResolvedValue(eLinkResponse(ranked(120)));
+  it('serves 500 rows from one ESummary request, with no notice; the next offset reads the next 500', async () => {
+    mockELink.mockResolvedValue(eLinkResponse(ranked(1200)));
 
-    const first = await runToolContract(findRelatedTool, { pmid: '12345', maxResults: 60 });
+    const first = await runToolContract(findRelatedTool, { pmid: '12345', maxResults: 500 });
 
     expect(first.isError).toBeFalsy();
-    // ESummary is asked for the applied window, never the requested one.
-    expect(mockESummary.mock.calls[0]?.[0]).toMatchObject({ id: ranked(50).join(',') });
-    expect(pmidsOf(first)).toEqual(ranked(50));
-    const notice = `${CLAMPED} Pass \`offset: 50\` for the next page.`;
-    expect(noticeOf(first)).toBe(notice);
-    expect(contractText(first)).toContain(`> ${notice}`);
+    expect(mockESummary).toHaveBeenCalledTimes(1);
+    expect(mockESummary.mock.calls[0]?.[0]).toMatchObject({ id: ranked(500).join(',') });
+    expect(pmidsOf(first)).toEqual(ranked(500));
+    expect(noticeOf(first)).toBeUndefined();
+    expect(contractText(first)).toContain('https://pubmed.ncbi.nlm.nih.gov/1500/');
+    expect(contractText(first)).not.toContain('https://pubmed.ncbi.nlm.nih.gov/1501/');
 
     const second = await runToolContract(findRelatedTool, {
       pmid: '12345',
-      maxResults: 60,
-      offset: 50,
+      maxResults: 500,
+      offset: 500,
     });
 
-    expect(pmidsOf(second)).toEqual(ranked(50, 1051));
-    expect(noticeOf(second)).toBe(`${CLAMPED} Pass \`offset: 100\` for the next page.`);
+    expect(pmidsOf(second)).toEqual(ranked(500, 1501));
+    expect(noticeOf(second)).toBeUndefined();
   });
 
-  it('names no continuation when every result fits', async () => {
+  it('returns the whole list when it is shorter than the page', async () => {
     mockELink.mockResolvedValue(eLinkResponse(ranked(30)));
 
-    const result = await runToolContract(findRelatedTool, { pmid: '12345', maxResults: 60 });
+    const result = await runToolContract(findRelatedTool, { pmid: '12345', maxResults: 500 });
 
     expect(pmidsOf(result)).toEqual(ranked(30));
-    expect(noticeOf(result)).toBe(CLAMPED);
-  });
-
-  it('sends the same request with no notice at the cap itself', async () => {
-    mockELink.mockResolvedValue(eLinkResponse(ranked(120)));
-
-    const result = await runToolContract(findRelatedTool, { pmid: '12345', maxResults: 50 });
-
-    expect(mockESummary.mock.calls[0]?.[0]).toMatchObject({ id: ranked(50).join(',') });
-    expect(pmidsOf(result)).toEqual(ranked(50));
     expect(noticeOf(result)).toBeUndefined();
   });
 
-  it('sizes the Europe PMC window from the applied value and joins the provenance notice', async () => {
+  it('sizes the Europe PMC window from maxResults', async () => {
     ncbiDown();
-    mockEpmcCitations.mockResolvedValue({ pmids: ranked(50), hitCount: 400, droppedNoPmid: 0 });
+    mockEpmcCitations.mockResolvedValue({ pmids: ranked(500), hitCount: 900, droppedNoPmid: 0 });
 
     const result = await runToolContract(findRelatedTool, {
       pmid: '12345',
       relationship: 'cited_by',
-      maxResults: 60,
+      maxResults: 500,
     });
 
     expect(mockEpmcCitations).toHaveBeenCalledTimes(1);
     expect(mockEpmcCitations).toHaveBeenCalledWith(
       '12345',
-      50,
+      500,
       1,
       expect.any(AbortSignal),
       aDeadline,
     );
+    expect(pmidsOf(result)).toEqual(ranked(500));
     expect(noticeOf(result)).toBe(
-      `${CLAMPED} Pass \`offset: 50\` for the next page. NCBI eLink unavailable — related articles served by Europe PMC (citations index).`,
+      'NCBI eLink unavailable — related articles served by Europe PMC (citations index).',
     );
   });
 
-  it('sizes the OpenAlex window from the applied value', async () => {
+  it('sizes the OpenAlex window from offset plus maxResults', async () => {
     ncbiDown();
-    mockOaSimilar.mockResolvedValue({ pmids: ranked(100), totalCount: 100 });
+    mockOaSimilar.mockResolvedValue({ pmids: ranked(510), totalCount: 600 });
 
     const result = await runToolContract(findRelatedTool, {
       pmid: '12345',
-      maxResults: 60,
+      maxResults: 500,
       offset: 10,
     });
 
-    expect(mockOaSimilar).toHaveBeenCalledWith('12345', 60, expect.any(AbortSignal), aDeadline);
-    expect(pmidsOf(result)).toEqual(ranked(50, 1011));
-    expect(noticeOf(result)).toBe(
-      `${CLAMPED} Pass \`offset: 60\` for the next page. NCBI eLink unavailable — related articles served by OpenAlex (related_works — OpenAlex similarity, not PubMed’s neighbor algorithm).`,
-    );
+    expect(mockOaSimilar).toHaveBeenCalledWith('12345', 510, expect.any(AbortSignal), aDeadline);
+    expect(pmidsOf(result)).toEqual(ranked(500, 1011));
   });
 
-  it('sizes both reference-coverage windows from the applied value and joins the no-reference notice', async () => {
+  it('sizes both reference-coverage windows from maxResults', async () => {
     mockELink.mockResolvedValue({ eLinkResult: [{ LinkSet: {} }] });
     mockExtractBriefSummaries.mockResolvedValue([{ pmid: '12345', title: 'Source' }]);
     mockEpmcReferences.mockResolvedValue({ pmids: [], hitCount: 0, droppedNoPmid: 0 });
     mockOaReferences.mockResolvedValue({ pmids: [], totalCount: 0 });
 
-    const result = await runToolContract(findRelatedTool, {
+    await runToolContract(findRelatedTool, {
       pmid: '12345',
       relationship: 'references',
-      maxResults: 60,
+      maxResults: 500,
     });
 
     expect(mockEpmcReferences).toHaveBeenCalledWith(
       '12345',
-      50,
+      500,
       1,
       expect.any(AbortSignal),
       aDeadline,
     );
-    expect(mockOaReferences).toHaveBeenCalledWith('12345', 50, expect.any(AbortSignal), aDeadline);
-    expect(noticeOf(result)).toBe(
-      `${CLAMPED} No reference list available for PMID 12345 via NCBI, Europe PMC, or OpenAlex. Use pubmed_fetch_articles to inspect the article record, or try relationship: "similar" / "cited_by".`,
-    );
-  });
-
-  it('joins the source-not-found notice', async () => {
-    mockELink.mockResolvedValue({ eLinkResult: [{ LinkSet: {} }] });
-
-    const result = await runToolContract(findRelatedTool, { pmid: '99999999', maxResults: 60 });
-
-    expect(noticeOf(result)).toBe(
-      `${CLAMPED} Source PMID 99999999 not found in PubMed. Verify the ID with \`pubmed_fetch_articles\` or \`pubmed_search_articles\`.`,
-    );
-  });
-
-  it('carries the clamp alone on an empty answer for a valid source', async () => {
-    mockELink.mockResolvedValue({ eLinkResult: [{ LinkSet: {} }] });
-    mockExtractBriefSummaries.mockResolvedValue([{ pmid: '12345', title: 'Source' }]);
-
-    const result = await runToolContract(findRelatedTool, { pmid: '12345', maxResults: 60 });
-
-    expect(pmidsOf(result)).toEqual([]);
-    expect(noticeOf(result)).toBe(CLAMPED);
-  });
-
-  it('joins the overshoot notice and names no offset past the end', async () => {
-    mockELink.mockResolvedValue(eLinkResponse(ranked(120)));
-
-    const result = await runToolContract(findRelatedTool, {
-      pmid: '12345',
-      maxResults: 60,
-      offset: 200,
-    });
-
-    expect(noticeOf(result)).toBe(
-      `${CLAMPED} Offset 200 exceeds totalCount (120). Reset offset to 0 or reduce it below 120 to page through results.`,
-    );
-  });
-
-  it('keeps the continuation beside the degraded-metadata notice', async () => {
-    mockELink.mockResolvedValue(eLinkResponse(ranked(120)));
-    mockESummary.mockRejectedValue(new McpError(JsonRpcErrorCode.ServiceUnavailable, 'NCBI down'));
-
-    const result = await runToolContract(findRelatedTool, { pmid: '12345', maxResults: 60 });
-
-    expect(pmidsOf(result)).toEqual(ranked(50));
-    expect(noticeOf(result)).toBe(
-      `${CLAMPED} Pass \`offset: 50\` for the next page. Article metadata is temporarily unavailable (NCBI eSummary did not respond); returning related PMIDs only. Retry for full metadata, or use pubmed_fetch_articles.`,
-    );
-  });
-
-  it('names no continuation when a fallback stopped short of the window', async () => {
-    ncbiDown();
-    // Every 50-row page carries one PMID, so ten pages leave the window unfilled.
-    mockEpmcCitations.mockImplementation(async (_pmid: string, _size: number, page: number) => ({
-      pmids: [String(5000 + page)],
-      hitCount: 50000,
-      droppedNoPmid: 49,
-    }));
-
-    const result = await runToolContract(findRelatedTool, {
-      pmid: '12345',
-      relationship: 'cited_by',
-      maxResults: 60,
-    });
-
-    expect(mockEpmcCitations).toHaveBeenCalledTimes(10);
-    expect(pmidsOf(result)).toHaveLength(10);
-    const notice = noticeOf(result) ?? '';
-    expect(notice.startsWith(`${CLAMPED} NCBI eLink unavailable`)).toBe(true);
-    expect(notice).toContain('Europe PMC paging stopped after 10 pages');
-    expect(notice).not.toContain('Pass `offset');
+    expect(mockOaReferences).toHaveBeenCalledWith('12345', 500, expect.any(AbortSignal), aDeadline);
   });
 });
 
@@ -5124,5 +5074,391 @@ describe('findRelatedTool cited_by from NIH iCite merged with NCBI ELink (issue 
     await run({ relationship: 'references' }).result;
 
     expect(mockIciteCitedBy).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * `query` (#370): the related list cut to the articles a PubMed query also matches,
+ * whichever provider listed it, before the page is. These tests pin what the tool makes of
+ * the filter — counts, notices, cache, failures, cancellation — on a query matching at
+ * most 9,999 records, one ESearch; the chunked step is `_related-filter.test.ts`'s.
+ */
+describe('findRelatedTool query filter (issue #370)', () => {
+  /** The first citers of 32450107, newest first, and the ones `review[pt]` matches. */
+  const CITERS = ['42986446', '42662508', '41867879', '41847182', '41427632', '40748012'];
+  const REVIEWS = ['42986446', '42662508', '40748012'];
+  const QUERY = 'review[pt]';
+
+  /** ESearch's answer matching `ids`, in an order of its own, beside a record no list holds. */
+  const matching = (ids: readonly string[], rest: Partial<ESearchResult> = {}): ESearchResult => ({
+    count: ids.length + 1,
+    idList: ['12345', ...ids.toReversed()],
+    queryTranslation: '"review"[Publication Type]',
+    retmax: 9_999,
+    retstart: 0,
+    ...rest,
+  });
+  const NO_MATCH = matching([], { count: 0, idList: [] });
+  const down = (reason: string) =>
+    new McpError(JsonRpcErrorCode.ServiceUnavailable, `${reason} upstream`, { reason });
+
+  beforeEach(() => {
+    mockELink.mockReset();
+    mockELink.mockResolvedValue(eLinkResponse(CITERS, 'pubmed_pubmed_citedin'));
+    mockESearch.mockResolvedValue(matching(REVIEWS));
+    mockESummary.mockReset();
+    mockESummary.mockResolvedValue({ eSummaryResult: {} });
+    mockExtractBriefSummaries.mockReset();
+    mockExtractBriefSummaries.mockResolvedValue([]);
+    mockEpmcCitations.mockReset();
+    mockEpmcReferences.mockReset();
+    mockOaSimilar.mockReset();
+    mockOaCitedBy.mockReset();
+    mockOaReferences.mockReset();
+    mockGetEpmcService.mockReturnValue(epmcService);
+    mockGetOaService.mockReturnValue(oaService);
+  });
+
+  /** Runs the whole tool; `structured` is its `structuredContent`, `text` its `content[]`. */
+  const run = async (args: Record<string, unknown> = {}) => {
+    const result = await runToolContract(findRelatedTool, {
+      pmid: '32450107',
+      relationship: 'cited_by',
+      query: QUERY,
+      ...args,
+    });
+    const structured = result.structuredContent as {
+      articles: { pmid: string }[];
+      error?: { code: number; data: { reason: string; recovery?: { hint: string } } };
+      notice?: string;
+      source: string;
+      totalCount: number;
+      unfilteredCount?: number;
+    };
+    return {
+      error: structured.error,
+      pmids: structured.articles?.map((a) => a.pmid),
+      structured,
+      text: contractText(result),
+    };
+  };
+  const terms = () => mockESearch.mock.calls.map(([params]) => params.term);
+
+  it('serves the matches in the list’s order, with both counts on both surfaces', async () => {
+    const { pmids, structured, text } = await run();
+
+    expect(pmids).toEqual(REVIEWS);
+    expect(structured).toMatchObject({ totalCount: 3, unfilteredCount: 6, source: 'ncbi' });
+    expect(structured.notice).toBeUndefined();
+    expect(text).toContain('**Returned:** 3 of 3 | **Before `query`:** 6 | **Offset:** 0');
+    expect(terms()).toEqual([QUERY]);
+  });
+
+  it.each([
+    ['similar', 'pubmed_pubmed'],
+    ['references', 'pubmed_pubmed_refs'],
+  ])('filters a %s list too, keeping ELink’s order', async (relationship, linkName) => {
+    mockELink.mockResolvedValue(eLinkResponse(['300', '100', '200', '400'], linkName));
+    mockESearch.mockResolvedValue(matching(['100', '200', '300']));
+
+    const { pmids, structured } = await run({ relationship });
+
+    expect(pmids).toEqual(['300', '100', '200']);
+    expect(structured).toMatchObject({ totalCount: 3, unfilteredCount: 4 });
+  });
+
+  it.each([
+    ['no `query`', undefined],
+    ['an empty `query`', ''],
+  ])('leaves a call with %s as it was, with no ESearch', async (_label, query) => {
+    const { pmids, structured, text } = await run({ query });
+
+    expect(pmids).toEqual(CITERS);
+    expect(structured).not.toHaveProperty('unfilteredCount');
+    expect(text).toContain('**Returned:** 6 of 6 | **Offset:** 0');
+    expect(mockESearch).not.toHaveBeenCalled();
+  });
+
+  it.each(['   ', '[ti]', '()', '<b></b>', '\u200b'])(
+    'rejects %j as blank_query before any request',
+    async (query) => {
+      const { error } = await run({ query });
+
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.ValidationError,
+        data: { reason: 'blank_query' },
+      });
+      expect(mockELink).not.toHaveBeenCalled();
+      expect(mockESearch).not.toHaveBeenCalled();
+    },
+  );
+
+  it('accepts a query of 100,000 characters and rejects one more as input', () => {
+    const parse = (length: number) =>
+      findRelatedTool.input.safeParse({ pmid: '1', query: 'q'.repeat(length) }).success;
+    expect([parse(100_000), parse(100_001)]).toEqual([true, false]);
+  });
+
+  it('sends the query without its formatting tags, and filters once for both spellings', async () => {
+    await run({ query: '<i>review</i>[pt]' });
+    await run({ query: 'review[pt]' });
+
+    expect(terms()).toEqual(['review[pt]']);
+  });
+
+  describe('later pages', () => {
+    it('cuts consecutive pages from one filtered list, asking only for their rows', async () => {
+      mockESearch.mockResolvedValue(matching(REVIEWS, { warningList: { FieldNotFound: ['zz'] } }));
+      const first = await run({ maxResults: 2 });
+      const second = await run({ maxResults: 2, offset: 2 });
+
+      expect([first.pmids, second.pmids]).toEqual([REVIEWS.slice(0, 2), REVIEWS.slice(2)]);
+      expect(second.structured).toMatchObject({ totalCount: 3, unfilteredCount: 6 });
+      expect(first.structured.notice).toContain('did not recognize the field tag(s) `zz`');
+      expect(second.structured.notice).toBe(first.structured.notice);
+      expect(mockELink).toHaveBeenCalledOnce();
+      expect(mockIciteCitedBy).toHaveBeenCalledOnce();
+      expect(mockESearch).toHaveBeenCalledOnce();
+      expect(mockESummary).toHaveBeenCalledTimes(2);
+    });
+
+    it('serves a later page of a similar list from the cache, whose unfiltered list is not', async () => {
+      mockELink.mockResolvedValue(eLinkResponse(['300', '100', '200']));
+      mockESearch.mockResolvedValue(matching(['100', '200']));
+      await run({ relationship: 'similar', maxResults: 1 });
+      const { pmids } = await run({ relationship: 'similar', maxResults: 1, offset: 1 });
+
+      expect(pmids).toEqual(['200']);
+      expect(mockELink).toHaveBeenCalledOnce();
+      expect(mockESearch).toHaveBeenCalledOnce();
+    });
+
+    it('filters again for another query, relationship, or source, sharing the unfiltered citers', async () => {
+      await run();
+      await run({ query: 'crispr[ti]' });
+      await run({ pmid: '31634902' });
+      await run({ relationship: 'similar' });
+
+      expect(terms()).toEqual([QUERY, 'crispr[ti]', QUERY, QUERY]);
+      // The second query's citers came from the first call's list.
+      expect(mockELink).toHaveBeenCalledTimes(3);
+    });
+
+    it('names an offset past the matches, not past the unfiltered list', async () => {
+      const { pmids, structured, text } = await run({ offset: 3 });
+
+      expect(pmids).toEqual([]);
+      expect(structured.notice).toBe(
+        'Offset 3 exceeds totalCount (3). Reset offset to 0 or reduce it below 3 to page through results.',
+      );
+      expect(text).toContain('No matching articles on this page.');
+      expect(text).not.toContain('No related articles found.');
+    });
+  });
+
+  describe('an empty page', () => {
+    it.each([0, 10])(
+      'says none of the articles match at offset %i, again from the cache',
+      async (offset) => {
+        mockESearch.mockResolvedValue(NO_MATCH);
+        for (const { pmids, structured, text } of [await run({ offset }), await run({ offset })]) {
+          expect(pmids).toEqual([]);
+          expect(structured).toMatchObject({ totalCount: 0, unfilteredCount: 6 });
+          expect(structured.notice).toBe('None of the 6 related articles match `query`.');
+          expect(text).toContain('**Returned:** 0 of 0 | **Before `query`:** 6');
+          expect(text).toContain('No matching articles on this page.');
+        }
+        expect(mockESearch).toHaveBeenCalledOnce();
+        // A source with related articles is not checked for one with none.
+        expect(mockESummary).not.toHaveBeenCalled();
+      },
+    );
+
+    it('says there was nothing to filter for a source with no related articles, and asks no ESearch', async () => {
+      mockELink.mockResolvedValue(eLinkResponse([], 'pubmed_pubmed_citedin'));
+      mockExtractBriefSummaries.mockResolvedValue([{ pmid: '32450107', title: 'Source' }]);
+
+      const { structured, text } = await run();
+
+      expect(structured).toMatchObject({ totalCount: 0, unfilteredCount: 0 });
+      expect(structured.notice).toBe(
+        'No related articles with a PubMed PMID were found for PMID 32450107, so `query` was not run.',
+      );
+      expect(text).toContain('No related articles found.');
+      expect(mockESearch).not.toHaveBeenCalled();
+    });
+
+    it('says so too when iCite’s record and ELink both list no citers', async () => {
+      mockELink.mockResolvedValue(eLinkResponse([], 'pubmed_pubmed_citedin'));
+      mockIciteCitedBy.mockResolvedValue({ kind: 'listed', pmids: [] });
+
+      const { structured } = await run({ offset: 5 });
+
+      expect(structured).toMatchObject({ source: 'icite', totalCount: 0, unfilteredCount: 0 });
+      expect(structured.notice).toContain('so `query` was not run.');
+      expect(mockESearch).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('a list that is not complete', () => {
+    it('filters a partial cited_by list with its notice, and does not cache the result', async () => {
+      mockIciteCitedBy.mockRejectedValue(down('icite_unreachable'));
+      const { structured } = await run();
+      await run();
+
+      expect(structured).toMatchObject({ source: 'ncbi', totalCount: 3, unfilteredCount: 6 });
+      expect(structured.notice).toContain('NIH iCite did not answer (icite_unreachable)');
+      expect(mockESearch).toHaveBeenCalledTimes(2);
+    });
+
+    it('reads a fallback’s whole list, filters it, and does not cache the result', async () => {
+      mockELink.mockRejectedValue(down('ncbi_unreachable'));
+      mockEpmcCitations.mockResolvedValue({ pmids: CITERS, hitCount: 8, droppedNoPmid: 2 });
+
+      const { pmids, structured } = await run({ maxResults: 1, offset: 1 });
+      await run();
+
+      expect(pmids).toEqual([REVIEWS[1]]);
+      expect(structured).toMatchObject({ source: 'europepmc', totalCount: 3, unfilteredCount: 6 });
+      expect(structured.notice).toContain('Europe PMC served 8 upstream rows for this request, 2');
+      // Europe PMC's largest page, not the two rows this page needs.
+      expect(mockEpmcCitations.mock.calls[0]?.slice(1, 3)).toEqual([1_000, 1]);
+      expect(mockESearch).toHaveBeenCalledTimes(2);
+    });
+
+    it('filters the references a fallback serves for a source outside PMC', async () => {
+      mockELink.mockResolvedValue({ eLinkResult: [{ LinkSet: {} }] });
+      mockExtractBriefSummaries.mockResolvedValueOnce([{ pmid: '37952131', title: 'Source' }]);
+      mockEpmcReferences.mockResolvedValue({ pmids: CITERS, hitCount: 6, droppedNoPmid: 0 });
+
+      const { pmids, structured } = await run({ pmid: '37952131', relationship: 'references' });
+
+      expect(pmids).toEqual(REVIEWS);
+      expect(structured).toMatchObject({ source: 'europepmc', totalCount: 3, unfilteredCount: 6 });
+    });
+
+    it.each([
+      [REVIEWS, 'Europe PMC paging stopped', 3],
+      [[], 'None of the 10000 related articles read match `query`.', 0],
+    ])(
+      'says how many rows were filtered of how many reported when the fallback stops at its cap: matches %j',
+      async (matches, said, totalCount) => {
+        mockELink.mockRejectedValue(down('ncbi_unreachable'));
+        const page = Array.from({ length: 1_000 }, (_, i) => String(50_000_000 + i));
+        mockEpmcCitations.mockImplementation((_pmid: string, _size: number, n: number) =>
+          Promise.resolve({
+            pmids: n === 1 ? [...REVIEWS, ...page.slice(3)] : page,
+            hitCount: 12_345,
+            droppedNoPmid: 0,
+          }),
+        );
+        mockESearch.mockResolvedValue(matches.length > 0 ? matching(matches) : NO_MATCH);
+
+        const { structured } = await run();
+
+        expect(structured).toMatchObject({ totalCount, unfilteredCount: 12_345 });
+        expect(structured.notice).toContain(said);
+        expect(structured.notice).toContain(
+          'paging stopped after 10 pages, so `query` filtered the 10000 PubMed-addressable rows it had read of the 12345 rows Europe PMC reports; `totalCount` counts matches among the rows read alone.',
+        );
+        expect(structured.notice).not.toContain('this page holds rows');
+      },
+    );
+
+    it('asks OpenAlex for its whole list too', async () => {
+      mockELink.mockRejectedValue(down('ncbi_unreachable'));
+      mockOaSimilar.mockResolvedValue({
+        pmids: CITERS,
+        totalCount: 6,
+        droppedNoPmid: 0,
+        reachCapped: false,
+      });
+
+      const { pmids } = await run({ relationship: 'similar' });
+
+      expect(pmids).toEqual(REVIEWS);
+      expect(mockOaSimilar.mock.calls[0]?.[1]).toBe(Number.POSITIVE_INFINITY);
+    });
+  });
+
+  describe('a filter that fails', () => {
+    it.each([
+      ['ncbi_unreachable', 'omit `query` for the unfiltered list'],
+      ['ncbi_deadline_exceeded', 'narrow `query` to under 10,000 PubMed matches'],
+      ['queue_full', 'narrow `query` to under 10,000 PubMed matches'],
+      ['ncbi_query_refused', 'write a number without its `#`'],
+    ])('fails the call with NCBI’s own %s and its recovery', async (reason, hint) => {
+      mockESearch.mockRejectedValue(down(reason));
+
+      const { error, text } = await run();
+
+      expect(error?.data.reason).toBe(reason);
+      expect(error?.data.recovery?.hint).toContain(hint);
+      expect(text).toContain(`reason ${reason}`);
+      expect(mockEpmcCitations).not.toHaveBeenCalled();
+      expect(mockESummary).not.toHaveBeenCalled();
+    });
+
+    it('fails the call after a fallback answered, never as all_providers_failed', async () => {
+      mockELink.mockRejectedValue(down('ncbi_unreachable'));
+      mockEpmcCitations.mockResolvedValue({ pmids: CITERS, hitCount: 6, droppedNoPmid: 0 });
+      mockESearch.mockRejectedValue(down('ncbi_unreachable'));
+
+      expect((await run()).error?.data.reason).toBe('ncbi_unreachable');
+      expect(mockESearch).toHaveBeenCalledOnce();
+    });
+
+    it('caches nothing, so the next call filters again', async () => {
+      mockESearch.mockRejectedValueOnce(down('ncbi_unreachable'));
+      await run();
+
+      expect((await run()).pmids).toEqual(REVIEWS);
+    });
+  });
+
+  it('gives the filter half the time left, as a step the rows’ ESummary follows', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 0 });
+    try {
+      await run();
+      expect(mockESearch.mock.calls[0]?.[1]).toMatchObject({
+        deadline: { expiresAt: 25_000, totalMs: 25_000 },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets a call sharing the filter finish when the other caller cancels', async () => {
+    const controller = new AbortController();
+    const reason = new DOMException('The caller cancelled the request.', 'AbortError');
+    let respond: (value: ESearchResult) => void = () => {};
+    mockESearch.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          respond = resolve;
+        }),
+    );
+    const input = findRelatedTool.input.parse({
+      pmid: '32450107',
+      relationship: 'cited_by',
+      query: QUERY,
+    });
+    const cancelled = findRelatedTool.handler(
+      input,
+      createMockContext({ errors: findRelatedTool.errors, signal: controller.signal }),
+    );
+    const kept = findRelatedTool.handler(
+      input,
+      createMockContext({ errors: findRelatedTool.errors }),
+    );
+    await vi.waitFor(() => expect(mockESearch).toHaveBeenCalledOnce());
+
+    controller.abort(reason);
+    await expect(cancelled).rejects.toBe(reason);
+    expect(mockESearch.mock.calls[0]?.[1].signal.aborted).toBe(false);
+
+    respond(matching(REVIEWS));
+    expect((await kept).articles.map((a) => a.pmid)).toEqual(REVIEWS);
+    expect(mockESearch).toHaveBeenCalledOnce();
   });
 });

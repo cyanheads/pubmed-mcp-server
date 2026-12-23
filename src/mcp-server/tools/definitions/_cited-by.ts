@@ -2,8 +2,9 @@
  * @fileoverview The `cited_by` list `pubmed_find_related` serves: NIH iCite's and
  * NCBI ELink's citing PMIDs merged into one list, newest first, held as unsigned
  * 32-bit integers so only the page a call returns becomes PMID strings; the
- * in-process cache that keeps a merged list for later pages, bounded by the bytes
- * its lists hold; and the shared load that fills it once for concurrent calls.
+ * in-process cache that keeps a merged list for later pages, beside any related list a
+ * `query` filtered (`_related-filter.ts`), bounded by the bytes its entries hold; and
+ * the shared load that fills it once for concurrent calls.
  * @module src/mcp-server/tools/definitions/_cited-by
  */
 
@@ -60,9 +61,22 @@ export function pmidWindow(
     : pmids.slice(start, end);
 }
 
-/** A merged `cited_by` list and the provider `source` a result built from it reports. */
+/** What a caller's `query` did to a related list, kept so every page of it says the same. */
+export interface ListFilter {
+  /** The notice sentences for how PubMed ran the query. */
+  readonly notices: readonly string[];
+  /** Related articles before the query was applied. */
+  readonly unfilteredCount: number;
+}
+
+/**
+ * A related list held in memory and the provider `source` a result built from it
+ * reports: a merged `cited_by` list, or any list a `query` filtered.
+ */
 export interface CitingList {
-  /** Every citing PMID once, newest (largest) first. */
+  /** Present on a list a `query` filtered. */
+  readonly filter?: ListFilter;
+  /** Every PMID in the order served: newest (largest) first for `cited_by`. */
   readonly pmids: Uint32Array;
   /** `icite` when NIH iCite's list is merged in; `ncbi` when the list is ELink's alone. */
   readonly source: 'icite' | 'ncbi';
@@ -76,12 +90,26 @@ interface CachedList {
 }
 
 /**
- * Heap one cache entry holds beside its list's own bytes — the map slot, its key,
+ * Heap one cache entry holds beside its list's and its text's own bytes — the map slot,
  * the entry and list objects, and the typed array's header — measured at 237 bytes
  * on Bun and 365 on Node for an empty list, and counted with margin, so a list of no
  * citers still costs room and an unbounded number of them cannot pile up.
  */
 export const CACHE_ENTRY_OVERHEAD_BYTES = 512;
+
+/** Most bytes one character of a held string takes: strings are stored as UTF-16 at widest. */
+const BYTES_PER_CHAR = 2;
+
+/**
+ * The bytes an entry counts: its list's, {@link CACHE_ENTRY_OVERHEAD_BYTES}, and its
+ * text's. A filtered list's key holds the caller's query and its notices quote it, so
+ * neither has a fixed length.
+ */
+function entryBytes(key: string, list: CitingList): number {
+  let chars = key.length;
+  for (const notice of list.filter?.notices ?? []) chars += notice.length;
+  return list.pmids.byteLength + CACHE_ENTRY_OVERHEAD_BYTES + chars * BYTES_PER_CHAR;
+}
 
 /**
  * Bytes the cache may hold: room for about fourteen lists the size of the most
@@ -90,14 +118,14 @@ export const CACHE_ENTRY_OVERHEAD_BYTES = 512;
  */
 export const CITED_BY_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 
-/** How long a merged list serves later pages of the same PMID. ELink's links change daily. */
+/** How long a list serves later pages of the same request. ELink's links change daily. */
 export const CITED_BY_CACHE_TTL_MS = 60 * 60 * 1000;
 
 /**
- * Merged lists by source PMID, held for `ttlMs` and bounded by the bytes they hold
- * (`maxBytes`, each list's bytes plus {@link CACHE_ENTRY_OVERHEAD_BYTES}): the
- * least recently used lists are evicted to make room, and a list larger than the
- * whole bound is not cached at all.
+ * Lists by key — a merged `cited_by` list by its source PMID, a filtered list by
+ * `filteredListKey` — held for `ttlMs` and bounded by the bytes they hold (`maxBytes`,
+ * counted by {@link entryBytes}): the least recently used lists are evicted to make
+ * room, and a list larger than the whole bound is not cached at all.
  */
 export class CitingListCache {
   readonly #entries = new Map<string, CachedList>();
@@ -110,33 +138,33 @@ export class CitingListCache {
     this.#ttlMs = ttlMs;
   }
 
-  /** The list cached for `pmid` while it is fresh, now the most recently used. */
-  get(pmid: string): CitingList | undefined {
-    const entry = this.#entries.get(pmid);
+  /** The list cached for `key` while it is fresh, now the most recently used. */
+  get(key: string): CitingList | undefined {
+    const entry = this.#entries.get(key);
     if (!entry) return;
-    this.#remove(pmid, entry);
+    this.#remove(key, entry);
     if (entry.expiresAt <= Date.now()) return;
-    this.#entries.set(pmid, entry);
+    this.#entries.set(key, entry);
     this.#sizeBytes += entry.sizeBytes;
     return entry.list;
   }
 
-  /** Caches `list` for `pmid`, replacing any list cached for it. */
-  set(pmid: string, list: CitingList): void {
-    const held = this.#entries.get(pmid);
-    if (held) this.#remove(pmid, held);
-    const sizeBytes = list.pmids.byteLength + CACHE_ENTRY_OVERHEAD_BYTES;
+  /** Caches `list` for `key`, replacing any list cached for it. */
+  set(key: string, list: CitingList): void {
+    const held = this.#entries.get(key);
+    if (held) this.#remove(key, held);
+    const sizeBytes = entryBytes(key, list);
     if (sizeBytes > this.#maxBytes) return;
-    for (const [key, entry] of this.#entries) {
+    for (const [oldest, entry] of this.#entries) {
       if (this.#sizeBytes + sizeBytes <= this.#maxBytes) break;
-      this.#remove(key, entry);
+      this.#remove(oldest, entry);
     }
-    this.#entries.set(pmid, { list, sizeBytes, expiresAt: Date.now() + this.#ttlMs });
+    this.#entries.set(key, { list, sizeBytes, expiresAt: Date.now() + this.#ttlMs });
     this.#sizeBytes += sizeBytes;
   }
 
-  #remove(pmid: string, entry: CachedList): void {
-    this.#entries.delete(pmid);
+  #remove(key: string, entry: CachedList): void {
+    this.#entries.delete(key);
     this.#sizeBytes -= entry.sizeBytes;
   }
 }
@@ -229,8 +257,11 @@ export class SingleFlight<T> {
   }
 }
 
-/** The merged `cited_by` lists this process keeps for later pages. */
+/** The merged `cited_by` lists and the filtered lists this process keeps for later pages. */
 export const citedByCache = new CitingListCache(CITED_BY_CACHE_MAX_BYTES, CITED_BY_CACHE_TTL_MS);
 
 /** The `cited_by` loads in progress, by source PMID. */
 export const citedByFlights = new SingleFlight<CitedByLoad>();
+
+/** The filters in progress, by `filteredListKey`, apart from the loads of the lists they filter. */
+export const filterFlights = new SingleFlight<CitingList>();

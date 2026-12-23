@@ -410,13 +410,13 @@ describe('pubmed_find_related offers a retry for missing row metadata only when 
       TRANSIENT,
     ],
   ] as const)(
-    'keeps the page-size, one-source list, and metadata notices together on both surfaces: %s',
+    'keeps the one-source list and metadata notices together on both surfaces: %s',
     async (_label, icite, reason, summary, listRetry, metadata) => {
       stubProviders({ ncbi: ncbiWith(summary), icite });
 
-      const result = await page({ relationship: 'cited_by', maxResults: 60 });
+      const result = await page({ relationship: 'cited_by' });
 
-      const notice = `\`maxResults\` 60 is past the per-call cap of 50, so it is served at 50. NIH iCite did not answer (${reason}); these citing articles are NCBI ELink's alone and can miss ones NIH iCite lists.${listRetry} ${metadata}`;
+      const notice = `NIH iCite did not answer (${reason}); these citing articles are NCBI ELink's alone and can miss ones NIH iCite lists.${listRetry} ${metadata}`;
       expect(result.pmids).toEqual(['102', '101']);
       expect(result.notice).toBe(notice);
       expect(result.text).toContain(notice);

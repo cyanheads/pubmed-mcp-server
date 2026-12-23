@@ -14,6 +14,7 @@ import {
   notFound,
   serializationError,
   serviceUnavailable,
+  validationError,
 } from '@cyanheads/mcp-ts-core/errors';
 import { logger, requestContextService } from '@cyanheads/mcp-ts-core/utils';
 /**
@@ -280,6 +281,55 @@ const NCBI_NOT_FOUND_PATTERNS: RegExp[] = [
   /UID=\S+:\s*not found/i,
   /Empty id list/i,
 ];
+
+/** The reasons an ESearch `<ERROR>` gives for a term too large to run; any other is an outage. */
+const OVERSIZED_TERM =
+  /Cannot search because (?=the number of Boolean operators exceeds\b|the query is too long\b)/;
+
+/**
+ * The error for a term ESearch refused to run, or `undefined` when none of `messages`
+ * says so. A refusal arrives under HTTP 200, and sent again it is refused again:
+ *
+ * - as an `OutputMessage` beside a count of 0, which read as a count is a false empty
+ *   result. `Wrong subquery #1` (db=mesh ends it with a period): NCBI reads `#` and a
+ *   number standing as a word, inside quotes too, as an earlier search in a history this
+ *   service never sends, so such a term always matches nothing. `patient#1` and `#1a` are
+ *   words. `Query length too big. Max query length 204800`: db=pubmed counts UTF-8 bytes.
+ * - as the `<ERROR>` of a failed search backend, whose details say what was too much:
+ *   `Cannot search because the number of Boolean operators exceeds 2048`, or
+ *   `… the query is too long. Please reduce the number of search terms.`
+ *
+ * Any other `OutputMessage` (`No items found.`, `Unmatched double quote ignored.`, a token
+ * it dropped) describes a term ESearch ran, and any other `<ERROR>` a backend failure.
+ */
+export function refusedTerm(messages: readonly string[]): McpError | undefined {
+  const refused = (message: string, hint: string) =>
+    validationError(`NCBI refused the query: ${message}`, {
+      reason: 'ncbi_query_refused',
+      endpoint: 'esearch',
+      recovery: { hint },
+    });
+  const shorten =
+    'Shorten the query, or split it into several searches. What a tool adds to it, such as filters or a list of PMIDs, counts toward the limit.';
+  for (const text of messages) {
+    const reference = /^Wrong subquery (#\d+)/.exec(text)?.[1];
+    if (reference) {
+      return refused(
+        `it reads \`${reference}\` as a reference to an earlier search, and this server keeps no search history.`,
+        'Write the number without its `#`, such as `"patient 1"` for `"patient #1"`. To combine earlier searches, join their full text with AND, OR, or NOT instead of their numbers.',
+      );
+    }
+    if (text.startsWith('Query length too big')) {
+      return refused(`${text}, counted in UTF-8 bytes.`, shorten);
+    }
+    const oversized = OVERSIZED_TERM.exec(text);
+    if (oversized) {
+      const excess = text.slice(oversized.index + oversized[0].length).trim();
+      return refused(excess.endsWith('.') ? excess : `${excess}.`, shorten);
+    }
+  }
+  return;
+}
 
 const WARNING_PATHS = [
   'eSearchResult.ErrorList.PhraseNotFound',
@@ -632,8 +682,9 @@ export class NcbiResponseHandler {
 
   /**
    * Extract a structured error from a parsed NCBI XML body and throw it as
-   * `notFound()` for permanent "no such record" responses or `serviceUnavailable()`
-   * for transient backend failures. Never returns.
+   * `notFound()` for permanent "no such record" responses, as {@link refusedTerm}'s
+   * input error for a term ESearch will not run, or as `serviceUnavailable()` for
+   * transient backend failures. Never returns.
    *
    * NCBI returns "cannot get document summary" / "Empty id list" for invalid
    * UIDs — these are permanent (the record doesn't exist), so we surface them
@@ -656,6 +707,9 @@ export class NcbiResponseHandler {
         ncbiErrors: errorMessages,
       });
     }
+
+    const refusal = endpoint === 'esearch' ? refusedTerm(errorMessages) : undefined;
+    if (refusal) throw refusal;
 
     throw serviceUnavailable(`NCBI API Error: ${errorMessages.join('; ')}`, {
       reason: 'ncbi_unreachable',

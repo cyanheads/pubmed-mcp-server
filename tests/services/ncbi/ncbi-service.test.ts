@@ -264,6 +264,113 @@ describe('NcbiService', () => {
 
       expect(result.count).toBe(0);
     });
+
+    /**
+     * ESearch refuses a term outright with HTTP 200 and either a count of 0 and an
+     * `OutputMessage`, which read as a count is a false empty result, or the `<ERROR>`
+     * its backend failures arrive in. Every body here but the plain backend failures and
+     * the last is a live capture (2026-12-22).
+     */
+    describe('a term ESearch refuses', () => {
+      const PROLOG =
+        '<?xml version="1.0" encoding="UTF-8" ?>\n<!DOCTYPE eSearchResult PUBLIC "-//NLM//DTD esearch 20060628//EN" "https://eutils.ncbi.nlm.nih.gov/eutils/dtd/20060628/esearch.dtd">\n';
+      const ZERO =
+        '<eSearchResult><Count>0</Count><RetMax>0</RetMax><RetStart>0</RetStart><IdList/>';
+      const PUBMED_REFERENCE = `${PROLOG}${ZERO}<TranslationSet/><QueryTranslation/><WarningList><OutputMessage>Wrong subquery #1</OutputMessage><OutputMessage>No items found.</OutputMessage></WarningList></eSearchResult>`;
+      const MESH_REFERENCE = `${PROLOG}${ZERO}<TranslationSet><Translation>     <From>asthma</From>     <To>"asthma"[MeSH Terms] OR asthma[Text Word]</To>    </Translation></TranslationSet><QueryTranslation>asthma[All Fields] OR #1</QueryTranslation><WarningList><OutputMessage>Wrong subquery #1.</OutputMessage><OutputMessage>No items found.</OutputMessage></WarningList></eSearchResult>`;
+      const TOO_LONG = `${PROLOG}${ZERO}<TranslationSet/><QueryTranslation/><WarningList><OutputMessage>Query length too big. Max query length 204800</OutputMessage><OutputMessage>No items found.</OutputMessage></WarningList></eSearchResult>`;
+
+      const BACKEND =
+        'Search Backend failed: An error occurred while processing request. Status: 500. Source: /api/search/?r= Details: ';
+      const failure = (details: string) =>
+        `${PROLOG}<eSearchResult>\n\t<ERROR>${BACKEND}${details}</ERROR>\n</eSearchResult>\n`;
+      const TOO_MANY_OPERATORS = failure(
+        'Cannot search because the number of Boolean operators exceeds 2048',
+      );
+      const TOO_MANY_TERMS = failure(
+        'Search is temporarily unavailable. Please try again later. Details: Cannot search because the query is too long. Please reduce the number of search terms.',
+      );
+
+      it.each([
+        ['pubmed', '"patient #1"', PUBMED_REFERENCE, /`#1`.*earlier search/, /without its `#`/],
+        ['mesh', 'asthma OR #1', MESH_REFERENCE, /`#1`.*earlier search/, /without its `#`/],
+        ['pubmed', 'an over-long term', TOO_LONG, /Max query length 204800/, /Shorten the query/],
+        [
+          'pubmed',
+          'a term of 2,049 operators',
+          TOO_MANY_OPERATORS,
+          /^NCBI refused the query: the number of Boolean operators exceeds 2048\.$/,
+          /Shorten the query/,
+        ],
+        [
+          'pubmed',
+          'a term of 2,600 words',
+          TOO_MANY_TERMS,
+          /^NCBI refused the query: the query is too long\. Please reduce the number of search terms\.$/,
+          /Shorten the query/,
+        ],
+      ])(
+        'rejects a db=%s search for %s as ncbi_query_refused, unretried, with a hint that fits it',
+        async (db, term, body, message, hint) => {
+          const { service, makeRequest } = esearchService(body);
+
+          const error = await service.eSearch({ db, term }).catch((e: unknown) => e);
+
+          expect(error).toMatchObject({
+            code: JsonRpcErrorCode.ValidationError,
+            message: expect.stringMatching(message),
+            data: {
+              reason: 'ncbi_query_refused',
+              endpoint: 'esearch',
+              recovery: { hint: expect.stringMatching(hint) },
+            },
+          });
+          expect(makeRequest).toHaveBeenCalledTimes(1);
+        },
+      );
+
+      it.each([
+        'Search is temporarily unavailable. Please try again later.',
+        // Not seen from NCBI: a reason that isn't the term's size must not read as a refusal.
+        'Cannot search because the search service is overloaded.',
+      ])(
+        'still retries a backend failure that names nothing wrong with the term: %s',
+        async (text) => {
+          const { service, makeRequest } = esearchService(failure(text));
+
+          await expect(service.eSearch({ db: 'pubmed', term: 'asthma' })).rejects.toMatchObject({
+            code: JsonRpcErrorCode.ServiceUnavailable,
+            data: { reason: 'ncbi_unreachable' },
+          });
+          expect(makeRequest).toHaveBeenCalledTimes(3);
+        },
+      );
+
+      it.each([
+        ['AND', '<OutputMessage>No items found.</OutputMessage>'],
+        [
+          '1:abc[dp]',
+          '<OutputMessage>1</OutputMessage><OutputMessage>:</OutputMessage><OutputMessage>abc</OutputMessage><OutputMessage>No items found.</OutputMessage>',
+        ],
+      ])('still answers zero records for %s, which ESearch ran', async (term, messages) => {
+        const { service } = esearchService(
+          `${PROLOG}${ZERO}<TranslationSet/><QueryTranslation>${term}</QueryTranslation><WarningList>${messages}</WarningList></eSearchResult>`,
+        );
+
+        expect((await service.eSearch({ db: 'pubmed', term })).count).toBe(0);
+      });
+
+      it.each([
+        ['"review', 'Unmatched double quote ignored.'],
+        ['asthma OR #1', 'Wrong subquery #1'],
+      ])('serves the records of a nonzero answer to %s that says %s', async (term, said) => {
+        const { service } = esearchService(
+          `${PROLOG}<eSearchResult><Count>1</Count><RetMax>1</RetMax><RetStart>0</RetStart><IdList><Id>42986446</Id></IdList><TranslationSet/><QueryTranslation>review</QueryTranslation><WarningList><OutputMessage>${said}</OutputMessage></WarningList></eSearchResult>`,
+        );
+
+        expect((await service.eSearch({ db: 'pubmed', term })).idList).toEqual(['42986446']);
+      });
+    });
   });
 
   describe('eSpell', () => {

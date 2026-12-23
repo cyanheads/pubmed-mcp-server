@@ -14,7 +14,11 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { McpError } from '@cyanheads/mcp-ts-core/errors';
 import { startCallDeadline } from '@/services/call-deadline.js';
-import { NCBI_SERVICE_ERRORS, QUERY_INPUT_ERRORS } from '@/services/error-contracts.js';
+import {
+  NCBI_QUERY_ERRORS,
+  NCBI_SERVICE_ERRORS,
+  QUERY_INPUT_ERRORS,
+} from '@/services/error-contracts.js';
 import { getNcbiService } from '@/services/ncbi/ncbi-service.js';
 import { ensureArray, getOptionalText, getText } from '@/services/ncbi/parsing/xml-helpers.js';
 import type { ESummaryResult } from '@/services/ncbi/types.js';
@@ -318,7 +322,7 @@ export const lookupMeshTool = tool('pubmed_lookup_mesh', {
   sourceUrl:
     'https://github.com/cyanheads/pubmed-mcp-server/blob/main/src/mcp-server/tools/definitions/lookup-mesh.tool.ts',
 
-  errors: [...NCBI_SERVICE_ERRORS, ...QUERY_INPUT_ERRORS] as const,
+  errors: [...NCBI_SERVICE_ERRORS, ...NCBI_QUERY_ERRORS, ...QUERY_INPUT_ERRORS] as const,
 
   // Never advertised; rewritten to the canonical key before the schema parses.
   // ESearch's own names (`retmax`, `retstart`, `term`) and sibling tools' names. (#156, #190)

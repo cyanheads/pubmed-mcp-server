@@ -1,0 +1,285 @@
+/**
+ * @fileoverview Unit tests for the clause each `pubmed_search_articles` filter
+ * value becomes (#363): how `author` and `language` operators are applied inside
+ * one group, what is sent as written, how a `Not` that opens an author's name was
+ * read, and the linear-time cases. The counts named
+ * beside a form are ESearch's, 2026-12-22.
+ * @module tests/mcp-server/tools/definitions/_filter-clauses.test
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  authorReadAsExclusion,
+  type BooleanField,
+  booleanFilterClause,
+  quotedFilterClause,
+  withoutQuotes,
+} from '@/mcp-server/tools/definitions/_filter-clauses.js';
+import { cpuMsPerCall } from '../../../_helpers.js';
+
+/** The clause `value` becomes, or `negated`. */
+const clauseOf = (value: string, field: BooleanField) => {
+  const filter = booleanFilterClause(value, field);
+  return filter.kind === 'clause' ? filter.clause : filter.kind;
+};
+
+describe('booleanFilterClause — author (issue #363)', () => {
+  it.each([
+    // Sent as before: one name, whatever PubMed does with its words.
+    ['Smith J', 'Smith J[Author]'],
+    ['  Smith J  ', '  Smith J  [Author]'],
+    ['Liu, David R', 'Liu, David R[Author]'],
+    ['"Smith, John"', '"Smith, John"[Author]'],
+    ['"Bar OR D"', '"Bar OR D"[Author]'],
+    ['Or CM', 'Or CM[Author]'],
+    ['Or', 'Or[Author]'],
+    ['BAR OR', 'BAR OR[Author]'],
+    ['Not R', 'Not R[Author]'],
+    ['Not R. A.', 'Not R. A.[Author]'],
+    ['Not Christelle', 'Not Christelle[Author]'],
+    ['Not Liu DR', 'Not Liu DR[Author]'],
+    ['NOT', 'NOT[Author]'],
+    ['smith<j', 'smith<j[Author]'],
+    ['(Smith J)', '(Smith J)[Author]'],
+    // Always an operator to PubMed.
+    ['Liu DR OR Kim JS', '(Liu DR[Author] OR Kim JS[Author])'],
+    ['Liu DR or Kim JS', '(Liu DR[Author] OR Kim JS[Author])'],
+    ['Liu DR|Kim JS', '(Liu DR[Author] OR Kim JS[Author])'],
+    ['Liu DR\u00a0OR\u00a0Kim JS', '(Liu DR[Author] OR Kim JS[Author])'],
+    ['Liu DR AND Newby GA', '(Liu DR[Author] AND Newby GA[Author])'],
+    ['Liu DR NOT Newby GA', '(Liu DR[Author] NOT Newby GA[Author])'],
+    // PubMed drops the NOT of `AND NOT`: 41 with it, against 69 excluded.
+    ['Liu DR AND NOT Newby GA', '(Liu DR[Author] NOT Newby GA[Author])'],
+    ['BAR OR D', '(BAR[Author] OR D[Author])'],
+    // Looked up as one name first, so kept whole and contained.
+    ['Bar Or D', '(Bar Or D[Author])'],
+    ['Bar-Or D', '(Bar-Or D[Author])'],
+    ['Liu DR/OR/Kim JS', '(Liu DR/OR/Kim JS[Author])'],
+    ['Liu DR & Newby GA', '(Liu DR & Newby GA[Author])'],
+    [
+      'Centers for Disease Control and Prevention',
+      '(Centers for Disease Control and Prevention[Author])',
+    ],
+    ['Bar Or D OR Lee K', '((Bar Or D[Author]) OR Lee K[Author])'],
+    ['Lee K OR Or CM', '(Lee K[Author] OR (Or CM[Author]))'],
+    ['Liu DR OR Not Christelle', '(Liu DR[Author] OR (Not Christelle[Author]))'],
+    ['"Bar OR D" OR Lee K', '("Bar OR D"[Author] OR Lee K[Author])'],
+    // More than one operator, and nesting past the first level.
+    ['A OR B AND C NOT D', '(A[Author] OR B[Author] AND C[Author] NOT D[Author])'],
+    [
+      '((A OR B) AND (C OR (D NOT E))) NOT F',
+      '(((A[Author] OR B[Author]) AND (C[Author] OR (D[Author] NOT E[Author]))) NOT F[Author])',
+    ],
+    ['Smith (Jones OR Lee)', '(Smith[Author] AND (Jones[Author] OR Lee[Author]))'],
+    ['((A OR B))', '(A[Author] OR B[Author])'],
+    ['Liu (David) R OR Kim JS', '(Liu David R[Author] OR Kim JS[Author])'],
+    // Nothing in a value closes the filter's group or joins the next filter.
+    ['Liu DR) OR (Kim JS', '(Liu DR[Author] OR Kim JS[Author])'],
+    ['Smith J)', 'Smith J[Author]'],
+    ['((Smith J)', 'Smith J[Author]'],
+    ['"Smith J', 'Smith J[Author]'],
+    ['A OR () OR B', '(A[Author] OR B[Author])'],
+    ['Smith J|', 'Smith J[Author]'],
+    ['|"', '(|[Author])'],
+    // A name that ends in its own field tag gets no second one.
+    ['Smith J[Author]', 'Smith J[Author]'],
+    ['(Smith J[Author])', 'Smith J[Author]'],
+    ['Smith J[au] OR Jones K', '(Smith J[au] OR Jones K[Author])'],
+    ['(A OR B)[1au] NOT C', '((A[1au] OR B[1au]) NOT C[Author])'],
+    ['(A OR B)[Author]', '(A[Author] OR B[Author])'],
+    ['Smith [18F]', 'Smith [18F][Author]'],
+    ['[Author]', '[Author][Author]'],
+  ])('sends %j as %j', (value, clause) => {
+    expect(clauseOf(value, 'Author')).toBe(clause);
+  });
+
+  it.each([
+    'NOT Liu DR',
+    'not Liu DR',
+    'NOT CM',
+    '(NOT Liu DR)',
+    'Liu DR OR NOT Kim JS',
+    'Liu DR NOT NOT Kim JS',
+    'Liu DR AND (NOT Kim JS)',
+  ])('refuses %j, whose NOT has no name right before it', (value) => {
+    expect(clauseOf(value, 'Author')).toBe('negated');
+  });
+});
+
+describe('authorReadAsExclusion (issue #363)', () => {
+  // The `QueryTranslation` ESearch gave each clause, 2026-12-22.
+  it.each([
+    [
+      'a name its author index holds',
+      ['Not Christelle'],
+      'not, christelle[Author] OR not christelle[Author]',
+      undefined,
+    ],
+    ['initials', ['Not R'], 'not r[Author]', undefined],
+    [
+      'a surname it holds no Not for',
+      ['Not Smith'],
+      '"Not"[All Fields] AND Smith[Author]',
+      'Not Smith',
+    ],
+    [
+      'a surname and initials it reads two ways',
+      ['Liu DR', 'Not Kim JS'],
+      'liu, dr[Author] OR liu dr[Author] OR ("Not"[All Fields] AND (kim, js[Author] OR kim js[Author]))',
+      'Not Kim JS',
+    ],
+    ['a comma after Not', ['Not, Rolf'], '"Not"[All Fields] AND rolf[Author]', 'Not, Rolf'],
+    [
+      'a hyphenated name',
+      ['Not Marie-Claire'],
+      '"Not"[All Fields] AND Marie-Claire[Author]',
+      'Not Marie-Claire',
+    ],
+    [
+      'the word Not in the query, beside an author PubMed holds',
+      ['Not R'],
+      '"Not"[All Fields] AND "smoking"[MeSH Terms] AND not r[Author]',
+      undefined,
+    ],
+    [
+      'no name that opens with Not',
+      ['Smith J'],
+      '"Not"[All Fields] AND smith j[Author]',
+      undefined,
+    ],
+  ])('for %s', (_, names, translation, expected) => {
+    expect(authorReadAsExclusion(names, translation)).toBe(expected);
+  });
+});
+
+describe('booleanFilterClause — language (issue #363)', () => {
+  it.each([
+    ['eng', 'eng[Language]'],
+    ['  english  ', '  english  [Language]'],
+    ['(english)', '(english)[Language]'],
+    ['eng>', 'eng>[Language]'],
+    ['english[la]', 'english[la]'],
+    ['english OR french', '(english[Language] OR french[Language])'],
+    ['English Or French', '(English[Language] OR French[Language])'],
+    ['english and french', '(english[Language] AND french[Language])'],
+    ['english&french', '(english[Language] AND french[Language])'],
+    ['english NOT french', '(english[Language] NOT french[Language])'],
+    ['english, not french', '(english[Language] NOT french[Language])'],
+    ['english, french', '(english[Language] OR french[Language])'],
+    ['english;french', '(english[Language] OR french[Language])'],
+    ['english/french', '(english[Language] OR french[Language])'],
+    ['english|french', '(english[Language] OR french[Language])'],
+    ['english and/or french', '(english[Language] OR french[Language])'],
+    ['english, french; or german', '(english[Language] OR french[Language] OR german[Language])'],
+    ['english, french, and german', '(english[Language] OR french[Language] OR german[Language])'],
+    // An `and` that ends a list joins its last language; a capital AND still applies.
+    ['english, french and german', '(english[Language] OR french[Language] OR german[Language])'],
+    ['english; french & german', '(english[Language] OR french[Language] OR german[Language])'],
+    [
+      '(english, french) AND german',
+      '((english[Language] OR french[Language]) AND german[Language])',
+    ],
+    [
+      'english, french and not german',
+      '(english[Language] OR french[Language] NOT german[Language])',
+    ],
+    ['greek, modern and french', '(greek, modern[Language] AND french[Language])'],
+    // The one language name PubMed holds with a comma in it.
+    ['greek, modern', 'greek, modern[Language]'],
+    [
+      'english, Greek, Modern, french',
+      '(english[Language] OR Greek, Modern[Language] OR french[Language])',
+    ],
+    ['greek, modernish', '(greek[Language] OR modernish[Language])'],
+    ['(english OR french)', '(english[Language] OR french[Language])'],
+    ['"english" OR "french"', '("english"[Language] OR "french"[Language])'],
+    // No language is named by an operator, so one with nothing to join is dropped.
+    ['english,', 'english[Language]'],
+    ['english OR', 'english[Language]'],
+    ['OR english', 'english[Language]'],
+    ['english NOT', 'english NOT[Language]'],
+    [',', '(,[Language])'],
+  ])('sends %j as %j', (value, clause) => {
+    expect(clauseOf(value, 'Language')).toBe(clause);
+  });
+
+  it.each(['NOT english', 'not english', 'Not english', 'english OR NOT french'])(
+    'refuses %j',
+    (value) => {
+      expect(clauseOf(value, 'Language')).toBe('negated');
+    },
+  );
+
+  it('names each language searched, without its field tag', () => {
+    expect(booleanFilterClause(' en[la], Greek, Modern OR french ', 'Language')).toEqual({
+      kind: 'clause',
+      clause: '(en[la] OR Greek, Modern[Language] OR french[Language])',
+      names: ['en', 'Greek, Modern', 'french'],
+    });
+  });
+});
+
+describe('quotedFilterClause — one quoted phrase (issue #363)', () => {
+  it.each([
+    ['Lancet" OR "BMJ', 'Journal', '"Lancet OR BMJ"[Journal]'],
+    ['"NEJM"', 'Journal', '"NEJM"[Journal]'],
+    ['Diabetes Mellitus, Type 2', 'MeSH Terms', '"Diabetes Mellitus, Type 2"[MeSH Terms]'],
+    ['Cell (Cambridge, Mass.)', 'Journal', '"Cell (Cambridge, Mass.)"[Journal]'],
+    ['Science and Medicine', 'Journal', '"Science and Medicine"[Journal]'],
+    ['"Asthma"[mh]', 'MeSH Terms', '"Asthma"[mh]'],
+    ['Asthma [mh:noexp] ', 'MeSH Terms', '"Asthma"[mh:noexp]'],
+    ['[Review]', 'Publication Type', '"[Review]"[Publication Type]'],
+    ['[Journal]', 'Journal', '"[Journal]"[Journal]'],
+  ])('sends %j under %s as %j', (value, tag, clause) => {
+    expect(quotedFilterClause(withoutQuotes(value), tag)).toBe(clause);
+  });
+});
+
+describe('filter clauses — linear time (issue #363)', () => {
+  const fill = (text: string, n: number) => text.repeat(Math.floor(n / text.length));
+
+  it.each<[string, (n: number) => string]>([
+    ['openers', (n) => `${fill('(', n)}a`],
+    ['closers', (n) => `a${fill(')', n)}`],
+    ['nested pairs', (n) => `${fill('(', n / 2)}a${fill(')', n / 2)}`],
+    ['nested groups', (n) => `${fill('(a|', (n * 3) / 4)}b${fill(')', n / 4)}`],
+    ['a run of operators', (n) => `a${fill('|', n)}b`],
+    ['names and operators', (n) => `${fill('a|', n)}b`],
+    ['an unpaired quote', (n) => `"${fill('a ', n)}`],
+    ['brackets', (n) => fill('[a', n)],
+    ['field tags', (n) => `a${fill('[au]', n)}`],
+    ['punctuation after a name', (n) => `a${fill('.', n)}`],
+    ['punctuation after an operator word', (n) => `a or${fill('.', n)}`],
+    ['punctuation after Not', (n) => `Not A${fill('.', n)}`],
+    ['names that open with Not', (n) => `${fill('Not ab|', n)}b`],
+    ['a Not searched as a word, many times', (n) => fill('"Not"[All Fields] AND (', n)],
+    ['spaces after greek', (n) => `greek,${fill(' ', n)}x`],
+    ['a long digit run', (n) => fill('1', n)],
+    ['one long line ending in a break', (n) => `${fill('§1 x', n)}\ny`],
+    ['line breaks throughout', (n) => `a${fill('  \r\n', n)}`],
+  ])(
+    'scales linearly from 5k to 320k characters: %s',
+    (_label, build) => {
+      const run = (value: string) => {
+        const author = booleanFilterClause(value, 'Author');
+        authorReadAsExclusion(author.kind === 'clause' ? author.names : ['Not x'], value);
+        booleanFilterClause(value, 'Language');
+        quotedFilterClause(withoutQuotes(value), 'Journal');
+      };
+      // Doubling from 5k, each size under the absolute bound before the next
+      // runs, with the 5k baseline timed again beside it.
+      const base = build(5_000);
+      const baselines: number[] = [];
+      let largest = 0;
+      for (let n = 5_000; n <= 320_000; n *= 2) {
+        const value = build(n);
+        baselines.push(cpuMsPerCall(5_000, () => run(base)));
+        largest = cpuMsPerCall(n, () => run(value));
+        expect(largest).toBeLessThan(1_000);
+      }
+      // Linear work grows 64× across the span; quadratic grows 4096×.
+      expect(largest / Math.max(...baselines, 0.0005)).toBeLessThan(256);
+    },
+    0,
+  );
+});

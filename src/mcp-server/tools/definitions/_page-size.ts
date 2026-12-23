@@ -2,7 +2,7 @@
  * @fileoverview Page-size fields that serve up to a per-call cap instead of
  * rejecting past it: the ceiling the field advertises, which still refuses
  * absurd input, and the notice sentence a clamped call adds. Shared by
- * `pubmed_search_articles`, `pubmed_find_related`, `pubmed_lookup_mesh`, and
+ * `pubmed_search_articles` (`maxResults`), `pubmed_lookup_mesh`, and
  * `pubmed_europepmc_search`. (#232)
  * @module src/mcp-server/tools/definitions/_page-size
  */

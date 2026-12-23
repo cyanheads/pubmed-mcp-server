@@ -36,7 +36,7 @@ export const OPENALEX_MAX_FILTER_VALUES = 100;
 /**
  * Upstream requests one service call may spend reaching the window — pages of
  * the `cites:` filter, or ID-resolution batches. Ten pages of 100 reach 1,000
- * upstream rows: past the 50-row `maxResults` ceiling at any realistic offset,
+ * upstream rows: two of `pubmed_find_related`'s largest pages,
  * inside the `page × per_page ≤ 10,000` basic-paging limit, and ~3s of
  * sequential requests at the ~0.3s a page costs (~0.7s for a 100-ID batch).
  */

@@ -4,7 +4,7 @@
  */
 
 import type { ContentBlock } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toJSONSchema } from 'zod/v4/core';
@@ -13,13 +13,7 @@ import { NCBI_SERVICE_ERRORS } from '@/services/error-contracts.js';
 import { NcbiResponseHandler } from '@/services/ncbi/response-handler.js';
 import type { ParsedBriefSummary } from '@/services/ncbi/types.js';
 
-import {
-  bunMarkdown,
-  cpuMsPerCall,
-  readCommonMark,
-  renderedText,
-  textBlocks,
-} from '../../../_helpers.js';
+import { bunMarkdown, readCommonMark, renderedText, textBlocks } from '../../../_helpers.js';
 import {
   BOOK_ESUMMARY_XML,
   CHAPTER_DATES_ESUMMARY_XML,
@@ -53,7 +47,7 @@ const { extractBriefSummaries: realExtractBriefSummaries } = await vi.importActu
   typeof import('@/services/ncbi/parsing/esummary-parser.js')
 >('@/services/ncbi/parsing/esummary-parser.js');
 
-const { partitionQuotedPhrases, searchArticlesTool, withoutFormattingTags } = await import(
+const { searchArticlesTool } = await import(
   '@/mcp-server/tools/definitions/search-articles.tool.js'
 );
 
@@ -1078,8 +1072,9 @@ describe('searchArticlesTool', () => {
       });
     });
 
-    // Parentheses, brackets, and quotes beside a term are part of the value, so
-    // the blank check that disregards them never strips them from what is sent.
+    // Parentheses, brackets, and an author's quotes beside a term are part of the
+    // value, so the blank check that disregards them never strips them from what
+    // is sent. A value sent in quotes of its own loses the caller's. (#363)
     it.each([
       ['author', { author: '"Smith J"' }, 'asthma AND "Smith J"[Author]'],
       [
@@ -1093,7 +1088,6 @@ describe('searchArticlesTool', () => {
         { publicationTypes: ['[Review]'] },
         'asthma AND ("[Review]"[Publication Type])',
       ],
-      ['meshTerms element', { meshTerms: ['"Asthma"'] }, 'asthma AND (""Asthma""[MeSH Terms])'],
     ])(
       'still searches a %s holding syntax characters beside a term',
       async (_label, filters, term) => {
@@ -1101,6 +1095,42 @@ describe('searchArticlesTool', () => {
 
         expect(result.term).toBe(term);
         expect(getEnrichment(result.ctx).appliedFilters).toEqual(filters);
+      },
+    );
+
+    it.each([
+      [
+        'journal',
+        { journal: 'Lancet" OR "BMJ' },
+        'asthma AND "Lancet OR BMJ"[Journal]',
+        { journal: 'Lancet OR BMJ' },
+      ],
+      [
+        'publicationTypes element',
+        { publicationTypes: ['"Review"', 'Letter'] },
+        'asthma AND ("Review"[Publication Type] OR "Letter"[Publication Type])',
+        { publicationTypes: ['Review', 'Letter'] },
+      ],
+      [
+        'meshTerms element',
+        { meshTerms: ['"Asthma"'] },
+        'asthma AND ("Asthma"[MeSH Terms])',
+        { meshTerms: ['Asthma'] },
+      ],
+      [
+        'meshTerms element that is a `searchTerm` with its own tag',
+        { meshTerms: ['"Asthma"[mh]', 'Child'] },
+        'asthma AND ("Asthma"[mh] AND "Child"[MeSH Terms])',
+        { meshTerms: ['Asthma[mh]', 'Child'] },
+      ],
+    ])(
+      'sends a %s without its double quotes, on both surfaces (issue #363)',
+      async (_label, filters, term, appliedFilters) => {
+        const result = await runToolContract(searchArticlesTool, { query: 'asthma', ...filters });
+
+        expect(mockESearch.mock.calls[0]?.[0]?.term).toBe(term);
+        expect(result.structuredContent).toMatchObject({ effectiveQuery: term, appliedFilters });
+        expect(contractText(result)).toContain(term);
       },
     );
 
@@ -1317,8 +1347,8 @@ describe('searchArticlesTool', () => {
     it('keeps an attribute-bearing tag and its closer in a filter value', async () => {
       const result = await sent({ query: 'asthma', journal: '<i class="a">Lancet</i>' });
 
-      expect(result.term).toBe('asthma AND "<i class="a">Lancet</i>"[Journal]');
-      expect(result.appliedFilters).toEqual({ journal: '<i class="a">Lancet</i>' });
+      expect(result.term).toBe('asthma AND "<i class=a>Lancet</i>"[Journal]');
+      expect(result.appliedFilters).toEqual({ journal: '<i class=a>Lancet</i>' });
     });
 
     // PubMed searches markup as text: `<i>Staphylococcus aureus</i>[tiab]`
@@ -1723,19 +1753,19 @@ describe('searchArticlesTool', () => {
     it('advises a journal clause by abbreviation or ISSN, naming no MeSH tool', async () => {
       mockESearch.mockResolvedValue(
         eSearchResultOf(
-          unmatchedXml('asthma AND "New England Journal of Medicine"[Journal]', {
-            quoted: ['"New England Journal of Medicine"[Journal]'],
+          unmatchedXml('asthma AND "Diabetes Journal"[Journal]', {
+            quoted: ['"Diabetes Journal"[Journal]'],
           }),
         ),
       );
       const { notice, text } = await noticeOf({
         query: 'asthma',
-        journal: 'New England Journal of Medicine',
+        journal: 'Diabetes Journal',
         maxResults: 0,
       });
 
       expect(notice).toBe(
-        'PubMed matched nothing for `"New England Journal of Medicine"[Journal]`, so that clause contributed no results. A journal matches by its NLM title abbreviation, such as `N Engl J Med`, or its ISSN; a full title matches only as NLM records it.',
+        'PubMed matched nothing for `"Diabetes Journal"[Journal]`, so that clause contributed no results. A journal matches by its NLM title abbreviation, such as `N Engl J Med`, its ISSN, or its full title as NLM records it.',
       );
       expect(text).toContain(notice);
       expect(notice).not.toContain('pubmed_lookup_mesh');
@@ -1808,7 +1838,7 @@ describe('searchArticlesTool', () => {
         'a journal clause',
         { query: 'asthma', journal: 'Zzqx/Yyqz', maxResults: 0 },
         unmatchedXml('asthma AND "Zzqx/Yyqz"[Journal]', { quoted: ['"Zzqx/Yyqz"[Journal]'] }),
-        'PubMed matched nothing for `"Zzqx/Yyqz"[Journal]`, so that clause contributed no results. A journal matches by its NLM title abbreviation, such as `N Engl J Med`, or its ISSN; a full title matches only as NLM records it.',
+        'PubMed matched nothing for `"Zzqx/Yyqz"[Journal]`, so that clause contributed no results. A journal matches by its NLM title abbreviation, such as `N Engl J Med`, its ISSN, or its full title as NLM records it.',
       ],
       [
         'an untagged phrase from the query',
@@ -1894,7 +1924,7 @@ describe('searchArticlesTool', () => {
       expect(notice).toBe(
         [
           `PubMed matched nothing for \`En\`, so that clause contributed no results. ${LANGUAGE_ADVICE}`,
-          'PubMed matched nothing for `"New England Journal of Medicine"[Journal]`, so that clause contributed no results. A journal matches by its NLM title abbreviation, such as `N Engl J Med`, or its ISSN; a full title matches only as NLM records it.',
+          'PubMed matched nothing for `"New England Journal of Medicine"[Journal]`, so that clause contributed no results. A journal matches by its NLM title abbreviation, such as `N Engl J Med`, its ISSN, or its full title as NLM records it.',
           `PubMed matched nothing for \`"dapagliflozin"[MeSH Terms]\`, \`"zzqx"[MeSH Terms]\`, so those clauses contributed no results. ${MESH_ADVICE}`,
         ].join(' '),
       );
@@ -2555,7 +2585,7 @@ describe('searchArticlesTool', () => {
       language: 'eng~',
     };
     const effectiveQuery =
-      'HLA-B*57 `x` carriers AND ("Review`s"[Publication Type]) AND Lee _K[Author] AND "<i class="x">J_ Med</i>"[Journal] AND ("HLA-B*57"[MeSH Terms] AND "Drug*Hypersensitivity"[MeSH Terms]) AND eng~[Language]';
+      'HLA-B*57 `x` carriers AND ("Review`s"[Publication Type]) AND Lee _K[Author] AND "<i class=x>J_ Med</i>"[Journal] AND ("HLA-B*57"[MeSH Terms] AND "Drug*Hypersensitivity"[MeSH Terms]) AND eng~[Language]';
 
     const run = async () => {
       mockESearch.mockResolvedValue({ count: 1, idList: ['1'], retmax: 1, retstart: 0 });
@@ -2578,7 +2608,7 @@ describe('searchArticlesTool', () => {
 
       expect(text).toContain('⟨strong⟩Publication types:⟨/strong⟩ ⟨code_inline:Review`s⟩');
       expect(text).toContain('⟨strong⟩Author:⟨/strong⟩ ⟨code_inline:Lee _K⟩');
-      expect(text).toContain('⟨strong⟩Journal:⟨/strong⟩ ⟨code_inline:<i class="x">J_ Med</i>⟩');
+      expect(text).toContain('⟨strong⟩Journal:⟨/strong⟩ ⟨code_inline:<i class=x>J_ Med</i>⟩');
       expect(text).toContain(
         '⟨strong⟩MeSH terms:⟨/strong⟩ ⟨code_inline:HLA-B*57⟩, ⟨code_inline:Drug*Hypersensitivity⟩',
       );
@@ -2685,15 +2715,15 @@ describe('searchArticlesTool', () => {
           searchArticlesTool.format!({
             query: 'glp-1',
             offset: 0,
-            pmids: pmids(60),
-            summaries: summaries(50),
+            pmids: pmids(510),
+            summaries: summaries(500),
             searchUrl: 'https://pubmed.ncbi.nlm.nih.gov/?term=glp-1',
-            totalCount: 60,
+            totalCount: 510,
           }),
         );
         const text = blocks[0]?.text ?? '';
-        expect(text).toContain('Summaries shown for top 50 of 60 PMIDs');
-        expect(text).toContain('`summaryCount` is at its maximum (50)');
+        expect(text).toContain('Summaries shown for top 500 of 510 PMIDs');
+        expect(text).toContain('`summaryCount` is at its maximum (500)');
         expect(text).toContain(
           'Fetch the remaining 10 with `pubmed_fetch_articles` (up to 200 PMIDs per call)',
         );
@@ -2705,14 +2735,14 @@ describe('searchArticlesTool', () => {
           searchArticlesTool.format!({
             query: 'glp-1',
             offset: 0,
-            pmids: pmids(60),
-            summaries: summaries(49),
+            pmids: pmids(510),
+            summaries: summaries(499),
             searchUrl: 'https://pubmed.ncbi.nlm.nih.gov/?term=glp-1',
-            totalCount: 60,
+            totalCount: 510,
           }),
         );
         const text = blocks[0]?.text ?? '';
-        expect(text).toContain('Increase `summaryCount` (max 50)');
+        expect(text).toContain('Increase `summaryCount` (max 500)');
         expect(text).not.toContain('pubmed_fetch_articles');
       });
     });
@@ -3676,7 +3706,7 @@ describe('searchArticlesTool filter-only search with no query (issue #245)', () 
   });
 });
 
-describe('searchArticlesTool page sizes past the per-call cap (issue #232)', () => {
+describe('searchArticlesTool page sizes (issues #232, #369)', () => {
   beforeEach(() => {
     mockESearch.mockReset();
     mockESummary.mockReset();
@@ -3794,19 +3824,19 @@ describe('searchArticlesTool page sizes past the per-call cap (issue #232)', () 
   });
 
   it.each([
-    ['with history tokens', true, { WebEnv: 'NCBI_ENV', query_key: '1', retmax: 50, retstart: 0 }],
-    ['without history tokens', false, { id: ids(50).join(',') }],
+    ['with history tokens', true, { WebEnv: 'NCBI_ENV', query_key: '1', retmax: 500, retstart: 0 }],
+    ['without history tokens', false, { id: ids(500).join(',') }],
   ])(
-    'fetches 50 summaries for summaryCount: 51 and routes the other PMIDs to pubmed_fetch_articles, %s',
+    'fetches 500 summaries in one request and routes the other PMIDs to pubmed_fetch_articles, %s',
     async (_label, history, eSummaryParams) => {
-      page(500, ids(100), 0, history);
+      page(5000, ids(1000), 0, history);
       mockESummary.mockReset();
       mockESummary.mockResolvedValue({ eSummaryResult: {} });
-      summarize(50);
+      summarize(500);
       const result = await runToolContract(searchArticlesTool, {
         query: 'asthma',
-        maxResults: 100,
-        summaryCount: 51,
+        maxResults: 1000,
+        summaryCount: 500,
       });
 
       expect(mockESummary).toHaveBeenCalledTimes(1);
@@ -3816,36 +3846,34 @@ describe('searchArticlesTool page sizes past the per-call cap (issue #232)', () 
         retmode: 'xml',
         ...eSummaryParams,
       });
-      expect((result.structuredContent as { summaries: unknown[] }).summaries).toHaveLength(50);
-      const notice = noticeOf(result) ?? '';
-      expect(notice).toBe(
-        "`summaryCount` 51 is past the per-call cap of 50, so it is served at 50. Summaries cover the first 50 of this page's 100 PMIDs; pass the other 50 to `pubmed_fetch_articles` (up to 200 per call) for theirs.",
+      expect((result.structuredContent as { summaries: unknown[] }).summaries).toHaveLength(500);
+      expect(noticeOf(result)).toBeUndefined();
+      expect(contractText(result)).toContain('#### Article 500\n');
+      expect(contractText(result)).toContain(
+        'Fetch the remaining 500 with `pubmed_fetch_articles` (up to 200 PMIDs per call)',
       );
-      expect(contractText(result)).toContain(notice);
     },
   );
 
-  it('names no continuation when every PMID on the page is summarized', async () => {
+  it('asks for no more summaries than the page holds', async () => {
     page(20, ids(20), 0, true);
     mockESummary.mockReset();
     mockESummary.mockResolvedValue({ eSummaryResult: {} });
     summarize(20);
     const result = await runToolContract(searchArticlesTool, {
       query: 'asthma',
-      summaryCount: 60,
+      summaryCount: 500,
     });
 
     expect(mockESummary.mock.calls[0]?.[0]).toMatchObject({ retmax: 20 });
-    expect(noticeOf(result)).toBe(
-      '`summaryCount` 60 is past the per-call cap of 50, so it is served at 50.',
-    );
+    expect(noticeOf(result)).toBeUndefined();
   });
 
-  it('clamps maxResults and summaryCount together, one notice carrying both', async () => {
+  it('clamps maxResults alone when both are past the default', async () => {
     page(5000, ids(1000), 0, true);
     mockESummary.mockReset();
     mockESummary.mockResolvedValue({ eSummaryResult: {} });
-    summarize(50);
+    summarize(80);
     const result = await runToolContract(searchArticlesTool, {
       query: 'asthma',
       maxResults: 1500,
@@ -3853,12 +3881,10 @@ describe('searchArticlesTool page sizes past the per-call cap (issue #232)', () 
     });
 
     expect(mockESearch.mock.calls[0]?.[0]).toMatchObject({ retmax: 1000, usehistory: 'y' });
-    expect(mockESummary.mock.calls[0]?.[0]).toMatchObject({ retmax: 50 });
-    const notice = noticeOf(result) ?? '';
-    expect(notice).toContain('`maxResults` 1500 is past the per-call cap of 1000');
-    expect(notice).toContain('Pass `offset: 1000` for the next page.');
-    expect(notice).toContain('`summaryCount` 80 is past the per-call cap of 50');
-    expect(notice).toContain('pass the other 950 to `pubmed_fetch_articles`');
+    expect(mockESummary.mock.calls[0]?.[0]).toMatchObject({ retmax: 80 });
+    expect(noticeOf(result)).toBe(
+      '`maxResults` 1500 is past the per-call cap of 1000, so it is served at 1000. Pass `offset: 1000` for the next page.',
+    );
   });
 
   it('sends in-cap values as before, with no notice', async () => {
@@ -3897,7 +3923,7 @@ describe('searchArticlesTool page sizes past the per-call cap (issue #232)', () 
     expect(mockESearch).not.toHaveBeenCalled();
   });
 
-  it('advertises each ceiling as maximum and states the per-call cap', () => {
+  it('advertises each maximum and states the per-call cap', () => {
     const emitted = toJSONSchema(searchArticlesTool.input as never, {
       target: 'draft-7',
       io: 'input',
@@ -3910,7 +3936,8 @@ describe('searchArticlesTool page sizes past the per-call cap (issue #232)', () 
       default: 0,
     });
     expect(emitted.properties.maxResults?.description).toContain('1000 per call');
-    expect(emitted.properties.summaryCount?.description).toContain('50 per call');
+    expect(emitted.properties.summaryCount?.description).toContain('500 per call');
+    expect(emitted.properties.summaryCount?.description).not.toMatch(/\b50\b/);
   });
 
   describe('a page reaching PubMed’s 9,999-record window (issue #292)', () => {
@@ -4371,528 +4398,6 @@ describe('searchArticlesTool against a failing NCBI backend (issue #174)', () =>
   });
 });
 
-describe('withoutFormattingTags — which tags are removed (issue #260)', () => {
-  // A bare opener (`<i>`) is removed and so is the closer that pairs with it; an
-  // opener with attributes and its closer are kept; a closer with nothing of its
-  // name open is removed. Pairing runs per tag name, innermost first.
-  it.each([
-    ['a bare pair', '<i>x</i>', 'x'],
-    ['an attribute-bearing pair', '<i class="a">x</i>', '<i class="a">x</i>'],
-    ['an attribute-bearing pair, any case', '<I CLASS="a">x</i>', '<I CLASS="a">x</i>'],
-    [
-      'a bare pair inside an attribute-bearing one',
-      '<i class="a"><i>x</i></i>',
-      '<i class="a">x</i>',
-    ],
-    [
-      'an attribute-bearing pair inside a bare one',
-      '<i><i class="a">x</i></i>',
-      '<i class="a">x</i>',
-    ],
-    ['a bare tag of another name inside', '<i class="a"><b>x</i></b>', '<i class="a">x</i>'],
-    [
-      'a stray closer after an attribute-bearing pair',
-      '<b id="1">x</b> y</b>',
-      '<b id="1">x</b> y',
-    ],
-    ['a closer of another name only', '<i class="a">x</b>', '<i class="a">x'],
-    ['a closer before its opener', '</u>x<u title="t">', 'x<u title="t">'],
-    ['an unclosed attribute-bearing opener', '<em lang="la">x', '<em lang="la">x'],
-    ['bare closers with nothing open', 'x</strong></i>', 'x'],
-  ])('%s', (_label, text, expected) => {
-    expect(withoutFormattingTags(text)).toBe(expected);
-  });
-});
-
-describe('withoutFormattingTags — linear time on adversarial input (issue #260)', () => {
-  /** CPU time of `run`, in ms — this thread's user + system time, not wall clock. */
-  const cpuMs = (run: () => void): number => {
-    const start = process.threadCpuUsage();
-    run();
-    const { user, system } = process.threadCpuUsage(start);
-    return (user + system) / 1000;
-  };
-
-  /** Fastest of three single-call measurements after one warm-up call. */
-  const fastestMs = (text: string): number => {
-    withoutFormattingTags(text);
-    return Math.min(...Array.from({ length: 3 }, () => cpuMs(() => withoutFormattingTags(text))));
-  };
-
-  /** The text is sent unchanged: it holds no complete formatting tag, or only kept ones. */
-  const unchanged = (text: string) => text;
-  const removed = () => '';
-
-  it.each<[string, (n: number) => string, (text: string, n: number) => string]>([
-    ['an opener with no closing bracket, repeated', (n) => '<i'.repeat(n / 2), unchanged],
-    [
-      'a closer prefix that never completes, repeated',
-      (n) => '</stron'.repeat(Math.floor(n / 7)),
-      unchanged,
-    ],
-    ['nested openers', (n) => `${'<a'.repeat(n / 4)}${'>'.repeat(n / 2)}`, unchanged],
-    ['a formatting tag at every position', (n) => '<i>'.repeat(Math.floor(n / 3)), removed],
-    [
-      'an attribute-bearing opener, repeated',
-      (n) => '<i class="a">'.repeat(Math.floor(n / 13)),
-      unchanged,
-    ],
-    ['a closer with nothing open, repeated', (n) => '</i>'.repeat(n / 4), removed],
-    [
-      'attribute-bearing and bare openers, then their closers',
-      (n) =>
-        `${'<i class="a"><i>'.repeat(Math.floor(n / 32))}${'</i></i>'.repeat(Math.floor(n / 16))}`,
-      // Each kept opener keeps one closer; the bare openers' closers and the
-      // closers left over once nothing is open are removed.
-      (_text, n) =>
-        `${'<i class="a">'.repeat(Math.floor(n / 32))}${'</i>'.repeat(Math.floor(n / 32))}`,
-    ],
-    ['an attribute-bearing opener that never closes', (n) => '<i a'.repeat(n / 4), unchanged],
-    ['one long line ending in a break', (n) => `${'§1 x'.repeat(n / 4)}\ny`, unchanged],
-    ['line breaks throughout', (n) => '  \r\n'.repeat(n / 4), unchanged],
-  ])('scales linearly from 5k to 320k characters: %s', (_label, build, sent) => {
-    // Doubling from 5k, each size checked against the outcome and the absolute
-    // bound before the next runs.
-    const times: number[] = [];
-    for (let n = 5_000; n <= 320_000; n *= 2) {
-      const text = build(n);
-      expect(withoutFormattingTags(text)).toBe(sent(text, n));
-      const ms = fastestMs(text);
-      expect(ms).toBeLessThan(200);
-      times.push(ms);
-    }
-    // Linear work grows 64× across the span; quadratic grows 4096×.
-    expect((times.at(-1) ?? 0) / Math.max(times[0] ?? 0, 0.05)).toBeLessThan(256);
-  });
-});
-
-describe('partitionQuotedPhrases — which phrases ESearch searched as words (issue #325)', () => {
-  it.each([
-    [
-      'a phrase absent from the translation with a word quoted there',
-      ['"dapagliflozin mortality"'],
-      '"dapagliflozin"[All Fields] AND "mortality"[MeSH Terms]',
-      { searchedAsWords: ['"dapagliflozin mortality"'], matchedNothing: [] },
-    ],
-    [
-      'a phrase kept whole, in any case',
-      ['"Zzqxw Yyqzv"'],
-      '"zzqxw yyqzv" AND heart',
-      { searchedAsWords: [], matchedNothing: ['"Zzqxw Yyqzv"'] },
-    ],
-    [
-      // ESearch keeps `" zzqxw yyqzv"` padded in the translation and lists it
-      // trimmed in QuotedPhraseNotFound, as captured.
-      'a phrase kept whole inside padding its report trims',
-      ['"zzqxw yyqzv"'],
-      '" zzqxw yyqzv" AND heart',
-      { searchedAsWords: [], matchedNothing: ['"zzqxw yyqzv"'] },
-    ],
-    [
-      'a phrase dropped with none of its words in the translation',
-      ['"zzqxw yyqzv"'],
-      '"heart"[MeSH Terms] OR "heart"[All Fields]',
-      { searchedAsWords: [], matchedNothing: ['"zzqxw yyqzv"'] },
-    ],
-    [
-      'a word present only unquoted',
-      ['"heart zzqxw"'],
-      'heart[All Fields]',
-      { searchedAsWords: [], matchedNothing: ['"heart zzqxw"'] },
-    ],
-    [
-      // ESearch writes a word it mapped as part of a longer unit only inside
-      // that unit's terms: `"b cell zzqxw"` (278,723), `"vitamin d zzqxw"`
-      // (117,443), and `"x ray zzqxw"` (2,584,319) all searched as words.
-      'a word present only inside a longer quoted term',
-      ['"heart zzqxw"'],
-      '"heart failure"[MeSH Terms]',
-      { searchedAsWords: ['"heart zzqxw"'], matchedNothing: [] },
-    ],
-    [
-      'a two-word unit ESearch mapped whole, as captured for `"t cell zzqxw"` (610,735)',
-      ['"t cell zzqxw"'],
-      '"t lymphocytes"[MeSH Terms] OR "t lymphocytes"[All Fields] OR "t cell"[All Fields]',
-      { searchedAsWords: ['"t cell zzqxw"'], matchedNothing: [] },
-    ],
-    [
-      'a unit whose words share no term on their own, as captured for `"x ray zzqxw"`',
-      ['"x ray zzqxw"'],
-      '"diagnostic imaging"[MeSH Subheading] OR ("diagnostic"[All Fields] AND "imaging"[All Fields]) OR "diagnostic imaging"[All Fields] OR "x ray"[All Fields] OR "x rays"[MeSH Terms] OR "x rays"[All Fields]',
-      { searchedAsWords: ['"x ray zzqxw"'], matchedNothing: [] },
-    ],
-    [
-      'a word ESearch spells as two, only one of which a term holds',
-      ['"zzqxw\'s yyqzv"'],
-      '"heart"[MeSH Terms] OR "heart s"[All Fields]',
-      { searchedAsWords: [], matchedNothing: ['"zzqxw\'s yyqzv"'] },
-    ],
-    [
-      'a tagged phrase, never searched as words',
-      ['"dapagliflozin mortality"[tiab]'],
-      '"dapagliflozin"[All Fields]',
-      { searchedAsWords: [], matchedNothing: ['"dapagliflozin mortality"[tiab]'] },
-    ],
-    [
-      'a word of punctuation alone, which spells no term, beside an empty quoted term',
-      ['"zzqxw & yyqzv"'],
-      '"" AND heart',
-      { searchedAsWords: [], matchedNothing: ['"zzqxw & yyqzv"'] },
-    ],
-    [
-      'each phrase on its own, in ESearch’s order',
-      ['"zzqxw yyqzv"', '"sglt-2 zzqxw"', '"dapagliflozin mortality"[tiab]', '"crohn\'s zzqxw"'],
-      '"zzqxw yyqzv" AND "sglt 2"[All Fields] AND "crohn s"[All Fields]',
-      {
-        searchedAsWords: ['"sglt-2 zzqxw"', '"crohn\'s zzqxw"'],
-        matchedNothing: ['"zzqxw yyqzv"', '"dapagliflozin mortality"[tiab]'],
-      },
-    ],
-  ])('sorts %s', (_label, phrases, queryTranslation, expected) => {
-    expect(partitionQuotedPhrases(phrases, queryTranslation)).toEqual(expected);
-  });
-
-  describe('linear time on adversarial input', () => {
-    /** The 64× span a shape is timed over, doubling from its first size. */
-    const FULL = { from: 5_000, to: 320_000 };
-    /**
-     * A shape that runs a regex over a long run stays below the ~80k characters
-     * past which Bun's regex engine can switch to a slower mode, so the step
-     * would read as growth; it still spans 64×.
-     */
-    const BELOW_REGEX_SWITCH = { from: 1_250, to: 80_000 };
-
-    /** `n` characters of translation holding `count` distinct quoted terms of one length, sharing all but their end. */
-    const longTerms = (n: number, count: number) =>
-      Array.from(
-        { length: count },
-        (_, i) => `"${'a'.repeat(n / count - 12)}${String(i).padStart(4, '0')}"[tiab] `,
-      ).join('');
-
-    /**
-     * Times `partitionQuotedPhrases` over `span`, doubling, each size checked by
-     * `verify` and against the absolute bound before the next runs, with the
-     * first size timed again beside it so a core switch between readings cannot
-     * skew the ratio.
-     */
-    const expectLinear = (
-      span: typeof FULL,
-      build: (n: number) => [string[], string],
-      verify: (phrases: string[], sorted: ReturnType<typeof partitionQuotedPhrases>) => void,
-    ) => {
-      const [basePhrases, baseTranslation] = build(span.from);
-      const baselines: number[] = [];
-      let largest = 0;
-      for (let n = span.from; n <= span.to; n *= 2) {
-        const [phrases, translation] = build(n);
-        verify(phrases, partitionQuotedPhrases(phrases, translation));
-        baselines.push(
-          cpuMsPerCall(span.from, () => partitionQuotedPhrases(basePhrases, baseTranslation)),
-        );
-        largest = cpuMsPerCall(n, () => partitionQuotedPhrases(phrases, translation));
-        expect(largest).toBeLessThan(200);
-      }
-      // Linear work grows 64× across the span; quadratic grows 4096×. The least
-      // growth over the baselines read beside each size is the one asserted.
-      expect(largest / Math.max(...baselines, 0.0005)).toBeLessThan(256);
-    };
-
-    /**
-     * Worst cases for the translation's term split and set, the phrase check,
-     * the word split, and the punctuation pattern — many words against few
-     * terms, many distinct terms, long terms sharing a prefix, quotes
-     * throughout, a punctuation run inside a word, many phrases — then the two
-     * line-break shapes, and the same for the author-term scan (#335): an
-     * unclosed tag, empty author tags, many distinct author terms, runs of
-     * operators and commas, one long author term, and the two line-break shapes
-     * inside one. Half of each size is phrase text, half translation, except
-     * the author-term shapes, which put it in the translation; the digit run
-     * and the term-heavy shapes carry the full 5k–320k span.
-     */
-    it.each<
-      [
-        string,
-        typeof FULL,
-        (n: number) => [string[], string],
-        (phrases: string[]) => ReturnType<typeof partitionQuotedPhrases>,
-      ]
-    >([
-      [
-        'a phrase of many words, none quoted in the translation',
-        BELOW_REGEX_SWITCH,
-        (n) => [[`"${'ab '.repeat(n / 6)}"`], `"${'xy'.repeat(n / 4)}"`],
-        (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
-      ],
-      [
-        'many distinct quoted terms',
-        FULL,
-        (n) => [
-          ['"zzqxw 7"'],
-          Array.from({ length: n / 16 }, (_, i) => `"${i + 10_000}"[pmid] `).join(''),
-        ],
-        (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
-      ],
-      [
-        'long terms sharing all but their end, matched by none',
-        FULL,
-        (n) => [
-          [
-            `"${longTerms(n / 2, 8)
-              .replaceAll('"', '')
-              .replaceAll('[tiab]', 'x')}"`,
-          ],
-          longTerms(n / 2, 8),
-        ],
-        (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
-      ],
-      [
-        'quotes throughout the translation',
-        FULL,
-        (n) => [['"zzqxw yyqzv"'], '"'.repeat(n)],
-        (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
-      ],
-      [
-        'a punctuation run inside a word',
-        BELOW_REGEX_SWITCH,
-        (n) => [[`"zz${'-'.repeat(n / 2)}yy qq"`], `"zz yy"[All Fields]${' '.repeat(n / 2)}`],
-        (phrases) => ({ searchedAsWords: phrases, matchedNothing: [] }),
-      ],
-      [
-        'a long digit run',
-        FULL,
-        (n) => [[`"${'1'.repeat(n / 2)} 2"`], `"${'1'.repeat(n / 2)}"[All Fields]`],
-        (phrases) => ({ searchedAsWords: phrases, matchedNothing: [] }),
-      ],
-      [
-        'many short phrases',
-        FULL,
-        (n) => [
-          Array.from({ length: n / 20 }, (_, i) => `"w${i} vv"`),
-          `"vv"[All Fields]${' '.repeat(n / 2)}`,
-        ],
-        (phrases) => ({ searchedAsWords: phrases, matchedNothing: [] }),
-      ],
-      [
-        'one long line ending in a break',
-        BELOW_REGEX_SWITCH,
-        (n) => [[`"${'x'.repeat(n / 2)}\ny"`], `"${'x'.repeat(n / 2)}\ny"`],
-        (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
-      ],
-      [
-        'line breaks throughout',
-        BELOW_REGEX_SWITCH,
-        (n) => [[`"${'  \r\n'.repeat(n / 8)}a"`], `"${'  \r\n'.repeat(n / 8)}"`],
-        (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
-      ],
-      [
-        'an unclosed tag',
-        FULL,
-        (n) => [['"zzqxw yyqzv"'], '['.repeat(n)],
-        (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
-      ],
-      [
-        'a word and an unclosed tag, repeated',
-        FULL,
-        (n) => [['"zzqxw yyqzv"'], 'a['.repeat(n / 2)],
-        (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
-      ],
-      [
-        'an author tag holding no term, repeated',
-        FULL,
-        (n) => [['"zzqxw yyqzv"'], '[Author]'.repeat(n / 8)],
-        (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
-      ],
-      [
-        'many distinct author terms, one of them inside the phrase',
-        FULL,
-        (n) => [
-          ['"w7 zzqxw"'],
-          Array.from({ length: n / 25 }, (_, i) => `w${i}, zzqxw[Author] OR `).join(''),
-        ],
-        (phrases) => ({ searchedAsWords: phrases, matchedNothing: [] }),
-      ],
-      [
-        'an operator run before an author term',
-        FULL,
-        (n) => [['"zzqxw yyqzv"'], `${'AND '.repeat(n / 4)}zzqxw[Author]`],
-        (phrases) => ({ searchedAsWords: phrases, matchedNothing: [] }),
-      ],
-      [
-        'a comma run before an author term',
-        FULL,
-        (n) => [['"zzqxw yyqzv"'], `${','.repeat(n)}zzqxw[Author]`],
-        (phrases) => ({ searchedAsWords: phrases, matchedNothing: [] }),
-      ],
-      [
-        'one long author term',
-        FULL,
-        (n) => [['"zzqxw yyqzv"'], `${'zzqxw '.repeat(n / 6)}yyqzv[Author]`],
-        (phrases) => ({ searchedAsWords: phrases, matchedNothing: [] }),
-      ],
-      [
-        'one long line ending in a break, in an author term',
-        FULL,
-        (n) => [['"y zzqxw"'], `${'§1 x'.repeat(n / 4)}\ny[Author]`],
-        (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
-      ],
-      [
-        'line breaks throughout an author term',
-        FULL,
-        (n) => [['"y zzqxw"'], `${'  \r\n'.repeat(n / 4)}y[Author]`],
-        (phrases) => ({ searchedAsWords: [], matchedNothing: phrases }),
-      ],
-    ])(
-      'scales linearly over 64×: %s',
-      (_label, span, build, outcome) => {
-        expectLinear(span, build, (phrases, sorted) => expect(sorted).toEqual(outcome(phrases)));
-      },
-      0,
-    );
-
-    it('scales linearly over 64× with author terms no phrase holds whole, filed under a word many phrases hold', () => {
-      // Each term is `a`, sixteen words of `a` and `b`, then `b`: distinct,
-      // filed under `a`, which every `"a xN"` phrase holds without `b`. The
-      // `"b yN"` phrases hold `b` and no term is filed under their words, so
-      // they settle first; then the checks run out partway through the `"a
-      // xN"` phrases, which are left undetermined, never matching nothing.
-      expectLinear(
-        FULL,
-        (n) => {
-          const terms = Array.from(
-            { length: Math.floor(n / 2 / 47) },
-            (_, i) =>
-              `a ${i.toString(2).padStart(16, '0').replaceAll('0', 'a ').replaceAll('1', 'b ')}b[Author]`,
-          );
-          const each = Math.floor(n / 40);
-          return [
-            [
-              ...Array.from({ length: each }, (_, i) => `"b y${i}"`),
-              ...Array.from({ length: each }, (_, i) => `"a x${i}"`),
-            ],
-            terms.join(' OR '),
-          ];
-        },
-        (phrases, { searchedAsWords, matchedNothing, undetermined = [] }) => {
-          expect(searchedAsWords).toEqual([]);
-          expect([...matchedNothing, ...undetermined]).toEqual(phrases);
-          expect(matchedNothing.at(-1)).toMatch(/^"a x\d+"$/);
-          expect(undetermined.at(-1)).toBe(phrases.at(-1));
-        },
-      );
-    }, 0);
-  });
-});
-
-describe('partitionQuotedPhrases — a phrase ESearch mapped to an author or investigator (issue #335)', () => {
-  /** How ESearch ran `"smith jd zzqxw"`, as captured. */
-  const SMITH_JD = 'smith, jd[Author] OR smith jd[Author] OR smith jd[Investigator]';
-  const HEART =
-    '"heart"[MeSH Terms] OR "heart"[All Fields] OR "hearts"[All Fields] OR "heart s"[All Fields]';
-  const searched = (phrases: string[]) => ({ searchedAsWords: phrases, matchedNothing: [] });
-  const nothing = (phrases: string[]) => ({ searchedAsWords: [], matchedNothing: phrases });
-
-  // Each translation as ESearch wrote it on 2026-12-05: a phrase it loosened
-  // into author or investigator terms, which it writes unquoted, lowercased,
-  // punctuation as spaces, and in any word order.
-  it.each([
-    ['initials after the surname', ['"smith jd zzqxw"'], SMITH_JD],
-    ['in capitals, as ESearch lowercases it', ['"Smith JD Zzqxw"'], SMITH_JD],
-    [
-      'a surname and one initial, inverted in one term',
-      ['"smith j zzqxw"'],
-      'j, smith[Investigator] OR smith j[Author] OR smith j[Investigator]',
-    ],
-    ['initials before the surname, reordered', ['"jd smith zzqxw"'], 'smith, jd[Author]'],
-    [
-      'an apostrophe, written as a space',
-      ['"o\'brien jd zzqxw"'],
-      'o brien, jd[Author] OR o brien jd[Author]',
-    ],
-    [
-      'a three-word name',
-      ['"smith john d zzqxw"'],
-      'smith, john d[Author] OR smith john d[Author]',
-    ],
-    [
-      // ESearch folds diacritics in the phrase it lists too: `"garcía-lópez jd
-      // zzqxw"` comes back as `"garcia-lopez jd zzqxw"`, `"dvořák jd zzqxw"` as
-      // `"dvorak jd zzqxw"`.
-      'diacritics, folded in the list and the terms alike',
-      ['"garcia-lopez jd zzqxw"', '"dvorak jd zzqxw"'],
-      'garcia lopez, jd[Author] OR garcia lopez jd[Author] OR dvorak, jd[Author] OR dvorak jd[Author] OR dvorak jd[Investigator]',
-    ],
-    [
-      'a comma inside the phrase',
-      ['"smith, jd zzqxw"'],
-      'smith, jd[Author] OR smith, jd[Author] OR smith, jd[Investigator]',
-    ],
-    [
-      'ANDed with a term, its terms in parentheses',
-      ['"smith jd zzqxw"'],
-      `(${SMITH_JD}) AND (${HEART})`,
-    ],
-    [
-      'ORed with another phrase mapped the same way, each after an operator',
-      ['"smith jd zzqxw"', '"jones ab zzqxw"'],
-      `${SMITH_JD} OR jones, ab[Author] OR jones ab[Author] OR jones ab[Investigator]`,
-    ],
-    [
-      'beside a date range',
-      ['"smith jd zzqxw"'],
-      `(${SMITH_JD}) AND 2020/01/01:2021/12/31[Date - Publication]`,
-    ],
-    [
-      'beside the dateRange filter, at 0 hits',
-      ['"smith jd zzqxw"'],
-      `(${SMITH_JD}) AND 1900/01/01:1901/12/31[Date - Publication]`,
-    ],
-  ])(
-    'counts a phrase mapped to an author as searched as words: %s',
-    (_label, phrases, queryTranslation) => {
-      expect(partitionQuotedPhrases(phrases, queryTranslation)).toEqual(searched(phrases));
-    },
-  );
-
-  it.each([
-    ['kept whole', ['"zzqxw yyqzv"'], '"zzqxw yyqzv"'],
-    [
-      'kept whole beside a caller’s author clause holding none of its words',
-      ['"zzqxw yyqzv"'],
-      '"zzqxw yyqzv" AND smith jd[au]',
-    ],
-    [
-      'dropped beside a caller’s author clause that matched, holding none of its words',
-      ['"zzqxw yyqzv"'],
-      `${HEART} OR smith, jd[Author] OR smith jd[Author]`,
-    ],
-    [
-      'whose words an author term holds only some of',
-      ['"smith zzqxw yyqzv"'],
-      'smith, jd[Author] OR smith jd[Author]',
-    ],
-    ['holding an operator word, which no term holds', ['"zzqxw or yyqzv"'], HEART],
-    ['tagged Title/Abstract', ['"smith jd zzqxw"[tiab]'], '"smith jd zzqxw"[tiab]'],
-    ['tagged All Fields', ['"smith jd zzqxw"[all]'], '"smith jd zzqxw"[all]'],
-    ['beside a first-author term', ['"smith jd zzqxw"'], 'smith jd[Author - First]'],
-    ['beside a date term', ['"2020 zzqxw"'], '2020[Date - Publication]'],
-    ['beside the text of another tag', ['"smith jd zzqxw"'], 'smith[jd][Author]'],
-    [
-      'beside an author term holding a quoted run',
-      ['"smith jd zzqxw"'],
-      '"heart" smith jd[Author]',
-    ],
-  ])('keeps a phrase %s as matching nothing', (_label, phrases, queryTranslation) => {
-    expect(partitionQuotedPhrases(phrases, queryTranslation)).toEqual(nothing(phrases));
-  });
-
-  it('sorts a phrase mapped to an author apart from one ESearch dropped from the OR', () => {
-    expect(partitionQuotedPhrases(['"smith jd zzqxw"', '"zzqxw yyqzv"'], SMITH_JD)).toEqual({
-      searchedAsWords: ['"smith jd zzqxw"'],
-      matchedNothing: ['"zzqxw yyqzv"'],
-    });
-  });
-});
-
 describe('searchArticlesTool summary links (issue #307)', () => {
   beforeEach(() => {
     mockESearch.mockReset();
@@ -5208,6 +4713,359 @@ describe('searchArticlesTool call deadline (issue #310)', () => {
     expect(searchOptions.signal).toBe(ctx.signal);
     expect(summaryOptions.signal).toBe(ctx.signal);
     expect(summaryOptions.deadline).toBe(searchOptions.deadline);
+  });
+});
+
+/** An ESearch body as NCBI writes one, with the members a case names. */
+const eSearchXml = (count: number, queryTranslation: string, rest = '') =>
+  `<?xml version="1.0" encoding="UTF-8" ?>\n<eSearchResult><Count>${count}</Count><RetMax>0</RetMax><RetStart>0</RetStart><IdList/><TranslationSet/><QueryTranslation>${queryTranslation}</QueryTranslation>${rest}</eSearchResult>\n`;
+
+const quotedMiss = (...clauses: string[]) =>
+  `<WarningList>${clauses.map((c) => `<QuotedPhraseNotFound>${c}</QuotedPhraseNotFound>`).join('')}<OutputMessage>No items found.</OutputMessage></WarningList>`;
+
+describe('searchArticlesTool author and language operators (issue #363)', () => {
+  beforeEach(() => {
+    mockESearch.mockReset();
+  });
+
+  // Every form is tabled at `booleanFilterClause`; this proves the wiring.
+  it('applies each filter’s operators inside its own group, on both surfaces', async () => {
+    mockESearch.mockResolvedValue(eSearchResultOf(eSearchXml(41, 'x')));
+    const result = await runToolContract(searchArticlesTool, {
+      query: 'crispr base editing',
+      author: 'Liu DR OR Kim JS',
+      journal: 'Nature',
+      language: 'english, french',
+      maxResults: 0,
+    });
+
+    const term =
+      'crispr base editing AND (Liu DR[Author] OR Kim JS[Author]) AND "Nature"[Journal] AND (english[Language] OR french[Language])';
+    expect(mockESearch).toHaveBeenCalledTimes(1);
+    expect(mockESearch.mock.calls[0]?.[0]?.term).toBe(term);
+    expect(result.structuredContent).toMatchObject({
+      effectiveQuery: term,
+      appliedFilters: { author: 'Liu DR OR Kim JS', language: 'english, french' },
+    });
+    expect(contractText(result)).toContain(term);
+  });
+
+  it.each([
+    [{ author: 'NOT Liu DR' }, ['author'], '`author` has a NOT'],
+    [{ language: 'NOT english' }, ['language'], '`language` has a NOT'],
+    [
+      { author: 'Smith J OR NOT Lee K', language: 'not english' },
+      ['author', 'language'],
+      '`author`, `language` each have a NOT',
+    ],
+  ])('rejects %j as negated_filter without calling NCBI', async (filters, fields, opening) => {
+    const result = await runToolContract(searchArticlesTool, { query: 'asthma', ...filters });
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.ValidationError,
+        data: { reason: 'negated_filter', retryable: false, fields },
+      },
+    });
+    const text = readCommonMark(contractText(result));
+    expect(text).toContain(opening);
+    expect(text).toContain('Put the exclusion in `query` instead.');
+    expect(text).toContain('Recovery: Move the exclusion to `query`');
+    expect(mockESearch).not.toHaveBeenCalled();
+  });
+
+  // ESearch's answers to `Not Christelle[Author]` and `Not Smith[Author]`, 2026-12-22.
+  it('searches the surname Not with a forename when PubMed holds that author', async () => {
+    mockESearch.mockResolvedValue(
+      eSearchResultOf(eSearchXml(25, 'not, christelle[Author] OR not christelle[Author]')),
+    );
+    const result = await runToolContract(searchArticlesTool, {
+      author: 'Not Christelle',
+      maxResults: 0,
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({
+      totalCount: 25,
+      effectiveQuery: 'Not Christelle[Author]',
+    });
+    expect(mockESearch).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an author whose Not PubMed searched for as a word', async () => {
+    mockESearch.mockResolvedValue(
+      eSearchResultOf(eSearchXml(92031, '"Not"[All Fields] AND Smith[Author]')),
+    );
+    const result = await runToolContract(searchArticlesTool, { author: 'Not Smith' });
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.ValidationError,
+        data: { reason: 'negated_filter', retryable: false, fields: ['author'] },
+      },
+    });
+    const text = readCommonMark(contractText(result));
+    expect(text).toContain('PubMed holds no author under `Not Smith`');
+    expect(text).toContain('for the surname Not, give initials, such as `Not R`');
+    expect(text).toContain('Recovery: Move the exclusion to `query`');
+    expect(mockESearch).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives an unmatched side of a language group the language advice, beside its hits', async () => {
+    // ESearch's answer to `asthma AND (en[Language] OR french[Language])`.
+    mockESearch.mockResolvedValue(
+      eSearchResultOf(
+        eSearchXml(
+          5038,
+          '"asthma"[MeSH Terms] AND "french"[Language]',
+          '<ErrorList><PhraseNotFound>en</PhraseNotFound></ErrorList>',
+        ),
+      ),
+    );
+    const result = await runToolContract(searchArticlesTool, {
+      query: 'asthma',
+      language: 'en OR french',
+      maxResults: 0,
+    });
+
+    const { notice } = result.structuredContent as { notice?: string };
+    expect(notice).toBe(
+      'PubMed matched nothing for `en`, so that clause contributed no results. A language matches by its English name or three-letter NLM code, such as `english` or `eng`; a two-letter code such as `en` matches nothing.',
+    );
+    expect(contractText(result)).toContain(notice);
+  });
+});
+
+describe('searchArticlesTool names PubMed maps to its own (issue #371)', () => {
+  const FIRST = 'cancer AND "NEJM"[Journal]';
+  const LOOKUP = '(NEJM[Journal])';
+  const RERUN = 'cancer AND "n engl j med"[Journal]';
+  const NEJM_MISS = eSearchXml(0, FIRST, quotedMiss('"NEJM"[Journal]'));
+  const NEJM_MAPPED = eSearchXml(88_686, '"n engl j med"[Journal]');
+  const NEJM_NOTICE =
+    '`NEJM` was searched as `"n engl j med"[Journal]`, the one journal PubMed maps that name to. Check that it is the journal you meant.';
+  const MISS_NOTICE =
+    'PubMed matched nothing for `"NEJM"[Journal]`, so that clause contributed no results. A journal matches by its NLM title abbreviation, such as `N Engl J Med`, its ISSN, or its full title as NLM records it.';
+
+  const unavailable = () =>
+    new McpError(JsonRpcErrorCode.ServiceUnavailable, 'down', { reason: 'ncbi_unreachable' });
+
+  beforeEach(() => {
+    mockESearch.mockReset();
+    mockESummary.mockReset();
+    mockExtractBriefSummaries.mockReset();
+    mockExtractBriefSummaries.mockResolvedValue([]);
+  });
+
+  /** Answers ESearch by term; a term with no answer fails the test by its name. */
+  const answers = (byTerm: Record<string, object | Error>) => {
+    const table = new Map(Object.entries(byTerm));
+    mockESearch.mockImplementation(async ({ term }: { term: string }) => {
+      const value = table.get(term);
+      if (value === undefined) throw new Error(`unexpected term: ${term}`);
+      if (value instanceof Error) throw value;
+      return value;
+    });
+  };
+
+  it('searches a journal again under PubMed’s name for it, on both surfaces', async () => {
+    answers({
+      [FIRST]: eSearchResultOf(NEJM_MISS),
+      [LOOKUP]: eSearchResultOf(NEJM_MAPPED),
+      [RERUN]: {
+        ...eSearchResultOf(eSearchXml(14_238, 'x')),
+        idList: ['32343890', '39660834'],
+        webEnv: 'RERUN',
+        queryKey: '7',
+      },
+    });
+    mockESummary.mockResolvedValue({});
+    // A later page: the same three terms, with the caller's page and sort.
+    const result = await runToolContract(searchArticlesTool, {
+      query: 'cancer',
+      journal: '"NEJM"',
+      offset: 2,
+      maxResults: 2,
+      summaryCount: 2,
+      sort: 'pub_date',
+    });
+
+    expect(mockESearch.mock.calls.map(([params]) => params.term)).toEqual([FIRST, LOOKUP, RERUN]);
+    expect(mockESearch.mock.calls[1]?.[0]).toEqual({ db: 'pubmed', term: LOOKUP, retmax: 0 });
+    expect(mockESearch.mock.calls[2]?.[0]).toMatchObject({
+      retstart: 2,
+      retmax: 2,
+      sort: 'pub_date',
+      usehistory: 'y',
+    });
+    expect(mockESummary.mock.calls[0]?.[0]).toMatchObject({ WebEnv: 'RERUN', query_key: '7' });
+    expect(result.structuredContent).toMatchObject({
+      totalCount: 14_238,
+      pmids: ['32343890', '39660834'],
+      effectiveQuery: RERUN,
+      appliedFilters: { journal: 'n engl j med' },
+      notice: NEJM_NOTICE,
+      searchUrl: `https://pubmed.ncbi.nlm.nih.gov/?term=${encodeURIComponent(RERUN)}`,
+    });
+    const text = contractText(result);
+    expect(text).toContain(NEJM_NOTICE);
+    expect(text).toContain('- **Journal:** `n engl j med`');
+    expect(text).not.toContain('"NEJM"[Journal]');
+  });
+
+  it('looks every unmatched name up at once and leaves the matched ones as sent', async () => {
+    answers({
+      '"NEJM"[Journal] AND ("Humans"[MeSH Terms] AND "heart attack"[MeSH Terms]) AND english[Language]':
+        eSearchResultOf(
+          eSearchXml(0, 'x', quotedMiss('"NEJM"[Journal]', '"heart attack"[MeSH Terms]')),
+        ),
+      '(NEJM[Journal]) AND (heart attack[MeSH Terms])': eSearchResultOf(
+        eSearchXml(2052, '"n engl j med"[Journal] AND "myocardial infarction"[MeSH Terms]'),
+      ),
+      '"n engl j med"[Journal] AND ("Humans"[MeSH Terms] AND "myocardial infarction"[MeSH Terms]) AND english[Language]':
+        eSearchResultOf(eSearchXml(1900, 'x')),
+    });
+    const result = await runToolContract(searchArticlesTool, {
+      journal: 'NEJM',
+      meshTerms: ['Humans', 'heart attack'],
+      language: 'english',
+      maxResults: 0,
+    });
+
+    expect(mockESearch).toHaveBeenCalledTimes(3);
+    expect(result.structuredContent).toMatchObject({
+      totalCount: 1900,
+      appliedFilters: { journal: 'n engl j med', meshTerms: ['Humans', 'myocardial infarction'] },
+      notice: `${NEJM_NOTICE} \`heart attack\` was searched as \`"myocardial infarction"[MeSH Terms]\`, the one MeSH term PubMed maps that name to.`,
+    });
+  });
+
+  it('gives the empty-result guidance after a substitution that still matches nothing', async () => {
+    answers({
+      [FIRST]: eSearchResultOf(NEJM_MISS),
+      [LOOKUP]: eSearchResultOf(NEJM_MAPPED),
+      [RERUN]: eSearchResultOf(eSearchXml(0, 'x')),
+    });
+    const result = await runToolContract(searchArticlesTool, { query: 'cancer', journal: 'NEJM' });
+
+    const { notice } = result.structuredContent as { notice: string };
+    expect(notice).toMatch(/^`NEJM` was searched as .* No results matched your query/);
+    expect(notice).not.toContain('matched nothing for');
+  });
+
+  it('is not rerun when one of the names has no mapping, and names both as before', async () => {
+    const term = 'cancer AND ("heart attack"[MeSH Terms] AND "zzqx"[MeSH Terms])';
+    answers({
+      [term]: eSearchResultOf(
+        eSearchXml(0, 'x', quotedMiss('"heart attack"[MeSH Terms]', '"zzqx"[MeSH Terms]')),
+      ),
+      '(heart attack[MeSH Terms]) AND (zzqx[MeSH Terms])': eSearchResultOf(
+        eSearchXml(
+          0,
+          '"myocardial infarction"[MeSH Terms]',
+          '<ErrorList><PhraseNotFound>zzqx</PhraseNotFound></ErrorList>',
+        ),
+      ),
+    });
+    const result = await runToolContract(searchArticlesTool, {
+      query: 'cancer',
+      meshTerms: ['heart attack', 'zzqx'],
+    });
+
+    expect(mockESearch).toHaveBeenCalledTimes(2);
+    expect(result.structuredContent).toMatchObject({
+      effectiveQuery: term,
+      appliedFilters: { meshTerms: ['heart attack', 'zzqx'] },
+      notice: expect.stringContaining(
+        'PubMed matched nothing for `"heart attack"[MeSH Terms]`, `"zzqx"[MeSH Terms]`, so those clauses contributed no results.',
+      ),
+    });
+  });
+
+  it.each<[string, Record<string, unknown>, string]>([
+    ['every filter matches', { journal: 'Lancet', meshTerms: ['Asthma'] }, ''],
+    [
+      'only a publication type is unmatched',
+      { publicationTypes: ['RCT'], journal: 'Lancet' },
+      quotedMiss('"RCT"[Publication Type]'),
+    ],
+    [
+      'only a clause in the query is unmatched',
+      { query: '"NEJM"[Journal]', journal: 'Lancet' },
+      quotedMiss('"NEJM"[Journal]'),
+    ],
+  ])('sends no other request when %s', async (_label, args, rest) => {
+    mockESearch.mockResolvedValue(eSearchResultOf(eSearchXml(0, 'x', rest)));
+    await runToolContract(searchArticlesTool, args as never);
+    expect(mockESearch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<[string, number, Record<string, object | Error>]>([
+    ['lookup', 2, { [LOOKUP]: unavailable() }],
+    ['rerun', 3, { [LOOKUP]: eSearchResultOf(NEJM_MAPPED), [RERUN]: unavailable() }],
+  ])('keeps the first result and its notice when the %s fails', async (_step, requests, later) => {
+    answers({ [FIRST]: eSearchResultOf(NEJM_MISS), ...later });
+    const result = await runToolContract(searchArticlesTool, { query: 'cancer', journal: 'NEJM' });
+
+    expect(result.isError).toBeFalsy();
+    expect(mockESearch).toHaveBeenCalledTimes(requests);
+    expect(result.structuredContent).toMatchObject({
+      totalCount: 0,
+      effectiveQuery: FIRST,
+      appliedFilters: { journal: 'NEJM' },
+      notice: MISS_NOTICE,
+    });
+  });
+
+  it('rejects with the caller’s reason when the caller cancels during the lookup', async () => {
+    const controller = new AbortController();
+    const reason = new DOMException('caller left', 'AbortError');
+    mockESearch.mockImplementation(async ({ term }: { term: string }) => {
+      if (term !== LOOKUP) return eSearchResultOf(NEJM_MISS);
+      controller.abort(reason);
+      throw reason;
+    });
+    const ctx = createMockContext({ errors: searchArticlesTool.errors, signal: controller.signal });
+    const input = searchArticlesTool.input.parse({ query: 'cancer', journal: 'NEJM' });
+
+    await expect(searchArticlesTool.handler(input, ctx)).rejects.toBe(reason);
+    expect(mockESearch).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects on a failure that is no upstream one', async () => {
+    answers({ [FIRST]: eSearchResultOf(NEJM_MISS), [LOOKUP]: new TypeError('defect') });
+    const ctx = createMockContext({ errors: searchArticlesTool.errors });
+    const input = searchArticlesTool.input.parse({ query: 'cancer', journal: 'NEJM' });
+    await expect(searchArticlesTool.handler(input, ctx)).rejects.toThrow('defect');
+  });
+
+  it('gives the lookup and the rerun each half the time the call has left', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.UTC(2026, 0, 1));
+      answers({
+        [FIRST]: eSearchResultOf(NEJM_MISS),
+        [LOOKUP]: eSearchResultOf(NEJM_MAPPED),
+        [RERUN]: eSearchResultOf(eSearchXml(1, 'x')),
+      });
+      await runToolContract(searchArticlesTool, { query: 'cancer', journal: 'NEJM' });
+      expect(mockESearch.mock.calls.map(([, options]) => options.deadline.totalMs)).toEqual([
+        50_000, 25_000, 25_000,
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('describes the substitution in the filters, the enrichment, and the notice', () => {
+    const { input, enrichment } = searchArticlesTool;
+    expect(input.shape.journal.description).toContain('PubMed maps it to');
+    expect(input.shape.meshTerms.description).toContain('PubMed maps it to');
+    for (const field of ['effectiveQuery', 'appliedFilters', 'notice'] as const) {
+      expect(enrichment?.[field].description, field).toContain('PubMed maps it to');
+    }
   });
 });
 

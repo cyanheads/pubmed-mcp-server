@@ -431,7 +431,7 @@ describe('max_results / limit / maxResults → pageSize', () => {
   );
 });
 
-describe('page-size aliases clamp like their target on find_related, lookup_mesh, and europepmc_search (#232)', () => {
+describe('page-size aliases size the page like their target on find_related, lookup_mesh, and europepmc_search (#232, #369)', () => {
   /** The clamp notice off structuredContent, after asserting content[] carries it too. */
   function clampNotice(result: Awaited<ReturnType<typeof runToolContract>>): string {
     expect(result.isError).toBeFalsy();
@@ -441,7 +441,7 @@ describe('page-size aliases clamp like their target on find_related, lookup_mesh
   }
 
   it.each([['limit'], ['pageSize']])(
-    'pubmed_find_related `%s: 60` windows 50 PMIDs and adds the clamp notice',
+    'pubmed_find_related `%s: 60` windows 60 PMIDs',
     async (key) => {
       mockELink.mockResolvedValue({
         eLinkResult: [
@@ -459,10 +459,8 @@ describe('page-size aliases clamp like their target on find_related, lookup_mesh
       mockESummary.mockRejectedValue(new Error('eSummary down'));
       const result = await callRaw(findRelatedTool, { pmid: '10', [key]: 60 });
 
-      expect(String(mockESummary.mock.calls[0]?.[0].id).split(',')).toHaveLength(50);
-      const notice = clampNotice(result);
-      expect(notice).toContain('`maxResults` 60 is past the per-call cap of 50');
-      expect(notice).toContain('`offset: 50`');
+      expect(result.isError).toBeFalsy();
+      expect(String(mockESummary.mock.calls[0]?.[0].id).split(',')).toHaveLength(60);
     },
   );
 

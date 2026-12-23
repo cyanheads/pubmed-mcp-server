@@ -13,8 +13,7 @@
  * are never merged across sources (#339).
  * Supports offset pagination on the returned window, sized by `maxResults`
  * (`limit` and `pageSize` accepted as aliases, and `relation` for
- * `relationship`); a `maxResults` past the per-call cap is served at the cap
- * with a notice. Whichever provider answered, the window's rows come from one
+ * `relationship`). Whichever provider answered, the window's rows come from one
  * ESummary call, built as `pubmed_search_articles` builds its summaries
  * (`_summary-row.ts`); when that call fails, each row is its PMID and PubMed
  * link. A served empty answer is a success; only a chain where every eligible
@@ -23,9 +22,17 @@
  * runs as the PMID it spells, so the source never appears among its own related
  * articles.
  *
+ * An optional `query` keeps the related articles a PubMed query also matches
+ * (`_related-filter.ts`), whichever provider listed them and in that list's order,
+ * before the page is cut. A complete NCBI or merged list is cached once filtered, so
+ * its later pages send only the rows' ESummary; a partial `cited_by` list or a
+ * fallback's is filtered on every call, a fallback read as far as its request cap
+ * allows. A filter that fails fails the call with NCBI's own reason, outside the
+ * provider chain: no fallback can run a PubMed query. (#370)
+ *
  * The whole chain runs under one deadline, started as the handler starts (#310). A
  * step that another step can still follow — a fallback provider, a reference-coverage
- * check, the rows' ESummary — takes half the time left as it starts; the last step
+ * check, the filter, the rows' ESummary — takes half the time left as it starts; the last step
  * takes what remains. A provider whose step has no time left is never asked and is
  * reported `not_reached`, apart from every failure label; the rows' ESummary in that
  * case is skipped like a failed one, with a notice of its own.
@@ -46,6 +53,11 @@ import {
   shareDeadline,
   startCallDeadline,
 } from '@/services/call-deadline.js';
+import {
+  NCBI_QUERY_ERRORS,
+  NCBI_SERVICE_ERRORS,
+  QUERY_INPUT_ERRORS,
+} from '@/services/error-contracts.js';
 import { getEuropePmcService } from '@/services/europe-pmc/europe-pmc-service.js';
 import { getIciteService } from '@/services/icite/icite-service.js';
 import type { IciteCitedBy } from '@/services/icite/types.js';
@@ -63,15 +75,18 @@ import {
   type CitingList,
   citedByCache,
   citedByFlights,
+  filterFlights,
+  type ListFilter,
   mergeCitingLists,
   pmidWindow,
 } from './_cited-by.js';
 import { conceptMeta, EDAM_DATA_RETRIEVAL, SCHEMA_SCHOLARLY_ARTICLE } from './_concepts.js';
 import { noticeLines } from './_notices.js';
-import { pageSizeCeiling, pageSizeClampNotice } from './_page-size.js';
+import { BLANK_QUERY_MESSAGE, carriesSearchTerm, withoutFormattingTags } from './_pubmed-query.js';
+import { filterByQuery, filteredListKey } from './_related-filter.js';
 import { retryableFailure } from './_retryable-failure.js';
 import { CONVERT_TO_PMID_ROUTE, normalizePmid, pmidInputSchema } from './_schemas.js';
-import { summaryRow, summaryRowSchema } from './_summary-row.js';
+import { type SummaryRow, summaryRow, summaryRowSchema } from './_summary-row.js';
 import { escapeMarkdownInParagraph, escapeMarkdownLineStart } from './_text.js';
 
 // ─── ELink XML types ─────────────────────────────────────────────────────────
@@ -145,6 +160,8 @@ interface ProviderResult {
   allPmids: readonly string[] | Uint32Array;
   /** Rows fetched for this request that carry no PubMed PMID (Europe PMC, OpenAlex). */
   droppedNoPmid?: number;
+  /** What the caller's `query` did, once `allPmids` and `totalCount` hold its matches alone. */
+  filter?: ListFilter;
   /** The provider's paging stopped at its cap before the window was covered. */
   reachCapped?: boolean;
   source: ProviderName;
@@ -448,8 +465,8 @@ const EPMC_MAX_PAGE_SIZE = 1000;
 const EPMC_MAX_PAGES = 10;
 
 /**
- * Fetch enough Europe PMC pages to cover [offset, offset+maxResults) in
- * PMID-addressable rows. Europe PMC pages count every upstream record, but
+ * Fetch enough Europe PMC pages to hold `needed` PMID-addressable rows, or the whole
+ * list when `needed` is `Infinity`. Europe PMC pages count every upstream record, but
  * non-MED rows carry no PubMed PMID and are dropped, so a single page sized on
  * the raw window can under-fill it. Pages share one size (the endpoint pages by
  * number, so the size must stay constant) and are pulled until the filtered
@@ -459,8 +476,7 @@ const EPMC_MAX_PAGES = 10;
 async function epmcProvider(
   pmid: string,
   relationship: 'cited_by' | 'references',
-  offset: number,
-  maxResults: number,
+  needed: number,
   signal: AbortSignal,
   deadline: CallDeadline,
 ): Promise<ProviderResult> {
@@ -473,7 +489,6 @@ async function epmcProvider(
   }
   ensureTimeLeft('europepmc', deadline, signal);
 
-  const needed = offset + maxResults;
   const pageSize = Math.min(needed, EPMC_MAX_PAGE_SIZE);
   const allPmids: string[] = [];
   let droppedNoPmid = 0;
@@ -543,6 +558,69 @@ async function openAlexProvider(
     droppedNoPmid: result.droppedNoPmid,
     reachCapped: result.reachCapped,
   };
+}
+
+// ─── `query` filter ───────────────────────────────────────────────────────────
+
+/** A list held in memory, as the result a page is cut from. */
+function resultFrom(list: CitingList): ProviderResult {
+  return {
+    allPmids: list.pmids,
+    totalCount: list.pmids.length,
+    source: list.source,
+    ...(list.filter && { filter: list.filter }),
+  };
+}
+
+/** How {@link filterRelated} filters one list. */
+interface RelatedFilter {
+  /** The key the filtered list is shared and cached under when the list is `complete`. */
+  cacheKey: string;
+  /** Whether every source of a `cited_by` list answered; one that did not leaves it partial. */
+  complete: boolean;
+  deadline: CallDeadline;
+  query: string;
+  signal: AbortSignal;
+}
+
+/**
+ * `listed` cut to the articles `query` also matches: `allPmids` and `totalCount` hold the
+ * matches, and `filter` what `unfilteredCount` and the notices report. An empty list is
+ * returned with no request sent.
+ *
+ * A complete NCBI or merged list is the same for every caller, so concurrent calls share
+ * one filter of it and the result is cached for later pages. A partial list or a
+ * fallback's is filtered for this call alone, since another call may hold a fuller one.
+ */
+async function filterRelated(
+  listed: ProviderResult,
+  { cacheKey, complete, deadline, query, signal }: RelatedFilter,
+): Promise<ProviderResult> {
+  const { allPmids, source, totalCount: unfilteredCount } = listed;
+  if (allPmids.length === 0) {
+    return { ...listed, totalCount: 0, filter: { notices: [], unfilteredCount } };
+  }
+  const run = async (filterSignal: AbortSignal) => {
+    const { notices, pmids } = await filterByQuery(allPmids, query, {
+      deadline,
+      signal: filterSignal,
+    });
+    return { pmids, filter: { notices, unfilteredCount } };
+  };
+  if (complete && (source === 'ncbi' || source === 'icite')) {
+    const list = await filterFlights.run(
+      cacheKey,
+      async (flightSignal) => {
+        const filtered: CitingList = { source, ...(await run(flightSignal)) };
+        citedByCache.set(cacheKey, filtered);
+        return filtered;
+      },
+      signal,
+    );
+    return resultFrom(list);
+  }
+  const { filter, pmids } = await run(signal);
+  return { ...listed, allPmids: pmids, totalCount: pmids.length, filter };
 }
 
 /** Record a coverage-fallback failure as {@link attemptFrom} finds it, its message left out. */
@@ -700,21 +778,57 @@ function retryAdvice(attempts: readonly ProviderAttempt[]): string {
 
 // ─── Tool Definition ─────────────────────────────────────────────────────────
 
-/** Related articles one call returns; a larger `maxResults` is served at this size. (#232) */
-const MAX_RESULTS_CAP = 50;
+/** Most related articles one call returns: the records ESummary describes in one request. (#369) */
+const MAX_RESULTS_CAP = 500;
+
+/**
+ * Longest `query` accepted. ESearch refuses a term over 204,800 bytes, and the largest
+ * chunk of PMIDs a filter adds to the query takes up to about 100,000 of them. (#370)
+ */
+const FILTER_QUERY_MAX_CHARS = 100_000;
+
+/**
+ * The recovery for each NCBI failure of the `query` filter that a retry can clear.
+ * A long list's own requests can use up the time or the queue, and then a retry
+ * fails the same way, so those two name a narrower `query` as well. (#370)
+ */
+const FILTER_RECOVERIES: ReadonlyMap<string, string> = new Map([
+  [
+    'ncbi_unreachable',
+    'Retry after a brief delay, or omit `query` for the unfiltered list; NCBI did not answer the PubMed search that applies `query`.',
+  ],
+  [
+    'ncbi_timed_out',
+    'Retry after a brief delay, or omit `query` for the unfiltered list; NCBI did not answer the PubMed search that applies `query`.',
+  ],
+  [
+    'ncbi_deadline_exceeded',
+    'Retry after a brief delay, or omit `query` for the unfiltered list. For a long list, narrow `query` to under 10,000 PubMed matches, which filters it in one request.',
+  ],
+  [
+    'queue_full',
+    'Wait the number of seconds in `retryAfter`, then retry, or omit `query` for the unfiltered list. For a long list, narrow `query` to under 10,000 PubMed matches, which filters it in one request.',
+  ],
+]);
 
 export const findRelatedTool = tool('pubmed_find_related', {
   description:
-    "Find articles related to a source article — similar content (similar), articles citing this one (cited_by), or articles this one cites (references). Uses NCBI ELink as the primary source; for cited_by, merges NIH iCite's citing list with ELink's, each PMID once, newest PMID first. Falls back to Europe PMC then OpenAlex when the primary source has no answer.",
+    "Find articles related to a source article — similar content (similar), articles citing this one (cited_by), or articles this one cites (references). Uses NCBI ELink as the primary source; for cited_by, merges NIH iCite's citing list with ELink's, each PMID once, newest PMID first. Falls back to Europe PMC then OpenAlex when the primary source has no answer. `query` keeps only the related articles that also match a PubMed query.",
   annotations: { readOnlyHint: true, openWorldHint: true },
   _meta: conceptMeta([SCHEMA_SCHOLARLY_ARTICLE, EDAM_DATA_RETRIEVAL]),
   sourceUrl:
     'https://github.com/cyanheads/pubmed-mcp-server/blob/main/src/mcp-server/tools/definitions/find-related.tool.ts',
 
-  // The handler catches every provider and ESummary failure, so no service
-  // reason reaches the caller as the top-level `data.reason`; each surfaces
-  // nested in `data.attempted` or the `coverageFailures` enrichment instead.
+  // The handler catches every provider and ESummary failure, so those surface nested
+  // in `data.attempted` or the `coverageFailures` enrichment. The filter's failures
+  // propagate, so an NCBI reason at the top level is always the filter's. (#370)
   errors: [
+    ...NCBI_SERVICE_ERRORS.map((entry) => ({
+      ...entry,
+      recovery: FILTER_RECOVERIES.get(entry.reason) ?? entry.recovery,
+    })),
+    ...NCBI_QUERY_ERRORS,
+    ...QUERY_INPUT_ERRORS,
     {
       reason: 'all_providers_failed',
       code: JsonRpcErrorCode.ServiceUnavailable,
@@ -738,15 +852,20 @@ export const findRelatedTool = tool('pubmed_find_related', {
       .describe(
         'Relationship type: similar (content-based), cited_by (articles citing this one), references (articles this one cites)',
       ),
+    query: z
+      .string()
+      .max(FILTER_QUERY_MAX_CHARS)
+      .optional()
+      .describe(
+        'PubMed query the related articles must also match, such as `review[pt] AND 2024[dp]`, in the syntax `pubmed_search_articles` takes. The list keeps its order. Omit it or pass an empty string for no filter.',
+      ),
     maxResults: z
       .number()
       .int()
       .min(1)
-      .max(pageSizeCeiling(MAX_RESULTS_CAP))
+      .max(MAX_RESULTS_CAP)
       .default(10)
-      .describe(
-        `Maximum related articles per page, up to ${MAX_RESULTS_CAP} per call. A larger value is served at ${MAX_RESULTS_CAP}, with a notice naming the next \`offset\` when more remain.`,
-      ),
+      .describe(`Maximum related articles per page, up to ${MAX_RESULTS_CAP} per call.`),
     offset: z
       .number()
       .int()
@@ -771,7 +890,13 @@ export const findRelatedTool = tool('pubmed_find_related', {
     totalCount: z
       .number()
       .describe(
-        'Total related articles found before windowing. A Europe PMC or OpenAlex total may shrink to the PubMed-addressable count once a request window covers the whole upstream set, since rows without a PubMed PMID cannot be returned.',
+        'Total related articles found before windowing; with a `query`, the ones that match it. A Europe PMC or OpenAlex total may shrink to the PubMed-addressable count once a request window covers the whole upstream set, since rows without a PubMed PMID cannot be returned.',
+      ),
+    unfilteredCount: z
+      .number()
+      .optional()
+      .describe(
+        'Total related articles before `query` was applied. Present only when `query` was given. When a fallback provider could not read its whole list, this is the total that provider reports, and `notice` says how many rows were filtered.',
       ),
   }),
 
@@ -788,7 +913,7 @@ export const findRelatedTool = tool('pubmed_find_related', {
       .string()
       .optional()
       .describe(
-        `Guidance when results are empty, a fallback provider answered, one of the two cited_by sources (NCBI ELink, NIH iCite) did not answer so the list is the other's alone, offset overshot, a fallback provider could not be reached or was not asked before the call's deadline ran out, upstream rows were excluded for carrying no PubMed PMID, article metadata could not be fetched, or a \`maxResults\` past the per-call cap of ${MAX_RESULTS_CAP} was served at ${MAX_RESULTS_CAP}. Absent on an NCBI or iCite result page that needs none of these.`,
+        "Guidance when results are empty, PubMed dropped a NOT from `query`, ignored a field tag in it, or did not find a phrase in it, a fallback provider answered, one of the two cited_by sources (NCBI ELink, NIH iCite) did not answer so the list is the other's alone, offset overshot, a fallback provider could not be reached or was not asked before the call's deadline ran out, upstream rows were excluded for carrying no PubMed PMID, or article metadata could not be fetched. Absent on an NCBI or iCite result page that needs none of these.",
       ),
     coverageFailures: z
       .array(
@@ -821,8 +946,8 @@ export const findRelatedTool = tool('pubmed_find_related', {
 
   async handler(input, ctx) {
     // Every upstream call below runs under this one deadline. A step that a later
-    // step can still follow — a fallback, a coverage check, the rows' ESummary —
-    // takes `shareDeadline(deadline)` as it starts, half the time left; the last step
+    // step can still follow — a fallback, a coverage check, the filter, the rows'
+    // ESummary — takes `shareDeadline(deadline)` as it starts, half the time left; the last step
     // takes `deadline` itself. (#310)
     const deadline = startCallDeadline();
     const ncbi = getNcbiService();
@@ -836,35 +961,37 @@ export const findRelatedTool = tool('pubmed_find_related', {
     // uses the canonical form. `sourcePmid` and the notices keep the caller's
     // spelling. (#161)
     const canonicalPmid = normalizePmid(input.pmid);
-    // A `maxResults` past the cap is served at the cap rather than rejected, and
-    // every provider window and the ESummary batch are sized from this applied
-    // value, never from the request. (#232)
-    const maxResults = Math.min(input.maxResults, MAX_RESULTS_CAP);
+    const { maxResults } = input;
+    if (input.query && !(await carriesSearchTerm(input.query))) {
+      throw ctx.fail('blank_query', BLANK_QUERY_MESSAGE);
+    }
+    // The query as sent to PubMed; an empty string applies no filter. (#370)
+    const query = input.query ? withoutFormattingTags(input.query) : undefined;
+    const filterKey =
+      query === undefined ? undefined : filteredListKey(input.relationship, canonicalPmid, query);
+    // A filter reads the whole list before the page is cut, so a fallback is asked for
+    // all of it rather than for the rows up to the page's end.
+    const rowsNeeded = query === undefined ? input.offset + maxResults : Number.POSITIVE_INFINITY;
+    /** The payload; the count before `query` is part of it only when there is a `query`. */
+    const answer = (articles: SummaryRow[], totalCount: number, unfilteredCount: number) => ({
+      sourcePmid: input.pmid,
+      relationship: input.relationship,
+      offset: input.offset,
+      articles,
+      totalCount,
+      ...(query !== undefined && { unfilteredCount }),
+    });
+    const nothingToFilter = `No related articles with a PubMed PMID were found for PMID ${input.pmid}, so \`query\` was not run.`;
     // A `cited_by` list one of its two sources did not complete says so on every
     // return path that serves it. (#339)
     const primaryNotes: string[] = [];
     /**
      * Emits the call's one notice — only the last `ctx.enrich.notice` survives —
-     * in this order: the page-size clamp when it applied, then `primaryNotes`, then
-     * `sentences`. `nextOffset` is named only when results remain past this page.
+     * `primaryNotes` first, then `sentences`.
      */
-    const emitNotice = (sentences: string[], nextOffset?: number) => {
+    const emitNotice = (sentences: string[]) => {
       const notes = [...primaryNotes, ...sentences];
-      const all =
-        maxResults < input.maxResults
-          ? [
-              pageSizeClampNotice(
-                'maxResults',
-                input.maxResults,
-                MAX_RESULTS_CAP,
-                nextOffset === undefined
-                  ? undefined
-                  : `Pass \`offset: ${nextOffset}\` for the next page.`,
-              ),
-              ...notes,
-            ]
-          : notes;
-      if (all.length > 0) ctx.enrich.notice(all.join(' '));
+      if (notes.length > 0) ctx.enrich.notice(notes.join(' '));
     };
 
     // ── Provider chain ──────────────────────────────────────────────────────
@@ -893,17 +1020,17 @@ export const findRelatedTool = tool('pubmed_find_related', {
 
     // 1. The primary step. An ESummary always follows an answer, and a fallback a
     //    failure, so it takes a share. `cited_by` asks ELink and iCite at once
-    //    under that one share, or answers from the cache with no request.
-    if (input.relationship === 'cited_by') {
+    //    under that one share, or answers from the cache with no request. A list this
+    //    `query` already filtered is cached whole, so its later pages ask nothing.
+    const filteredList = filterKey === undefined ? undefined : citedByCache.get(filterKey);
+    if (filteredList) {
+      providerResult = resultFrom(filteredList);
+    } else if (input.relationship === 'cited_by') {
       const primary = await citedByPrimary(canonicalPmid, ctx, shareDeadline(deadline));
       primaryNotes.push(...primary.notes);
       attempts.push(...primary.attempts);
       if (primary.list) {
-        providerResult = {
-          allPmids: primary.list.pmids,
-          totalCount: primary.list.pmids.length,
-          source: primary.list.source,
-        };
+        providerResult = resultFrom(primary.list);
       } else {
         ctx.log.warning('NCBI eLink and NIH iCite gave no citing list, trying fallback providers', {
           pmid: input.pmid,
@@ -936,8 +1063,7 @@ export const findRelatedTool = tool('pubmed_find_related', {
         const epmcResult = await epmcProvider(
           canonicalPmid,
           input.relationship as 'cited_by' | 'references',
-          input.offset,
-          maxResults,
+          rowsNeeded,
           ctx.signal,
           shareDeadline(deadline),
         );
@@ -964,7 +1090,7 @@ export const findRelatedTool = tool('pubmed_find_related', {
         providerResult = await openAlexProvider(
           canonicalPmid,
           input.relationship,
-          input.offset + maxResults,
+          rowsNeeded,
           ctx.signal,
           shareDeadline(deadline),
         );
@@ -1006,8 +1132,13 @@ export const findRelatedTool = tool('pubmed_find_related', {
     // ELink returns an empty LinkSet for both invalid source PMIDs and valid PMIDs
     // with no neighbors; a single ESummary disambiguates and yields the PMCID. For
     // `references`, a valid non-PMC source has no NCBI reference list — Europe PMC
-    // and OpenAlex serve references for any source, so try them before giving up.
-    if (providerResult.source === 'ncbi' && providerResult.allPmids.length === 0) {
+    // and OpenAlex serve references for any source, so try them before giving up. A
+    // cached list `query` left empty had related articles, so it is not one of these.
+    if (
+      providerResult.source === 'ncbi' &&
+      providerResult.allPmids.length === 0 &&
+      !providerResult.filter
+    ) {
       let sourceSummary: ParsedBriefSummary | undefined;
       let sourceConfirmedMissing = false;
       // The last step, unless a references coverage check can run after it: one
@@ -1044,13 +1175,7 @@ export const findRelatedTool = tool('pubmed_find_related', {
         emitNotice([
           `Source PMID ${input.pmid} not found in PubMed. Verify the ID with \`pubmed_fetch_articles\` or \`pubmed_search_articles\`.`,
         ]);
-        return {
-          sourcePmid: input.pmid,
-          relationship: input.relationship,
-          offset: input.offset,
-          articles: [],
-          totalCount: 0,
-        };
+        return answer([], 0, 0);
       }
 
       // References coverage fallback — only for a confirmed-valid source. NCBI
@@ -1072,25 +1197,12 @@ export const findRelatedTool = tool('pubmed_find_related', {
           {
             provider: 'europepmc',
             run: (stepDeadline) =>
-              epmcProvider(
-                canonicalPmid,
-                'references',
-                input.offset,
-                maxResults,
-                ctx.signal,
-                stepDeadline,
-              ),
+              epmcProvider(canonicalPmid, 'references', rowsNeeded, ctx.signal, stepDeadline),
           },
           {
             provider: 'openalex',
             run: (stepDeadline) =>
-              openAlexProvider(
-                canonicalPmid,
-                'references',
-                input.offset + maxResults,
-                ctx.signal,
-                stepDeadline,
-              ),
+              openAlexProvider(canonicalPmid, 'references', rowsNeeded, ctx.signal, stepDeadline),
           },
         ];
         for (const attempt of refAttempts) {
@@ -1130,57 +1242,66 @@ export const findRelatedTool = tool('pubmed_find_related', {
               ? `${noReferences} ${coverageIncompleteNotice(coverageFailures)}`
               : noReferences,
           ]);
-          return {
-            sourcePmid: input.pmid,
-            relationship: input.relationship,
-            offset: input.offset,
-            articles: [],
-            totalCount: 0,
-          };
+          return answer([], 0, 0);
         }
       } else {
         // similar / cited_by empty for a valid source, or references with an
-        // unconfirmed source — return the honest empty with no notice beyond a
-        // page-size clamp.
+        // unconfirmed source — return the honest empty, with a sentence only when a
+        // `query` had nothing to filter.
         ctx.enrich({ source: 'ncbi' });
-        emitNotice([]);
-        return {
-          sourcePmid: input.pmid,
-          relationship: input.relationship,
-          offset: input.offset,
-          articles: [],
-          totalCount: 0,
-        };
+        emitNotice(query === undefined ? [] : [nothingToFilter]);
+        return answer([], 0, 0);
       }
     }
 
+    // ── Filter the list by `query` ──────────────────────────────────────────────
+    // The rows' ESummary follows, so it takes a share. Its failure is the call's: a
+    // fallback cannot run a PubMed query, and a partial or unfiltered list would read
+    // as the answer. (#370)
+    const listed = providerResult;
+    if (filterKey !== undefined && query !== undefined && !listed.filter) {
+      providerResult = await filterRelated(listed, {
+        cacheKey: filterKey,
+        complete: primaryNotes.length === 0,
+        deadline: shareDeadline(deadline),
+        query,
+        signal: ctx.signal,
+      });
+    }
+
     // ── Window the result set + enrich ──────────────────────────────────────────
-    const { allPmids, totalCount, source, droppedNoPmid = 0, reachCapped = false } = providerResult;
+    const { allPmids, totalCount, source, filter } = providerResult;
+    const { droppedNoPmid = 0, reachCapped = false } = listed;
+    // The PubMed-addressable rows in hand before any filter; a cached list holds its
+    // matches alone and counts what they were filtered from.
+    const rowsListed = listed.filter?.unfilteredCount ?? listed.allPmids.length;
     ctx.enrich({ source });
     // A provider that failed before another one answered still shapes how far
     // this reference set was actually checked.
     if (coverageFailures.length > 0) ctx.enrich({ coverageFailures });
 
-    // For NCBI and a merged `cited_by` list the full set is in memory; for
-    // EPMC/OpenAlex the provider pre-fetched enough PMID-addressable rows to cover
-    // the window. Only the window becomes PMID strings.
+    // For NCBI, a merged `cited_by` list, and any filtered list the full set is in
+    // memory; for EPMC/OpenAlex the provider pre-fetched enough PMID-addressable rows
+    // to cover the window. Only the window becomes PMID strings.
     const window = pmidWindow(allPmids, input.offset, input.offset + maxResults);
-    // The page after this one, for the clamp notice. A fallback that stopped
-    // short of the window (`reachCapped`) left rows before it unread, so no
-    // continuation is offered past them.
-    const nextOffset =
-      !reachCapped && input.offset + maxResults < totalCount
-        ? input.offset + maxResults
-        : undefined;
 
     // Only the LAST ctx.enrich.notice survives, so collect the applicable
-    // fragments (overshoot, provenance, enrichment-degraded) and emit them once.
+    // fragments (no match, overshoot, how PubMed ran the query, provenance,
+    // enrichment-degraded) and emit them once. A list `query` left empty has no offset
+    // to reduce to, so its sentence takes the overshoot's place.
     const notices: string[] = [];
-    if (input.offset > 0 && input.offset >= totalCount) {
+    if (filter && totalCount === 0) {
+      notices.push(
+        rowsListed === 0
+          ? nothingToFilter
+          : `None of the ${rowsListed} related articles${reachCapped ? ' read' : ''} match \`query\`.`,
+      );
+    } else if (input.offset > 0 && input.offset >= totalCount) {
       notices.push(
         `Offset ${input.offset} exceeds totalCount (${totalCount}). Reset offset to 0 or reduce it below ${totalCount} to page through results.`,
       );
     }
+    if (filter) notices.push(...filter.notices);
     if (source === 'europepmc' || source === 'openalex') {
       const providerName = PROVIDER_LABELS[source];
       const detail =
@@ -1207,7 +1328,7 @@ export const findRelatedTool = tool('pubmed_find_related', {
           ? 'non-MED sources such as preprints'
           : 'works OpenAlex indexes with no PubMed record';
       notices.push(
-        `${PROVIDER_LABELS[source]} served ${allPmids.length + droppedNoPmid} upstream rows for this request, ${droppedNoPmid} with no PubMed PMID (${excluded}); those rows cannot be returned here.`,
+        `${PROVIDER_LABELS[source]} served ${rowsListed + droppedNoPmid} upstream rows for this request, ${droppedNoPmid} with no PubMed PMID (${excluded}); those rows cannot be returned here.`,
       );
     }
 
@@ -1216,32 +1337,29 @@ export const findRelatedTool = tool('pubmed_find_related', {
     // but OpenAlex serves `similar` and `references` from the source work's own
     // ID list, which it resolves in batches — so the same cap names a different
     // unit of work there. A walk that found no PMID gets no advice: a lower
-    // offset reads a prefix of the same rows, or the same batches.
+    // offset reads a prefix of the same rows, or the same batches. A filter ran on
+    // the rows read alone, so its counts say nothing of the rest.
     if (reachCapped) {
       const cap = source === 'europepmc' ? EPMC_MAX_PAGES : OPENALEX_MAX_UPSTREAM_REQUESTS;
       const walk =
         source === 'europepmc' || input.relationship === 'cited_by'
           ? `paging stopped after ${cap} pages`
           : `ID resolution stopped after ${cap} batches`;
-      const found = allPmids.length;
       const outcome =
-        found === 0
+        rowsListed === 0
           ? ' without finding a row that carries a PubMed PMID.'
-          : found <= input.offset
-            ? `, having found ${found} PubMed-addressable rows, without reaching offset ${input.offset}; lower the offset.`
-            : `, having found ${found} PubMed-addressable rows, so this page holds rows ${input.offset}–${found - 1} of the ${input.offset}–${input.offset + maxResults - 1} requested.`;
+          : filter
+            ? `, so \`query\` filtered the ${rowsListed} PubMed-addressable rows it had read of the ${filter.unfilteredCount} rows ${PROVIDER_LABELS[source]} reports; \`totalCount\` counts matches among the rows read alone.`
+            : rowsListed <= input.offset
+              ? `, having found ${rowsListed} PubMed-addressable rows, without reaching offset ${input.offset}; lower the offset.`
+              : `, having found ${rowsListed} PubMed-addressable rows, so this page holds rows ${input.offset}–${rowsListed - 1} of the ${input.offset}–${input.offset + maxResults - 1} requested.`;
       notices.push(`${PROVIDER_LABELS[source]} ${walk}${outcome}`);
     }
 
+    const unfilteredCount = filter?.unfilteredCount ?? totalCount;
     if (window.length === 0) {
-      emitNotice(notices, nextOffset);
-      return {
-        sourcePmid: input.pmid,
-        relationship: input.relationship,
-        offset: input.offset,
-        articles: [],
-        totalCount,
-      };
+      emitNotice(notices);
+      return answer([], totalCount, unfilteredCount);
     }
 
     // Enrich the window with ESummary, the chain's last step, under the call's own
@@ -1281,24 +1399,28 @@ export const findRelatedTool = tool('pubmed_find_related', {
         );
       }
     }
-    emitNotice(notices, nextOffset);
-    return {
-      sourcePmid: input.pmid,
-      relationship: input.relationship,
-      offset: input.offset,
-      articles: window.map((pmid) => summaryRow(summaryMap?.get(pmid) ?? { pmid })),
-      totalCount,
-    };
+    emitNotice(notices);
+    const articles = window.map((pmid) => summaryRow(summaryMap?.get(pmid) ?? { pmid }));
+    return answer(articles, totalCount, unfilteredCount);
   },
 
   format: (result) => {
+    const unfiltered =
+      result.unfilteredCount === undefined
+        ? ''
+        : ` | **Before \`query\`:** ${result.unfilteredCount}`;
     const lines = [
       `# Related Articles for PMID ${result.sourcePmid}`,
       `**Relationship:** ${result.relationship}`,
-      `**Returned:** ${result.articles.length} of ${result.totalCount} | **Offset:** ${result.offset}`,
+      `**Returned:** ${result.articles.length} of ${result.totalCount}${unfiltered} | **Offset:** ${result.offset}`,
     ];
     if (result.articles.length === 0) {
-      lines.push('No related articles found.');
+      // An empty page of a filtered list is not a source with no related articles. (#370)
+      lines.push(
+        result.unfilteredCount
+          ? 'No matching articles on this page.'
+          : 'No related articles found.',
+      );
     } else {
       // The title, author, editor, language and meta lines of an item are one
       // paragraph, and the authors sit inside this server's own `*…*`, so every
