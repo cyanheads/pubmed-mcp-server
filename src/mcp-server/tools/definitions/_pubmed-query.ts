@@ -182,7 +182,7 @@ function proximitySearches(clauses: string[]): string[] {
  * words matched a term. Linear in the clauses and languages.
  */
 function unmatchedClauseNotices(clauses: string[], languages: readonly string[]): string[] {
-  const sentLanguages = new Set(languages.map((language) => language.trim()));
+  const sentLanguages = new Set(languages);
   const byField = Map.groupBy(clauses, (clause) =>
     clauseProximity(clause)?.kind === 'modifier'
       ? 'proximity'
@@ -471,13 +471,12 @@ const DROPPED_NEGATION_NOTICE =
  * order: a NOT it dropped, field tags it did not recognize, clauses it matched
  * nothing for, quoted phrases it searched as words, and quoted phrases whose
  * handling was not determined. `unmatched` is true when a clause matched nothing, which
- * explains an empty result better than general advice does. `language` is the
- * search's `language` filter, when it has one: its name as sent, or each name of
- * a filter that combines several, which ESearch reports one by one. (#363)
+ * explains an empty result better than general advice does. `languages` holds each
+ * name in the search's `language` filter, which ESearch reports one by one. (#363)
  */
 export function queryNotices(
   result: Pick<ESearchResult, 'errorList' | 'queryTranslation' | 'warningList'>,
-  language: string | readonly string[] = [],
+  languages: readonly string[] = [],
 ): { notices: string[]; unmatched: boolean } {
   const { errorList, queryTranslation, warningList } = result;
   const notices: string[] = droppedNegation(result) ? [DROPPED_NEGATION_NOTICE] : [];
@@ -506,7 +505,7 @@ export function queryNotices(
     ...(warningList?.PhraseNotFound ?? []),
     ...matchedNothing,
   ];
-  notices.push(...unmatchedClauseNotices(unmatchedPhrases, [language].flat()));
+  notices.push(...unmatchedClauseNotices(unmatchedPhrases, languages));
   if (searchedAsWords.length > 0) notices.push(searchedAsWordsNotice(searchedAsWords));
   if (undetermined) notices.push(undeterminedPhrasesNotice(undetermined));
 

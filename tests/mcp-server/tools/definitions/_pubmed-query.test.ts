@@ -54,15 +54,15 @@ describe('withoutTermlessMarkup — what the blank-term check tests (issue #145)
 describe('queryNotices — a bare phrase that is a language sent (issues #294, #363)', () => {
   const LANGUAGE_ADVICE = 'A language matches by its English name';
 
-  it.each<[string, string | readonly string[] | undefined, boolean]>([
-    ['the filter’s one name', ' en ', true],
+  it.each<[string, readonly string[] | undefined, boolean]>([
+    ['the filter’s one name', ['en'], true],
     ['one of the filter’s names', ['french', 'en'], true],
     ['none of the filter’s names', ['french', 'english'], false],
     ['no language filter', undefined, false],
-  ])('advises on %s', (_label, language, advised) => {
+  ])('advises on %s', (_label, languages, advised) => {
     const { notices, unmatched } = queryNotices(
       { queryTranslation: '"french"[Language]', errorList: { PhraseNotFound: ['en'] } },
-      language,
+      languages,
     );
     expect(unmatched).toBe(true);
     expect(notices).toHaveLength(1);
