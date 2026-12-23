@@ -1,10 +1,11 @@
 /**
  * @fileoverview PubMed fetch tool. Fetches full article metadata by PubMed IDs,
- * including abstracts, authors, journal info, languages and the original-language
- * title, MeSH terms and substances, MEDLINE indexing and publication status, databank
- * accessions, and linked retraction and correction notices. A zero-padded PMID is
- * fetched and matched as the PMID it spells; `ids` is accepted as an alias for
- * `pmids`, and `idType` only as `"pmid"`.
+ * including the abstract, other-language abstracts and plain-language summaries,
+ * authors, journal info, languages and the original-language title, MeSH terms,
+ * supplementary concepts and substances, MEDLINE indexing and publication status,
+ * databank accessions, the conflict-of-interest statement, and linked retraction and
+ * correction notices. A zero-padded PMID is fetched and matched as the PMID it
+ * spells; `ids` is accepted as an alias for `pmids`, and `idType` only as `"pmid"`.
  * @module src/mcp-server/tools/definitions/fetch-articles.tool
  */
 
@@ -84,6 +85,12 @@ const JournalPublicationDateSchema = z
     year: z.string().optional().describe('Publication year'),
     month: z.string().optional().describe('Publication month'),
     day: z.string().optional().describe('Publication day'),
+    season: z
+      .string()
+      .optional()
+      .describe(
+        'Month range or season of the journal issue, as PubMed writes it (e.g. "Jul-Aug", "Winter"). PubMed gives it in place of a month and day. Absent when it gives none.',
+      ),
     medlineDate: z.string().optional().describe('Non-standard date string (e.g. "2000 Spring")'),
   })
   .describe('Journal publication date');
@@ -235,6 +242,25 @@ const BookInfoSchema = z
     'The containing book of a `book-chapter`, or the book itself on a `book` record. Present only on those two record types, and never a stand-in for `journalInfo`.',
   );
 
+const OtherAbstractSchema = z
+  .object({
+    type: z
+      .string()
+      .describe(
+        'Kind of abstract, verbatim from PubMed\'s `Type` attribute: "Publisher" (from the publisher, usually in another language), "plain-language-summary", or the source that supplied it, such as "PIP" or "AIDS". The set is open: treat an unfamiliar value as opaque.',
+      ),
+    language: z
+      .string()
+      .optional()
+      .describe(
+        'Language of the abstract as PubMed labels it, an NLM three-letter code (e.g. "fre", "chi"). The label can be wrong: an entry labelled "ger" can hold English text. Absent when PubMed gives none.',
+      ),
+    text: z
+      .string()
+      .describe('Abstract text, with labelled sections (`OBJECTIF: …`) separated by a blank line'),
+  })
+  .describe('One abstract PubMed keeps apart from the main one');
+
 const MeshQualifierSchema = z
   .object({
     qualifierName: z.string().describe('Qualifier/subheading name'),
@@ -270,6 +296,18 @@ const ChemicalSchema = z
       ),
   })
   .describe('One substance the record is indexed for');
+
+const SupplementaryConceptSchema = z
+  .object({
+    name: z.string().describe('Concept name, verbatim from PubMed (e.g. "IFL protocol")'),
+    type: z
+      .string()
+      .describe(
+        'Kind of concept, verbatim from PubMed\'s `Type` attribute: "Disease", "Protocol", "Organism", "Anatomy", or "Population". The set is open: treat an unfamiliar value as opaque.',
+      ),
+    ui: z.string().describe('MeSH unique ID of the concept (e.g. "C480833")'),
+  })
+  .describe('One supplementary MeSH concept the record is indexed with');
 
 const GrantSchema = z
   .object({
@@ -375,21 +413,32 @@ const FetchedArticleSchema = z
       .string()
       .optional()
       .describe(
-        'Article title — the chapter title on a `book-chapter`, and the book title on a `book` record, where it repeats `book.title`.',
+        'Article title — the chapter title on a `book-chapter`, and the book title on a `book` record, where it repeats `book.title`. When NLM has no English title for an article, this is the original-language one, the same as `vernacularTitle`. Absent when PubMed has neither.',
       ),
     vernacularTitle: z
       .string()
       .optional()
       .describe(
-        "The title in the article's own language, from NCBI's `VernacularTitle` (e.g. \"Neues zur Diagnostik und Therapie der Herzinsuffizienz.\"). On such a record `title` is NLM's English translation, usually in square brackets. Absent when NCBI gives none, as on most English-language records.",
+        "The title in the article's own language, from NCBI's `VernacularTitle` (e.g. \"Neues zur Diagnostik und Therapie der Herzinsuffizienz.\"). On such a record `title` is NLM's English translation, usually in square brackets, or this same title when NLM has no translation. Absent when NCBI gives none, as on most English-language records.",
       ),
     languages: z
       .array(z.string())
       .optional()
       .describe(
-        'Languages the article is published in, as NLM three-letter codes in NCBI\'s order (e.g. ["eng"], ["ger"], ["eng", "spa"]). A record in another language can still carry an English title and abstract: NLM translates the title, and the abstract may be the English one. Absent only on a Bookshelf record that lists none.',
+        'Languages the article is published in, as NLM three-letter codes in NCBI\'s order (e.g. ["eng"], ["ger"], ["eng", "spa"]). A record in another language can still carry an English title and abstract: NLM usually translates the title, and the abstract may be the English one. Absent only on a Bookshelf record that lists none.',
       ),
-    abstractText: z.string().optional().describe('Abstract text'),
+    abstractText: z
+      .string()
+      .optional()
+      .describe(
+        'The main abstract, with labelled sections (`METHODS: …`) separated by a blank line. Absent when PubMed has none for the record, though `otherAbstracts` can still hold one.',
+      ),
+    otherAbstracts: z
+      .array(OtherAbstractSchema)
+      .optional()
+      .describe(
+        "Abstracts PubMed keeps apart from `abstractText`, from its `OtherAbstract` elements: in another language, in plain language, or from another source. Every entry is returned, in PubMed's order, near-duplicates included. They count toward `maxResponseCharacters`, and a record with several can carry 10,000 characters of them. Absent when the record has none, and never set on `book-chapter` or `book` records.",
+      ),
     affiliations: z
       .array(z.string())
       .optional()
@@ -428,6 +477,12 @@ const FetchedArticleSchema = z
       ),
     keywords: z.array(z.string()).optional().describe('Keywords'),
     meshTerms: z.array(MeshTermSchema).optional().describe('MeSH terms'),
+    supplementaryConcepts: z
+      .array(SupplementaryConceptSchema)
+      .optional()
+      .describe(
+        'Supplementary MeSH concepts the record is indexed with, such as diseases, protocols, and organisms, in PubMed\'s order. None is a MeSH heading, so `meshTerms` does not list them; one that is a substance is in `chemicals` instead. To find the records indexed with a concept, search `pubmed_search_articles` for `"<name>"[nm]`: no `[mh]` clause matches one. Returned with `meshTerms` under `includeMesh`. Absent when the record lists none, and never set on `book-chapter` or `book` records.',
+      ),
     chemicals: z
       .array(ChemicalSchema)
       .optional()
@@ -440,6 +495,12 @@ const FetchedArticleSchema = z
       .optional()
       .describe(
         "Trial registrations and data deposits the record lists, from NCBI's `DataBankList`, in NCBI's order and uncapped — a ClinicalTrials.gov NCT ID, GenBank and PDB accessions, Dryad and figshare DOIs. To find other PubMed records citing an accession, search `pubmed_search_articles` for `<accession>[si]` (e.g. `NCT03951753[si]`). Counted with the rest of the record under `maxResponseCharacters`. Absent when the record lists none, and never set on `book-chapter` or `book` records.",
+      ),
+    coiStatement: z
+      .string()
+      .optional()
+      .describe(
+        "The authors' conflict-of-interest statement, whole and with its line breaks, as the publisher supplied it to PubMed. It can hold other declarations too, such as ethics approval. Absent when PubMed has none, which does not mean the authors have no conflict to declare. Never set on `book-chapter` or `book` records.",
       ),
     articleDates: z
       .array(ArticleDateSchema)
@@ -485,7 +546,7 @@ export const FETCH_ARTICLES_MAX_PMIDS = 200;
 
 export const fetchArticlesTool = tool('pubmed_fetch_articles', {
   description:
-    'Fetch full article metadata by PubMed IDs. Returns detailed article information including abstract, authors, journal, language and original-language title, MeSH terms and indexed substances, MEDLINE indexing status and method, publication status (ahead of print or published), linked retraction, erratum, and comment notices, and databank accessions such as trial registration IDs; grants and the members of a collective author are opt-in (`includeGrants`, `includeInvestigators`). Set `maxResponseCharacters` to bound the whole response: articles past the ceiling are deferred whole and listed in `deferred.ids` for a follow-up call.',
+    'Fetch full article metadata by PubMed IDs. Returns detailed article information including the abstract, other-language abstracts and plain-language summaries, authors, journal, language and original-language title, MeSH terms, supplementary concepts, and indexed substances, MEDLINE indexing status and method, publication status (ahead of print or published), linked retraction, erratum, and comment notices, databank accessions such as trial registration IDs, and the conflict-of-interest statement; grants and the members of a collective author are opt-in (`includeGrants`, `includeInvestigators`). Set `maxResponseCharacters` to bound the whole response: articles past the ceiling are deferred whole and listed in `deferred.ids` for a follow-up call.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   _meta: conceptMeta([SCHEMA_SCHOLARLY_ARTICLE, EDAM_DATA_RETRIEVAL, EDAM_PUBMED_ID]),
   sourceUrl:
@@ -524,7 +585,9 @@ export const fetchArticlesTool = tool('pubmed_fetch_articles', {
     includeMesh: z
       .boolean()
       .default(true)
-      .describe("Include the record's indexing: `meshTerms` and its substance list, `chemicals`"),
+      .describe(
+        "Include the record's indexing: `meshTerms`, `supplementaryConcepts`, and its substance list, `chemicals`",
+      ),
     includeGrants: z.boolean().default(false).describe('Include grant information'),
     includeInvestigators: z
       .boolean()
@@ -538,7 +601,7 @@ export const fetchArticlesTool = tool('pubmed_fetch_articles', {
       .min(1)
       .optional()
       .describe(
-        'Opt-in ceiling for the whole response, in characters. Each article is measured as the JSON record it is returned as — title, abstract, authors, journal, MeSH terms, grants, identifiers, every field it carries. Articles are kept in response order until the next one would cross the ceiling; that article and the rest are deferred whole (never partially populated) and listed in `deferred.ids`. Response envelope fields — counts, `unavailablePmids`, `deferred` itself — are not counted. Omit to return every resolved article.',
+        'Opt-in ceiling for the whole response, in characters. Each article is measured as the JSON record it is returned as — title, abstracts, authors, journal, MeSH terms, grants, identifiers, every field it carries. Articles are kept in response order until the next one would cross the ceiling; that article and the rest are deferred whole (never partially populated) and listed in `deferred.ids`. Response envelope fields — counts, `unavailablePmids`, `deferred` itself — are not counted. Omit to return every resolved article.',
       ),
   }),
 
@@ -685,9 +748,10 @@ export const fetchArticlesTool = tool('pubmed_fetch_articles', {
       // Render-time only — `structuredContent.articles[].title` keeps the
       // plain-text value the NCBI parser produced. (#102)
       lines.push(`\n### ${escapeMarkdownInline(a.title ?? a.pmid ?? 'Unknown')}`);
-      // The heading of a record in another language is NLM's translation; the
-      // original sits directly under it. (#295)
-      if (a.vernacularTitle) {
+      // The heading of a record in another language is NLM's translation, and the
+      // original sits directly under it (#295), unless NLM has no translation and
+      // the heading is the original already. (#365)
+      if (a.vernacularTitle && a.vernacularTitle !== a.title) {
         lines.push(`**Original Title:** ${escapeMarkdownInParagraph(a.vernacularTitle)}`);
       }
 
@@ -733,10 +797,10 @@ export const fetchArticlesTool = tool('pubmed_fetch_articles', {
         }
         const pubDateStr = formatPublicationDate(ji.publicationDate);
         if (pubDateStr) parts.push(escapeMarkdownInParagraph(pubDateStr));
-        if (ji.volume) {
-          const issue = ji.issue ? `(${escapeMarkdownInParagraph(ji.issue)})` : '';
-          parts.push(`**${escapeMarkdownInParagraph(ji.volume)}**${issue}`);
-        }
+        // Some journals number issues without volumes. (#366)
+        const volume = ji.volume ? `**${escapeMarkdownInParagraph(ji.volume)}**` : '';
+        const issue = ji.issue ? `(${escapeMarkdownInParagraph(ji.issue)})` : '';
+        if (volume || issue) parts.push(`${volume}${issue}`);
         if (ji.pages) parts.push(escapeMarkdownInParagraph(ji.pages));
         if (ji.elocationId) {
           const elocationId = escapeMarkdownInParagraph(ji.elocationId);
@@ -862,6 +926,12 @@ export const fetchArticlesTool = tool('pubmed_fetch_articles', {
       if (a.abstractText) {
         lines.push(`\n#### Abstract\n${escapeMarkdownBlock(a.abstractText, 'plain')}`);
       }
+      for (const other of a.otherAbstracts ?? []) {
+        const kind = other.language ? `${other.type}, ${other.language}` : other.type;
+        lines.push(
+          `\n#### Other Abstract (${escapeMarkdownInline(kind)})\n${escapeMarkdownBlock(other.text, 'plain')}`,
+        );
+      }
       if (a.keywords?.length) {
         lines.push(`\n**Keywords:** ${escapeMarkdownInline(a.keywords.join(', '))}`);
       }
@@ -889,6 +959,18 @@ export const fetchArticlesTool = tool('pubmed_fetch_articles', {
                 .join(', ')})`
             : '';
           lines.push(`- ${descriptor}${major}${qualifiers}`);
+        }
+      }
+      if (a.supplementaryConcepts?.length) {
+        lines.push(
+          `\n#### Supplementary Concepts`,
+          'Find other records listing a concept with `pubmed_search_articles` for `"<name>"[nm]`.',
+        );
+        for (const c of a.supplementaryConcepts) {
+          const name = escapeMarkdownLineStart(escapeMarkdownInParagraph(c.name));
+          lines.push(
+            `- ${name} [${escapeMarkdownInParagraph(c.ui)}] — Type: ${escapeMarkdownInParagraph(c.type)}`,
+          );
         }
       }
       if (a.chemicals?.length) {
@@ -936,6 +1018,11 @@ export const fetchArticlesTool = tool('pubmed_fetch_articles', {
           );
         }
       }
+      if (a.coiStatement) {
+        lines.push(
+          `\n#### Conflict of Interest Statement\n${escapeMarkdownBlock(a.coiStatement, 'plain')}`,
+        );
+      }
     }
     return [{ type: 'text', text: lines.join('\n') }];
   },
@@ -980,14 +1067,20 @@ type FormattedPubDate = {
   year?: string | undefined;
   month?: string | undefined;
   day?: string | undefined;
+  season?: string | undefined;
   medlineDate?: string | undefined;
 };
 
+/**
+ * `2026 Dec 12`, or `1994 Jul-Aug`: `season` stands where a month and day would.
+ * A `medlineDate` already holds the year read from it, so `1994 Jul-Aug` prints the
+ * same from either element, and a date it does not hold follows in parentheses.
+ */
 function formatPublicationDate(pd: FormattedPubDate | undefined): string | undefined {
   if (!pd) return;
-  const ymd = [pd.year, pd.month, pd.day].filter(Boolean).join(' ');
-  if (pd.medlineDate && ymd) return `${pd.medlineDate} (${ymd})`;
-  return pd.medlineDate || ymd || undefined;
+  const date = [pd.year, pd.season, pd.month, pd.day].filter(Boolean).join(' ');
+  if (!pd.medlineDate) return date || undefined;
+  return pd.medlineDate.includes(date) ? pd.medlineDate : `${pd.medlineDate} (${date})`;
 }
 
 type FormattedArticleDate = {

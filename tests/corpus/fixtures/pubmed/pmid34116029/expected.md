@@ -110,6 +110,10 @@ CONCLUSIONS: The proposed methodology automatically extracts Prague C&M scores w
 - 206314 (WT_) — Wellcome Trust — United Kingdom
 - MR/S036377/1 (MRC_) — Medical Research Council — United Kingdom
 
+#### Conflict of Interest Statement
+Conflicts of interest
+. J.E.E. has served on clinical advisory boards for Lumendi, Boston Scientific, Paion, and Satisfai Health; declares ownership with Satisfai Health; and has received speaker fees from Falk. The other authors declare no conflicts.
+
 <!-- pubmed_format_citations {"pmids":["34116029"],"format":["apa","mla","bibtex","ris","vancouver"]} -->
 # PubMed Citations
 **Formatted:** 1/1

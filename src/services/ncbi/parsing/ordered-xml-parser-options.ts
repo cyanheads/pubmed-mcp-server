@@ -11,15 +11,18 @@
 import type { X2jOptions } from 'fast-xml-parser';
 
 /**
- * NCBI and Europe PMC responses routinely carry numeric character references
- * for punctuation and diacritics, especially in page ranges and author names.
- * Keep entity processing enabled, but cap aggregate expansion so a hostile or
- * malformed payload cannot turn entity resolution into a denial of service. The
- * ceiling is high enough for trusted bibliographic payloads.
+ * Entity handling for every XML parser in this server. NCBI and Europe PMC write
+ * punctuation and diacritics as numeric character references, and PubMed writes
+ * whole Arabic, Chinese, and Russian abstracts that way, so a large batch of
+ * those records holds more than `maxTotalExpansions`. Each becomes one character.
+ * `appliesTo: 'external'` keeps the limits on the entities a DOCTYPE declares:
+ * their count here, and the parser's default 100,000 characters of added text.
+ * A response that declares any fails validation before it is parsed.
  */
 export const XML_PROCESS_ENTITIES_OPTIONS = {
   enabled: true,
   maxTotalExpansions: 100_000,
+  appliesTo: 'external',
 } as const;
 
 /**

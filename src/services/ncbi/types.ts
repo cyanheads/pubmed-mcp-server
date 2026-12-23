@@ -84,7 +84,10 @@ export interface ParseFullArticleOptions {
    * record reports the indexed `Journal/ISSN` only. (#253)
    */
   includeIssnLinking?: boolean;
-  /** Read the record's indexing: `MeshHeadingList` into `meshTerms`, `ChemicalList` into `chemicals`. (#295) */
+  /**
+   * Read the record's indexing: `MeshHeadingList` into `meshTerms`, `SupplMeshList` into
+   * `supplementaryConcepts`, `ChemicalList` into `chemicals`. (#295, #368)
+   */
   includeMesh?: boolean;
 }
 
@@ -178,16 +181,28 @@ export interface XmlAbstract {
   CopyrightInformation?: XmlTextElement;
 }
 
+/**
+ * One `MedlineCitation/OtherAbstract`: an abstract PubMed keeps apart from the
+ * article's `Abstract`, in the same shape. The DTD requires `Type` and defaults
+ * `Language` to `eng`, a default the XML parser does not apply. (#367)
+ */
+export interface XmlOtherAbstract extends XmlAbstract {
+  '@_Language'?: string; // NLM code, e.g. 'fre', 'chi'
+  '@_Type'?: string; // e.g. 'Publisher', 'plain-language-summary', 'PIP'
+}
+
 export interface XmlPagination {
   EndPage?: XmlTextElement;
   MedlinePgn?: XmlTextElement; // e.g., '10-5' or 'e123'
   StartPage?: XmlTextElement;
 }
 
+/** The DTD's `(Year, ((Month, Day?) | Season)?) | MedlineDate`. */
 export interface XmlPubDate {
   Day?: XmlTextElement;
   MedlineDate?: XmlTextElement; // e.g., '2000 Spring', '1999-2000'
   Month?: XmlTextElement;
+  Season?: XmlTextElement; // e.g., 'Jul-Aug', 'Winter'
   Year?: XmlTextElement;
 }
 
@@ -314,6 +329,20 @@ export interface XmlChemicalList {
   Chemical: XmlChemical[] | XmlChemical;
 }
 
+/**
+ * One `SupplMeshList/SupplMeshName`: a supplementary MeSH concept other than a
+ * chemical, which is in `ChemicalList`. The DTD requires both attributes. (#368)
+ */
+export interface XmlSupplMeshName extends XmlTextElement {
+  '@_Type'?: string; // 'Disease', 'Protocol', 'Organism', 'Anatomy', 'Population'
+  '@_UI'?: string;
+}
+
+/** `MedlineCitation/SupplMeshList` — journal articles only; a Bookshelf record has none. */
+export interface XmlSupplMeshList {
+  SupplMeshName: XmlSupplMeshName[] | XmlSupplMeshName;
+}
+
 export interface XmlMedlineCitation {
   /**
    * How NLM assigned the MeSH terms: `Manual`, `Curated` or `Automated`. Absent,
@@ -326,6 +355,8 @@ export interface XmlMedlineCitation {
   Article?: XmlArticle;
   ChemicalList?: XmlChemicalList;
   CitationSubset?: XmlTextElement[] | XmlTextElement;
+  /** The authors' conflict-of-interest statement. Its line breaks can separate paragraphs. (#368) */
+  CoiStatement?: XmlTextElement | string;
   CommentsCorrectionsList?: XmlCommentsCorrectionsList;
   DateCompleted?: XmlArticleDate;
   DateCreated?: XmlArticleDate;
@@ -336,7 +367,10 @@ export interface XmlMedlineCitation {
   /** `ISSNLinking` names the journal across its print and electronic editions. (#253) */
   MedlineJournalInfo?: { ISSNLinking?: XmlTextElement };
   MeshHeadingList?: XmlMeshHeadingList;
+  /** A lone one arrives as an object, several as an array. (#367) */
+  OtherAbstract?: XmlOtherAbstract[] | XmlOtherAbstract;
   PMID: XmlPMID;
+  SupplMeshList?: XmlSupplMeshList;
 }
 
 export interface XmlPubmedArticle {
@@ -475,6 +509,8 @@ export interface ParsedJournalPublicationDate {
   day?: string;
   medlineDate?: string;
   month?: string;
+  /** `Season` verbatim: a month range (`Jul-Aug`) or a season (`Winter`), in place of `month` and `day`. */
+  season?: string;
   year?: string;
 }
 
@@ -529,6 +565,16 @@ export interface ParsedChemical {
   ui: string;
 }
 
+/**
+ * One supplementary MeSH concept from `SupplMeshList`, such as a disease, protocol,
+ * or organism. `type` is the `Type` attribute verbatim, an open set. (#368)
+ */
+export interface ParsedSupplementaryConcept {
+  name: string;
+  type: string;
+  ui: string;
+}
+
 export interface ParsedGrant {
   acronym?: string;
   agency?: string;
@@ -544,6 +590,19 @@ export interface ParsedGrant {
 export interface ParsedDataBank {
   accessionNumbers?: string[];
   name: string;
+}
+
+/**
+ * An abstract PubMed keeps apart from the main one, from `OtherAbstract`: in
+ * another language, a plain-language summary, or from another source. `type` and
+ * `language` are its attributes verbatim, both open sets. `language` is absent
+ * when the entry carries none: the DTD's default, `eng`, says nothing about the
+ * text. (#367)
+ */
+export interface ParsedOtherAbstract {
+  language?: string;
+  text: string;
+  type: string;
 }
 
 /**
@@ -631,6 +690,11 @@ export interface ParsedArticle {
    */
   chemicals?: ParsedChemical[];
   /**
+   * The whole `CoiStatement`, its line breaks kept. Journal articles only: the DTD
+   * gives a Bookshelf record no such element. (#368)
+   */
+  coiStatement?: string;
+  /**
    * Linked notices, `Cites` entries excluded, in upstream order. Journal
    * articles only: the DTD gives a Bookshelf record no such list.
    */
@@ -671,6 +735,12 @@ export interface ParsedArticle {
    */
   languages?: string[];
   meshTerms?: ParsedMeshTerm[];
+  /**
+   * Every `OtherAbstract` with text, in upstream order, near-duplicates included.
+   * Can hold the only abstract of a record with no `abstractText`. Journal articles
+   * only: the DTD gives a Bookshelf record no such element. (#367)
+   */
+  otherAbstracts?: ParsedOtherAbstract[];
   pmcId?: string;
   pmid: string;
   /**
@@ -682,7 +752,15 @@ export interface ParsedArticle {
   publicationTypes?: string[];
   /** Discriminator — read this, never the title or `publicationTypes`. */
   recordType: ParsedRecordType;
-  /** Chapter title, or the book title on a whole-book record. */
+  /**
+   * Every `SupplMeshList/SupplMeshName`, in upstream order. Read under `includeMesh`
+   * only; journal articles only. (#368)
+   */
+  supplementaryConcepts?: ParsedSupplementaryConcept[];
+  /**
+   * Chapter title, or the book title on a whole-book record. On an article NLM holds no
+   * English title for, the `vernacularTitle`; absent when the record has neither. (#365)
+   */
   title?: string;
   /** `VernacularTitle` — the title in the record's own language. Absent when NCBI gives none. (#295) */
   vernacularTitle?: string;
@@ -1123,10 +1201,26 @@ export type ParsedPmcAssetType = 'figure' | 'supplementary-material';
  * JATS model but appear zero times across a 68-record draw. (#130)
  */
 export interface ParsedPmcAsset {
+  /**
+   * A figure's `<alt-text>`, publisher stubs included. Absent when it only repeats
+   * `label` or the caption, and always on supplementary material, whose alt texts
+   * are all stubs or repeats. (#372)
+   */
+  altText?: string;
   /** Which element this came from. */
   assetType: ParsedPmcAssetType;
-  /** Caption text, without the label. */
+  /**
+   * Caption text, without the label. A figure's ends with the notes deposited
+   * beside its `<caption>`, or is those notes alone; an uncaptioned supplementary
+   * item's is its `<p>` text. (#372)
+   */
   caption?: string;
+  /**
+   * True when the deposit marks the `altText` or `longDescription` returned here
+   * `content-type="machine-generated"`, absent otherwise. Absence proves nothing:
+   * Europe PMC's converted copies drop the attribute (PMC13634966). (#372)
+   */
+  descriptionMachineGenerated?: true;
   /**
    * The `<graphic>`/`<media>` `@xlink:href`, verbatim. A deposit-relative
    * filename (`MOL2-20-1253-g001.jpg`), not a fetchable URL — no absolute form
@@ -1140,6 +1234,8 @@ export interface ParsedPmcAsset {
    * deposits print after it (`Figure 1.` reads `Figure 1`).
    */
   label?: string;
+  /** A figure's `<long-desc>`: what the image shows, in prose. Never set on supplementary material. (#372) */
+  longDescription?: string;
   /**
    * Title of the innermost enclosing section wherever it sits — body, back
    * matter, or appendix. Absent for a `<floats-group>` deposit, which sits in no
@@ -1204,21 +1300,25 @@ export interface ParsedPmcReference {
 export type ParsedPmcTableUnextractableReason = 'cals-tgroup' | 'graphic-only' | 'no-rows';
 
 /**
- * Parsed `<table-wrap>` from a PMC full-text article. Rows are a plain
- * `string[][]` of cell text, one entry per grid column: `colspan` and `rowspan`
- * are expanded, so a cell covering several columns or rows repeats its text
- * across the cells it covers and a well-formed table comes back rectangular.
+ * Parsed `<table-wrap>` from a PMC full-text article, or one `<table>` of a wrap
+ * that holds several: those are consecutive entries repeating the wrap's `id`,
+ * `label`, `caption` and `sectionTitle`, each with its own rows. (#362)
+ *
+ * Rows are a plain `string[][]` of cell text, one entry per grid column:
+ * `colspan` and `rowspan` are expanded, so a cell covering several columns or
+ * rows repeats its text across the cells it covers and a well-formed table comes
+ * back rectangular.
  * Nothing deeper than a string hangs off a row — the tool-layer schema that
  * renders these sits at the framework's parity-walker depth cap.
  */
 export interface ParsedPmcTable {
   /** Caption text, without the label. */
   caption?: string;
-  /** `<table-wrap-foot>` text, flattened. */
+  /** The wrap's `<table-wrap-foot>` text, one line per note, on its last entry only. */
   footnotes?: string;
   /** Leading rows of {@link rows} that came from `<thead>` or are all `<th>`. */
   headerRowCount: number;
-  /** The `id` attribute, when the deposit carries one. */
+  /** The wrap's `id` attribute, when the deposit carries one. */
   id?: string;
   /**
    * Display label, e.g. `TABLE 1`, without the one trailing ` |`, `.` or `:`

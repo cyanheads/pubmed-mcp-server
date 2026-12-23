@@ -34,6 +34,13 @@ import {
   RETRACTED_ARTICLE_XML,
   RETRACTION_NOTICE_XML,
 } from '../../../services/ncbi/parsing/_comments-corrections-fixtures.js';
+import {
+  NO_ENGLISH_TITLE_XML,
+  NO_TITLE_NO_AUTHOR_XML,
+  NO_TITLE_XML,
+  NOT_AVAILABLE_IN_YOUR_COUNTRY_XML,
+  SEASON_WITHOUT_VOLUME_XML,
+} from '../../../services/ncbi/parsing/_title-date-fixtures.js';
 
 const CITATION_STYLES = ['apa', 'mla', 'bibtex', 'ris', 'vancouver'] as const;
 
@@ -1187,6 +1194,95 @@ describe('formatCitationsTool record text holding a line break (issue #233)', ()
     expect(text).toBe(
       '# PubMed Citations\n**Formatted:** 1/1\n\n## PMID 1\n**\\[Effect of \\*drug\\* on risk\\].**\n\n### APA\nA.',
     );
+  });
+});
+
+describe("formatCitationsTool on a record titled with NLM's placeholder (issue #365)", () => {
+  beforeEach(() => {
+    mockEFetch.mockReset();
+  });
+
+  const cite = async (pmid: string, xml: string) => {
+    mockEFetch.mockResolvedValue({ PubmedArticleSet: parseArticleSetXml(articleSetXml(xml)) });
+    const result = await runToolContract(formatCitationsTool, {
+      pmids: [pmid],
+      format: [...CITATION_STYLES],
+    });
+    expect(result.isError).toBeFalsy();
+    const [entry] = (
+      result.structuredContent as {
+        citations: { citations: Record<string, string>; title?: string }[];
+      }
+    ).citations;
+    if (!entry) throw new Error('no citation returned');
+    expect(Object.keys(entry.citations)).toEqual([...CITATION_STYLES]);
+    const text = textBlocks(result.content as ContentBlock[])
+      .map((b) => b.text)
+      .join('\n');
+    return { entry, text };
+  };
+
+  it('cites the original title in all five styles and above them (PMID 41973606)', async () => {
+    const { entry, text } = await cite('41973606', NO_ENGLISH_TITLE_XML);
+    const start = 'Mykotoxine – Bestimmung von Aflatoxinen, ';
+    const end = 'in Urin mittels LC-MS/MS: Biomonitoring-Methode';
+    expect(entry.title?.startsWith(start)).toBe(true);
+    expect(entry.title?.endsWith(`${end}.`)).toBe(true);
+    for (const style of CITATION_STYLES) {
+      expect(entry.citations[style], style).toContain(start);
+      expect(entry.citations[style], style).toContain(end);
+    }
+    expect(text).toContain(`## PMID 41973606\n**${entry.title}**\n`);
+    expect(text).not.toContain('Not Available');
+  });
+
+  it('prints no title when the record has no original title either (PMID 40453171)', async () => {
+    const { entry, text } = await cite('40453171', NO_TITLE_XML);
+    expect(entry).not.toHaveProperty('title');
+    expect(entry.citations.vancouver).toBe(
+      'Nishimura T, Ochi Y, Arima N, Sugiura K, Hirota T, Kubo T, et al. J Cardiol Cases. 2025;31(5):153. doi: 10.1016/j.jccase.2025.02.009',
+    );
+    expect(entry.citations.apa).toBe(
+      'Nishimura, T., Ochi, Y., Arima, N., Sugiura, K., Hirota, T., Kubo, T., Yamasaki, N., & Kitaoka, H. (2025). *Journal of Cardiology Cases*, *31*(5), 153. https://doi.org/10.1016/j.jccase.2025.02.009',
+    );
+    expect(entry.citations.mla).toBe(
+      'Nishimura, Takuya, et al. *Journal of Cardiology Cases*, vol. 31, no. 5, 2025, p. 153. https://doi.org/10.1016/j.jccase.2025.02.009.',
+    );
+    expect(entry.citations.bibtex).not.toMatch(/^ {2}title\s*=/m);
+    expect(entry.citations.bibtex).toMatch(/^ {2}journal\s*=/m);
+    expect(entry.citations.ris).not.toMatch(/^TI {2}-/m);
+    expect(entry.citations.ris).toMatch(/^JF {2}-/m);
+    expect(text).toContain('## PMID 40453171\n\n### APA\n');
+    expect(text).not.toContain('Not Available');
+  });
+
+  it('opens APA on the year with no author and no title (PMID 43219293)', async () => {
+    const { entry } = await cite('43219293', NO_TITLE_NO_AUTHOR_XML);
+    expect(entry).not.toHaveProperty('title');
+    expect(entry.citations.apa?.startsWith('(2026). *')).toBe(true);
+    for (const style of CITATION_STYLES) {
+      expect(entry.citations[style], style).not.toContain('Not Available');
+    }
+  });
+
+  it('cites an article titled Not Available in Your Country. (PMID 42867384)', async () => {
+    const { entry, text } = await cite('42867384', NOT_AVAILABLE_IN_YOUR_COUNTRY_XML);
+    expect(entry.title).toBe('Not Available in Your Country.');
+    for (const style of CITATION_STYLES) {
+      expect(entry.citations[style]?.toLowerCase(), style).toContain(
+        'not available in your country',
+      );
+    }
+    expect(text).toContain('## PMID 42867384\n**Not Available in Your Country.**\n');
+  });
+
+  it('cites the translated title of a record that has both (PMID 7900346)', async () => {
+    const { entry } = await cite('7900346', SEASON_WITHOUT_VOLUME_XML);
+    expect(entry.title).toBe("[Military physician and scientist Iakym Charukivs'kyĭ].");
+    for (const style of CITATION_STYLES) {
+      expect(entry.citations[style]?.toLowerCase(), style).toContain('physician and scientist');
+      expect(entry.citations[style], style).not.toContain('likar');
+    }
   });
 });
 

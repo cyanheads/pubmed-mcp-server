@@ -4,7 +4,9 @@
  */
 
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { XMLParser } from 'fast-xml-parser';
 import { describe, expect, it, vi } from 'vitest';
+import { XML_PROCESS_ENTITIES_OPTIONS } from '@/services/ncbi/parsing/ordered-xml-parser-options.js';
 import { parsePmcArticle } from '@/services/ncbi/parsing/pmc-article-parser.js';
 import {
   childrenOf,
@@ -61,6 +63,75 @@ describe('NcbiResponseHandler', () => {
       });
 
       expect((result.root as Record<string, unknown>).value).toBe('–'.repeat(1001));
+    });
+
+    describe('the entity limits cover declared entities only', () => {
+      /** One past `maxTotalExpansions`. */
+      const PAST_LIMIT = 100_001;
+      const parseWithLimits = (xml: string) =>
+        new XMLParser({ processEntities: XML_PROCESS_ENTITIES_OPTIONS, htmlEntities: true }).parse(
+          xml,
+        ) as { a: string };
+
+      it.each([
+        ['numeric character references', '&#x4e2d;', '中'],
+        ['predefined entities', '&amp;', '&'],
+      ])('parses more %s than the limit on both parsers', (_what, reference, character) => {
+        const xml = `<?xml version="1.0"?><root><value>${reference.repeat(PAST_LIMIT)}</value></root>`;
+        const flat = createHandler().parseAndHandleResponse<{ root: { value: string } }>(
+          xml,
+          'efetch',
+          { retmode: 'xml' },
+        );
+        expect(flat.root.value === character.repeat(PAST_LIMIT)).toBe(true);
+
+        const ordered = createHandler().parseAndHandleResponse<JatsNodeList>(xml, 'efetch', {
+          retmode: 'xml',
+          useOrderedParser: true,
+        });
+        const value = findOne(findOne(ordered, 'root'), 'value');
+        expect(childrenOf(value ?? {}).map(textOf)).toEqual([character.repeat(PAST_LIMIT)]);
+      });
+
+      it('counts a declared entity, and parses up to the limit', () => {
+        const uses = (count: number) =>
+          `<!DOCTYPE a [<!ENTITY x "y">]><a>${'&x;'.repeat(count)}</a>`;
+        expect(parseWithLimits(uses(PAST_LIMIT - 1)).a).toHaveLength(PAST_LIMIT - 1);
+        expect(() => parseWithLimits(uses(PAST_LIMIT))).toThrow(
+          'Entity expansion count limit exceeded: 100001 > 100000',
+        );
+      });
+
+      it('counts a declared entity beside numeric references, which stay uncounted', () => {
+        const mixed = (declared: number) =>
+          `<!DOCTYPE a [<!ENTITY x "y">]><a>${'&#x4e2d;'.repeat(PAST_LIMIT)}${'&x;'.repeat(declared)}</a>`;
+        expect(parseWithLimits(mixed(1)).a.endsWith('中y')).toBe(true);
+        expect(() => parseWithLimits(mixed(PAST_LIMIT))).toThrow(
+          'Entity expansion count limit exceeded: 100001 > 100000',
+        );
+      });
+
+      it('limits the text declared entities add', () => {
+        const xml = `<!DOCTYPE a [<!ENTITY x "${'y'.repeat(1003)}">]><a>${'&x;'.repeat(101)}</a>`;
+        expect(() => parseWithLimits(xml)).toThrow('Expanded content length limit exceeded');
+      });
+
+      it('never expands an entity declared in terms of another', () => {
+        const xml = '<!DOCTYPE a [<!ENTITY x "y"><!ENTITY z "&x;&x;">]><a>&x;|&z;</a>';
+        expect(parseWithLimits(xml).a).toBe('y|&z;');
+      });
+
+      it('rejects a response that declares entities before either parser reads it', () => {
+        for (const useOrderedParser of [false, true]) {
+          expect(() =>
+            createHandler().parseAndHandleResponse(
+              '<?xml version="1.0"?><!DOCTYPE a [<!ENTITY x "y"><!ENTITY z "&x;&x;">]><a>&z;</a>',
+              'efetch',
+              { retmode: 'xml', useOrderedParser },
+            ),
+          ).toThrow('Received invalid XML from NCBI.');
+        }
+      });
     });
 
     it('decodes mixed decimal and hexadecimal numeric entities', () => {

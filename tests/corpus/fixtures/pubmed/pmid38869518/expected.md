@@ -73,6 +73,9 @@ Find other records listing a substance with `pubmed_search_articles` for `"<name
 Find other records citing an accession with `pubmed_search_articles` for `<accession>[si]`.
 - **ClinicalTrials.gov:** NCT02811835
 
+#### Conflict of Interest Statement
+The authors declare no competing interests.
+
 <!-- pubmed_format_citations {"pmids":["38869518"],"format":["apa","mla","bibtex","ris","vancouver"]} -->
 # PubMed Citations
 **Formatted:** 1/1

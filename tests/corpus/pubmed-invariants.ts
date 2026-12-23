@@ -30,6 +30,7 @@ export interface PubmedCorpusArticle {
     lastName?: string;
     orcid?: string;
   }[];
+  coiStatement?: string;
   commentsCorrections?: { note?: string; pmid?: string; refSource: string; refType: string }[];
   dataBanks?: { accessionNumbers?: string[]; name: string }[];
   doi?: string;
@@ -145,6 +146,7 @@ function sourceParts(source: string) {
       (e) => attr(e.attrs, 'ValidYN') !== 'N',
     ),
     authorList: inner(article, 'AuthorList'),
+    coiStatement: textOf(citation, 'CoiStatement'),
     investigators: elements(citation, 'InvestigatorList')
       .flatMap((list) => elements(list.inner, 'Investigator'))
       .filter((e) => attr(e.attrs, 'ValidYN') !== 'N'),
@@ -223,6 +225,7 @@ function conservedTexts(source: string): { field: string; value: string }[] {
     article,
     authors,
     authorList,
+    coiStatement,
     investigators,
     grants,
     dataBanks,
@@ -282,6 +285,7 @@ function conservedTexts(source: string): { field: string; value: string }[] {
   for (const notice of notices) {
     add('notice', [...texts(notice.inner, 'RefSource'), ...texts(notice.inner, 'Note')]);
   }
+  if (coiStatement) add('conflict statement', [coiStatement]);
   return out;
 }
 
@@ -310,7 +314,7 @@ function sourceIds(source: string) {
  * when PubMed stars the heading, its descriptor or any qualifier, as PubMed's `[majr]`
  * search reads it; each grant; each data bank with its accessions, verbatim; each linked
  * notice; publication types and keywords, in
- * order.
+ * order; the conflict-of-interest statement.
  */
 function fieldProblems(source: string, article: PubmedCorpusArticle): string[] {
   const problems: string[] = [];
@@ -479,6 +483,12 @@ function fieldProblems(source: string, article: PubmedCorpusArticle): string[] {
     article.publicationTypes ?? [],
   );
   differs('keywords', parts.keywords, article.keywords ?? []);
+  // Read with whitespace collapsed on both sides; the snapshot holds the line breaks.
+  differs(
+    'coiStatement',
+    parts.coiStatement,
+    article.coiStatement === undefined ? undefined : plain(article.coiStatement),
+  );
   return problems;
 }
 

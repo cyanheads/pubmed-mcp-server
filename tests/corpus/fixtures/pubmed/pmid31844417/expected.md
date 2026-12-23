@@ -82,6 +82,9 @@ Find other records listing a substance with `pubmed_search_articles` for `"<name
 - RNA, Small Interfering [D034741]
 - Luciferases [D008156] — Registry Number: EC 1.13.12.-
 
+#### Conflict of Interest Statement
+Competing interestsThe authors declare that they have no competing interests.
+
 <!-- pubmed_format_citations {"pmids":["31844417"],"format":["apa","mla","bibtex","ris","vancouver"]} -->
 # PubMed Citations
 **Formatted:** 1/1

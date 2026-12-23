@@ -43,6 +43,14 @@ import {
   STATPEARLS_CHAPTER_XML,
 } from './_book-fixtures.js';
 import {
+  ENCODED_APOSTROPHE_STATEMENT_XML,
+  ENCODED_TAG_STATEMENT_XML,
+  NO_STATEMENT_XML,
+  PER_AUTHOR_STATEMENT_XML,
+  PROTOCOL_CONCEPT_XML,
+  TWO_CONCEPTS_XML,
+} from './_coi-suppl-mesh-fixtures.js';
+import {
   ERRATUM_NOTE_ARTICLE_XML,
   PUBLISHED_ERRATUM_WITH_CITES_XML,
   PUBLISHED_ERRATUM_XML,
@@ -65,9 +73,23 @@ import {
   SINGLETON_LIST_XML,
   TGU,
 } from './_investigator-fixtures.js';
+import {
+  FIVE_LANGUAGES_XML,
+  GERMAN_LABEL_ENGLISH_TEXT_XML,
+  NEAR_DUPLICATE_ABSTRACTS_XML,
+  PIP_ABSTRACT_XML,
+  PLAIN_LANGUAGE_SUMMARY_XML,
+} from './_other-abstract-fixtures.js';
 import { NO_PAGINATION_XML, NONE_PAGINATION_XML } from './_pagination-fixtures.js';
 import { AHEAD_OF_PRINT_XML, withStatus } from './_status-fixtures.js';
 import { AAP_INVESTIGATORS_XML, FRENCK_JR_XML, HORMUTH_2ND_XML } from './_suffix-fixtures.js';
+import {
+  NO_ENGLISH_TITLE_XML,
+  NO_TITLE_NO_AUTHOR_XML,
+  NO_TITLE_XML,
+  SEASON_WITHOUT_VOLUME_XML,
+  SEASON_XML,
+} from './_title-date-fixtures.js';
 
 describe('extractAuthors', () => {
   it('returns empty for undefined input', () => {
@@ -1715,6 +1737,334 @@ describe('chemicals, languages and vernacularTitle (#295)', () => {
       expect(record.languages).toStrictEqual(['ger']);
       expect(parseOne(GENEREVIEWS_CHAPTER_XML)).not.toHaveProperty('vernacularTitle');
     });
+  });
+});
+
+// ─── NLM's placeholder title (#365) and the journal date's Season ────────────
+
+describe("NLM's placeholder title [Not Available]. (#365)", () => {
+  const parseOne = (xml: string) => {
+    const [record] = parseArticleSet(parseArticleSetXml(articleSetXml(xml)));
+    if (!record) throw new Error('no record parsed');
+    return record;
+  };
+  const titled = (title: string) =>
+    NO_TITLE_XML.replace('<ArticleTitle>[Not Available].</ArticleTitle>', title);
+
+  it('takes the original title in its place (PMID 41973606)', () => {
+    const german =
+      'Mykotoxine – Bestimmung von Aflatoxinen, Ochratoxin A, freiem Ochratoxin α, Gliotoxin, Citrinin und Dihydrocitrinon in Urin mittels LC-MS/MS: Biomonitoring-Methode.';
+    const record = parseOne(NO_ENGLISH_TITLE_XML);
+    expect(record.title?.replaceAll('\u00a0', ' ')).toBe(german);
+    expect(record.vernacularTitle).toBe(record.title);
+  });
+
+  it.each([
+    ['40453171', NO_TITLE_XML],
+    ['43219293', NO_TITLE_NO_AUTHOR_XML],
+  ])('has no title key when the record gives no original title either (PMID %s)', (pmid, xml) => {
+    const record = parseOne(xml);
+    expect(record.pmid).toBe(pmid);
+    expect(record).not.toHaveProperty('title');
+    expect(record).not.toHaveProperty('vernacularTitle');
+  });
+
+  it.each([
+    ['an empty title', '<ArticleTitle></ArticleTitle>'],
+    ['no ArticleTitle', ''],
+  ])('has no title key on a record with %s', (_what, title) => {
+    expect(parseOne(titled(title))).not.toHaveProperty('title');
+  });
+
+  it.each([
+    'Not Available in Your Country.',
+    'Not Available.',
+    '[Not Available in English].',
+    '[Data not available].',
+  ])('keeps the title %s', (title) => {
+    expect(parseOne(titled(`<ArticleTitle>${title}</ArticleTitle>`)).title).toBe(title);
+  });
+
+  it('keeps a translated title beside the original one (PMID 7900346)', () => {
+    const record = parseOne(SEASON_WITHOUT_VOLUME_XML);
+    expect(record.title).toBe("[Military physician and scientist Iakym Charukivs'kyĭ].");
+    expect(record.vernacularTitle).toBe("Viĭs'kovyĭ likar i vchenyĭ Iakym Charukivs'kyĭ.");
+  });
+});
+
+describe('the Season of a journal date', () => {
+  const dateOf = (xml: string) =>
+    parseArticleSet(parseArticleSetXml(articleSetXml(xml)))[0]?.journalInfo?.publicationDate;
+
+  it.each([
+    ['7900346', SEASON_WITHOUT_VOLUME_XML, '1994'],
+    ['41777223', SEASON_XML, '2025'],
+  ])('keeps the month range of PMID %s', (_pmid, xml, year) => {
+    expect(dateOf(xml)).toStrictEqual({ year, season: 'Jul-Aug' });
+  });
+
+  it.each(['Winter', 'Fall', 'Oct-Dec'])('keeps %s as PubMed writes it', (season) => {
+    expect(dateOf(SEASON_XML.replace('Jul-Aug', season))).toStrictEqual({ year: '2025', season });
+  });
+
+  it('has no season key when the date has a month, a year alone, an empty Season, or a MedlineDate', () => {
+    const dated = (inner: string) =>
+      dateOf(SEASON_XML.replace('<Year>2025</Year><Season>Jul-Aug</Season>', inner));
+    expect(dateOf(JOURNAL_ARTICLE_XML)).toStrictEqual({ year: '2026', month: 'Jul' });
+    expect(dated('<Year>2025</Year>')).toStrictEqual({ year: '2025' });
+    expect(dated('<Year>2025</Year><Season></Season>')).toStrictEqual({ year: '2025' });
+    expect(dated('<MedlineDate>2025 Jul-Aug</MedlineDate>')).toStrictEqual({
+      year: '2025',
+      medlineDate: '2025 Jul-Aug',
+    });
+  });
+});
+
+// ─── Abstracts beside the main one (#367) ────────────────────────────────────
+
+describe('otherAbstracts from OtherAbstract (#367)', () => {
+  const parseOne = (xml: string) => {
+    const [record] = parseArticleSet(parseArticleSetXml(articleSetXml(xml)));
+    if (!record) throw new Error('no record parsed');
+    return record;
+  };
+  /** PMID 39882688 with `other` in place of its one `OtherAbstract`. */
+  const withOther = (other: string) =>
+    parseOne(PLAIN_LANGUAGE_SUMMARY_XML.replace(/<OtherAbstract .*<\/OtherAbstract>/s, other));
+
+  it.each([
+    [
+      '39882688',
+      PLAIN_LANGUAGE_SUMMARY_XML,
+      [['plain-language-summary', 'eng', 1672, 'What is this summary about? This is a plain']],
+    ],
+    [
+      '41973606',
+      GERMAN_LABEL_ENGLISH_TEXT_XML,
+      [['Publisher', 'ger', 1643, 'The working group “Analyses in Biological M']],
+    ],
+    [
+      '12295847',
+      PIP_ABSTRACT_XML,
+      [['PIP', 'eng', 1303, 'In old age, muscle mass is lost, while fat']],
+    ],
+  ])('returns the only abstract of PMID %s, which has no abstractText', (pmid, xml, wanted) => {
+    const record = parseOne(xml);
+    expect(record.pmid).toBe(pmid);
+    expect(record).not.toHaveProperty('abstractText');
+    expect(
+      record.otherAbstracts?.map((other, i) => [
+        other.type,
+        other.language,
+        other.text.length,
+        other.text.slice(0, String(wanted[i]?.[3]).length),
+      ]),
+    ).toStrictEqual(wanted);
+  });
+
+  it("returns five languages in PubMed's order, sections labelled as in abstractText (PMID 41180283)", () => {
+    const { abstractText, otherAbstracts = [] } = parseOne(FIVE_LANGUAGES_XML);
+    expect(abstractText).toMatch(/^OBJECTIVE: To evaluate the quality of global headache/);
+    expect(
+      otherAbstracts.map(({ type, language, text }) => [type, language, text.length]),
+    ).toStrictEqual([
+      ['Publisher', 'fre', 2560],
+      ['Publisher', 'spa', 2210],
+      ['Publisher', 'ara', 1756],
+      ['Publisher', 'chi', 673],
+      ['Publisher', 'rus', 2593],
+    ]);
+    const openings = otherAbstracts.map(({ text }) =>
+      text.split('\n\n').map((section) => section.slice(0, 22)),
+    );
+    expect(openings).toStrictEqual([
+      [
+        'OBJECTIF: Évaluer la q',
+        'MÉTHODES: Nous avons e',
+        'RÉSULTATS: Sur les 25\u00a0',
+        'CONCLUSION: Les lignes',
+      ],
+      [
+        'OBJETIVO: Evaluar la c',
+        'MÉTODOS: Se realizó un',
+        'RESULTADOS: De las 25\u00a0',
+        'CONCLUSIÓN: Las guías ',
+      ],
+      ['الغرض تقييم جودة المبا'],
+      [
+        '目的: 评估关于将针灸作为偏头痛治疗方案建议',
+        '方法: 我们搜索了 31 个电子数据库和 1',
+        '结果: 我们观察到 25 个被分析的指南中，',
+        '结论: 当前全球性头痛治疗指南中关于将针灸作',
+      ],
+      [
+        'ЦЕЛЬ: Оценить качество',
+        'МЕТОДЫ: Авторы провели',
+        'РЕЗУЛЬТАТЫ: По наблюде',
+        'ВЫВОД: Современные меж',
+      ],
+    ]);
+    // `CopyrightInformation`, on every entry here, is no part of an abstract.
+    expect(JSON.stringify(otherAbstracts)).not.toContain('licensee World Health Organization');
+  });
+
+  it('keeps both of two near-identical entries, and the main abstract (PMID 39028172)', () => {
+    const { abstractText, otherAbstracts } = parseOne(NEAR_DUPLICATE_ABSTRACTS_XML);
+    expect(abstractText).toMatch(/^Methylenetetrahydrofolate reductase \(MTHFR\) enzyme is one/);
+    expect(otherAbstracts?.map((o) => [o.type, o.language, o.text.length])).toStrictEqual([
+      ['Publisher', 'fre', 707],
+      ['Publisher', 'fre', 701],
+    ]);
+    expect(otherAbstracts?.[0]?.text).toBe(`Résumé${otherAbstracts?.[1]?.text}`);
+  });
+
+  it('flattens markup and decodes one residual entity layer, as in abstractText', () => {
+    expect(parseOne(GERMAN_LABEL_ENGLISH_TEXT_XML).otherAbstracts?.[0]?.text).toContain(
+      '1.0\u00a0μg/l for OTα, 1.5\u00a0μg/l for GT',
+    );
+    expect(
+      withOther(
+        '<OtherAbstract Type="Publisher" Language="fre"><AbstractText Label="BUT &amp; M&#xc9;THODE">&amp;lt;b&amp;gt;R&amp;amp;D&amp;lt;/b&amp;gt; &#xe0; 1,73 m<sup>2</sup>, p &amp;lt; 0,05</AbstractText></OtherAbstract>',
+      ).otherAbstracts,
+    ).toStrictEqual([
+      { type: 'Publisher', language: 'fre', text: 'BUT & MÉTHODE: R&D à 1,73 m², p < 0,05' },
+    ]);
+  });
+
+  it.each([
+    ['an empty label', '<AbstractText Label="">Texte.</AbstractText>'],
+    ['a blank label', '<AbstractText Label=" ">Texte.</AbstractText>'],
+    [
+      'an empty section beside it',
+      '<AbstractText Label="BUT"/><AbstractText>Texte.</AbstractText>',
+    ],
+  ])('writes no label for %s', (_what, sections) => {
+    expect(
+      withOther(`<OtherAbstract Type="Publisher" Language="fre">${sections}</OtherAbstract>`)
+        .otherAbstracts,
+    ).toStrictEqual([{ type: 'Publisher', language: 'fre', text: 'Texte.' }]);
+  });
+
+  it('leaves out an entry with no text and keeps the others', () => {
+    const empty =
+      '<OtherAbstract Type="Publisher" Language="spa"><AbstractText Label="OBJETIVO"></AbstractText><CopyrightInformation>(c) 2025</CopyrightInformation></OtherAbstract>';
+    const full =
+      '<OtherAbstract Type="Publisher" Language="fre"><AbstractText>Texte.</AbstractText></OtherAbstract>';
+    expect(withOther(`${empty}${full}`).otherAbstracts).toStrictEqual([
+      { type: 'Publisher', language: 'fre', text: 'Texte.' },
+    ]);
+    expect(withOther(empty)).not.toHaveProperty('otherAbstracts');
+  });
+
+  it('has no language key for an entry PubMed gives none, and passes an unlisted type through', () => {
+    expect(
+      withOther(
+        '<OtherAbstract Type="graphical-summary"><AbstractText>Texte.</AbstractText></OtherAbstract>',
+      ).otherAbstracts,
+    ).toStrictEqual([{ type: 'graphical-summary', text: 'Texte.' }]);
+  });
+
+  it.each([
+    ['a journal article', JOURNAL_ARTICLE_XML],
+    ['a Bookshelf chapter', GENEREVIEWS_CHAPTER_XML],
+    ['a whole book', ADA_WHOLE_BOOK_XML],
+  ])('has no otherAbstracts key on %s without the element', (_what, xml) => {
+    expect(parseOne(xml)).not.toHaveProperty('otherAbstracts');
+  });
+});
+
+// ─── Conflict-of-interest statement and supplementary concepts (#368) ────────
+
+describe('coiStatement and supplementaryConcepts (#368)', () => {
+  const parseOne = (xml: string, options?: Parameters<typeof parseArticleSet>[1]) => {
+    const [record] = parseArticleSet(parseArticleSetXml(articleSetXml(xml)), options);
+    if (!record) throw new Error('no record parsed');
+    return record;
+  };
+  /** PMID 43176013 with `statement` as its `CoiStatement`'s inner XML. */
+  const stated = (statement: string) =>
+    parseOne(
+      PROTOCOL_CONCEPT_XML.replace(
+        '<CoiStatement>The authors declare no conflicts of interest.</CoiStatement>',
+        `<CoiStatement>${statement}</CoiStatement>`,
+      ),
+    );
+
+  it('returns the statement and a lone concept (PMID 43176013)', () => {
+    const record = parseOne(PROTOCOL_CONCEPT_XML);
+    expect(record.coiStatement).toBe('The authors declare no conflicts of interest.');
+    expect(record.supplementaryConcepts).toStrictEqual([
+      { name: 'IFL protocol', type: 'Protocol', ui: 'C480833' },
+    ]);
+    // It is in neither list the record already returned.
+    expect(JSON.stringify([record.meshTerms, record.chemicals])).not.toContain('IFL protocol');
+    expect([record.meshTerms?.length, record.chemicals?.length]).toStrictEqual([17, 7]);
+  });
+
+  it('reads the concepts under includeMesh only, and the statement always', () => {
+    const record = parseOne(PROTOCOL_CONCEPT_XML, { includeMesh: false });
+    expect(record).not.toHaveProperty('supplementaryConcepts');
+    expect(record.coiStatement).toBe('The authors declare no conflicts of interest.');
+  });
+
+  it("lists two concepts in PubMed's order (PMID 43094293)", () => {
+    expect(parseOne(TWO_CONCEPTS_XML).supplementaryConcepts).toStrictEqual([
+      { name: 'COVID-19 breakthrough infections', type: 'Disease', ui: 'C000718127' },
+      { name: 'SARS-CoV-2 variants', type: 'Organism', ui: 'C000711908' },
+    ]);
+  });
+
+  it('passes a concept type the DTD does not list through', () => {
+    expect(
+      parseOne(PROTOCOL_CONCEPT_XML.replace('Type="Protocol"', 'Type="Device"'))
+        .supplementaryConcepts,
+    ).toStrictEqual([{ name: 'IFL protocol', type: 'Device', ui: 'C480833' }]);
+  });
+
+  it('keeps the paragraphs of a per-author statement (PMID 27099817)', () => {
+    expect(parseOne(PER_AUTHOR_STATEMENT_XML).coiStatement).toBe(
+      [
+        'Disclosures Bradley S. Duhon, Paid consultant: SI-BONE; Research grant: SI-BONE',
+        'Daniel J. Cher, Employee: SI-BONE',
+        'Kathryn D. Wine, Employee: SI-BONE',
+        'Don A. Kovalsky, Research grant: SI-BONE',
+        'Harry Lockstadt, Paid consultant: SI-BONE; Research grant: SI-BONE',
+      ].join('\n\n'),
+    );
+  });
+
+  it('decodes one residual entity layer and strips double-encoded tags (PMIDs 43170897, 42904774)', () => {
+    expect(parseOne(ENCODED_APOSTROPHE_STATEMENT_XML).coiStatement).toContain(
+      "approved by the U.S. Department of Veterans Affairs' Central Institutional Review Board.",
+    );
+    expect(parseOne(ENCODED_TAG_STATEMENT_XML).coiStatement).toBe(
+      'KJ, PD, MS, SR, AB, MS, TA No competing interests declared, TB Editor-in-Chief, eLife',
+    );
+  });
+
+  it.each([
+    ['a single line break', 'A.B., paid by X.\nC.D., none.', 'A.B., paid by X.\nC.D., none.'],
+    ['a line separator', 'A.B., paid.&#x2028;C.D., none.', 'A.B., paid.\u2028C.D., none.'],
+    ['a line break before the text', '\n<b>Conflicts</b>\n. None.', 'Conflicts\n. None.'],
+    ['a one-word statement', 'None', 'None'],
+  ])('reads %s as written', (_what, statement, wanted) => {
+    expect(stated(statement).coiStatement).toBe(wanted);
+  });
+
+  it('has neither key on a record without the elements (PMID 33395387), nor for an empty one', () => {
+    const record = parseOne(NO_STATEMENT_XML);
+    expect(record.meshTerms).toHaveLength(18);
+    expect(record).not.toHaveProperty('coiStatement');
+    expect(record).not.toHaveProperty('supplementaryConcepts');
+    expect(stated('')).not.toHaveProperty('coiStatement');
+    expect(stated(' \n ')).not.toHaveProperty('coiStatement');
+  });
+
+  it('has neither key on a Bookshelf record', () => {
+    for (const xml of [GENEREVIEWS_CHAPTER_XML, ADA_WHOLE_BOOK_XML]) {
+      expect(parseOne(xml)).not.toHaveProperty('coiStatement');
+      expect(parseOne(xml)).not.toHaveProperty('supplementaryConcepts');
+    }
   });
 });
 

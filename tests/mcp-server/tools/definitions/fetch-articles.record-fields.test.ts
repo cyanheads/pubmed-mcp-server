@@ -1,10 +1,13 @@
 /**
  * @fileoverview `pubmed_fetch_articles` and `pubmed_format_citations` on record fields,
  * through the contract boundary on both surfaces: a collective author's own affiliation
- * (#212) and its investigators (#216), journal fields the record does not carry (#213), a
- * grant with no `GrantID` (#214), databank accessions (#257), the linking ISSN (#253),
- * text NCBI double-encodes (#255), substances, languages, and the original-language
- * title (#295), and the record's indexing and publication status (#327). The EFetch body
+ * (#212) and its investigators (#216), journal fields the record does not carry (#213), an
+ * issue with no volume (#366), a journal date's month range, NLM's placeholder title
+ * (#365), a grant with no `GrantID` (#214), databank accessions (#257), the linking ISSN
+ * (#253), text NCBI double-encodes (#255), substances, languages, and the original-language
+ * title (#295), the record's indexing and publication status (#327), abstracts beside the
+ * main one (#367), and the conflict-of-interest statement and supplementary concepts
+ * (#368). The EFetch body
  * runs through the production response handler and article parser; only the NCBI service
  * call is replaced.
  * @module tests/mcp-server/tools/definitions/fetch-articles.record-fields.test
@@ -21,13 +24,33 @@ import {
   parseArticleSetXml,
 } from '../../../services/ncbi/parsing/_book-fixtures.js';
 import {
+  NO_STATEMENT_XML,
+  PER_AUTHOR_STATEMENT_XML,
+  PROTOCOL_CONCEPT_XML,
+  TWO_CONCEPTS_XML,
+} from '../../../services/ncbi/parsing/_coi-suppl-mesh-fixtures.js';
+import {
   APOS_TITLE_XML,
   ENCODED_TAGS_ABSTRACT_XML,
   R_AND_D_ABSTRACT_XML,
   R_AND_D_AFFILIATION_XML,
   R_AND_D_KEYWORD_XML,
 } from '../../../services/ncbi/parsing/_entity-fixtures.js';
+import {
+  FIVE_LANGUAGES_XML,
+  NEAR_DUPLICATE_ABSTRACTS_XML,
+  PLAIN_LANGUAGE_SUMMARY_XML,
+} from '../../../services/ncbi/parsing/_other-abstract-fixtures.js';
 import { AHEAD_OF_PRINT_XML, withStatus } from '../../../services/ncbi/parsing/_status-fixtures.js';
+import {
+  ISSUE_WITHOUT_VOLUME_XML,
+  NO_ENGLISH_TITLE_XML,
+  NO_TITLE_NO_AUTHOR_XML,
+  NO_TITLE_XML,
+  NOT_AVAILABLE_IN_YOUR_COUNTRY_XML,
+  SEASON_WITHOUT_VOLUME_XML,
+  SEASON_XML,
+} from '../../../services/ncbi/parsing/_title-date-fixtures.js';
 
 const mockEFetch = vi.fn();
 vi.mock('@/services/ncbi/ncbi-service.js', () => ({
@@ -237,6 +260,163 @@ describe('journal fields the record does not carry (#213)', () => {
     expect(text).toContain('Journal of Examples. 2020.');
     expect(citations.ris).toContain('JF  - Journal of Examples\n');
     expect(citations.ris).not.toContain('JO  -');
+  });
+});
+
+/** The rendered `**Journal:**` line. */
+const journalLine = (text: string) =>
+  text.split('\n').find((line) => line.startsWith('**Journal:**'));
+
+describe('the journal line of a record with an issue and no volume (#366)', () => {
+  it('prints the issue where the volume and issue go (PMID 43171153)', async () => {
+    stage(ISSUE_WITHOUT_VOLUME_XML);
+    const { article, text } = await fetchArticles('43171153');
+    expect(article.journalInfo).toStrictEqual({
+      title: 'NCHS data brief',
+      isoAbbreviation: 'NCHS Data Brief',
+      eIssn: '1941-4935',
+      issue: '577',
+      publicationDate: { year: '2026', month: 'Dec' },
+    });
+    expect(journalLine(text)).toBe(
+      '**Journal:** NCHS data brief, (NCHS Data Brief), 2026 Dec, (577), eISSN 1941-4935',
+    );
+  });
+
+  it('prints it on an ahead-of-print record too', async () => {
+    stage(
+      AHEAD_OF_PRINT_XML.replace(
+        '<JournalIssue CitedMedium="Internet">',
+        '<JournalIssue CitedMedium="Internet"><Issue>4</Issue>',
+      ),
+    );
+    const { article, text } = await fetchArticles('43055705');
+    expect(article.journalInfo).toMatchObject({ issue: '4' });
+    expect(article.journalInfo).not.toHaveProperty('volume');
+    expect(journalLine(text)).toContain('**Journal:** JACC. Case reports, ');
+    expect(journalLine(text)).toContain(', 2026 Nov 12, (4), ');
+  });
+
+  it('adds nothing for a record with neither (PMID 43055705)', async () => {
+    stage(AHEAD_OF_PRINT_XML);
+    const { text } = await fetchArticles('43055705');
+    expect(journalLine(text)).toContain(', 2026 Nov 12, 111214');
+  });
+
+  it('reads back an issue that looks like Markdown', async () => {
+    stage(ISSUE_WITHOUT_VOLUME_XML.replace('<Issue>577</Issue>', '<Issue>*Suppl* [3](x)</Issue>'));
+    const { article, text } = await fetchArticles('43171153');
+    expect(article.journalInfo).toMatchObject({ issue: '*Suppl* [3](x)' });
+    expect(readCommonMark(text)).toContain('2026 Dec, (*Suppl* [3](x)), eISSN 1941-4935');
+  });
+});
+
+describe('the month range or season of a journal date', () => {
+  it('returns it on both surfaces, beside an issue and no volume (PMID 7900346)', async () => {
+    stage(SEASON_WITHOUT_VOLUME_XML);
+    const { article, text } = await fetchArticles('7900346');
+    expect(article.journalInfo).toMatchObject({
+      issue: '7-8',
+      publicationDate: { year: '1994', season: 'Jul-Aug' },
+    });
+    expect(journalLine(text)).toBe(
+      "**Journal:** Likars'ka sprava, (Lik Sprava), 1994 Jul-Aug, (7-8), 155-8, ISSN 1019-5297",
+    );
+  });
+
+  it('prints it before a volume and issue (PMID 41777223)', async () => {
+    stage(SEASON_XML);
+    const { article, text } = await fetchArticles('41777223');
+    expect(article.journalInfo?.publicationDate).toStrictEqual({ year: '2025', season: 'Jul-Aug' });
+    expect(journalLine(text)).toBe(
+      '**Journal:** Epidemiologia e prevenzione, (Epidemiol Prev), 2025 Jul-Aug, **49**(4), 247-248, ISSN 1120-9763',
+    );
+  });
+
+  it('prints the same range the same way when PubMed writes it as a MedlineDate', async () => {
+    stage(
+      SEASON_XML.replace(
+        '<Year>2025</Year><Season>Jul-Aug</Season>',
+        '<MedlineDate>2025 Jul-Aug</MedlineDate>',
+      ),
+    );
+    const { article, text } = await fetchArticles('41777223');
+    expect(article.journalInfo?.publicationDate).toStrictEqual({
+      year: '2025',
+      medlineDate: '2025 Jul-Aug',
+    });
+    expect(journalLine(text)).toContain(', 2025 Jul-Aug, **49**(4), ');
+  });
+
+  it('leaves the season out of every citation style, which print the year (PMID 7900346)', async () => {
+    stage(SEASON_WITHOUT_VOLUME_XML);
+    const result = await runToolContract(formatCitationsTool, {
+      pmids: ['7900346'],
+      format: ['apa', 'mla', 'bibtex', 'ris', 'vancouver'],
+    });
+    const [entry] = (
+      result.structuredContent as { citations: { citations: Record<string, string> }[] }
+    ).citations;
+    const styles = Object.entries(entry?.citations ?? {});
+    expect(styles).toHaveLength(5);
+    for (const [style, citation] of styles) {
+      expect(citation, style).toContain('1994');
+      expect(citation, style).not.toContain('Aug');
+    }
+  });
+});
+
+describe("a record titled with NLM's placeholder (#365)", () => {
+  interface TitledOut extends ArticleOut {
+    title?: string;
+    vernacularTitle?: string;
+  }
+  const headingAndNext = (text: string) => {
+    const lines = text.split('\n');
+    const at = lines.findIndex((line) => line.startsWith('### '));
+    return lines.slice(at, at + 2);
+  };
+
+  it('returns the original title as the title and heading, printed once (PMID 41973606)', async () => {
+    stage(NO_ENGLISH_TITLE_XML);
+    const { article, text } = await fetchArticles('41973606');
+    const { title, vernacularTitle } = article as TitledOut;
+    const german =
+      'Mykotoxine – Bestimmung von Aflatoxinen, Ochratoxin A, freiem Ochratoxin α, Gliotoxin, Citrinin und Dihydrocitrinon in Urin mittels LC-MS/MS: Biomonitoring-Methode.';
+    expect(title?.replaceAll('\u00a0', ' ')).toBe(german);
+    expect(vernacularTitle).toBe(title);
+    expect(headingAndNext(text)[0]?.replaceAll('\u00a0', ' ')).toBe(`### ${german}`);
+    expect(text).not.toContain('Original Title');
+    expect(text).not.toContain('Not Available');
+  });
+
+  it.each([
+    ['40453171', NO_TITLE_XML],
+    ['43219293', NO_TITLE_NO_AUTHOR_XML],
+  ])('heads PMID %s with its PMID when it has no original title', async (pmid, xml) => {
+    stage(xml);
+    const { article, text } = await fetchArticles(pmid);
+    expect(article).not.toHaveProperty('title');
+    expect(article).not.toHaveProperty('vernacularTitle');
+    expect(headingAndNext(text)[0]).toBe(`### ${pmid}`);
+    expect(text).not.toContain('Original Title');
+    expect(text).not.toContain('Not Available');
+  });
+
+  it('keeps an article titled Not Available in Your Country. (PMID 42867384)', async () => {
+    stage(NOT_AVAILABLE_IN_YOUR_COUNTRY_XML);
+    const { article, text } = await fetchArticles('42867384');
+    expect((article as TitledOut).title).toBe('Not Available in Your Country.');
+    expect(headingAndNext(text)[0]).toBe('### Not Available in Your Country.');
+  });
+
+  it('keeps the original title under a translated heading (PMID 7900346)', async () => {
+    stage(SEASON_WITHOUT_VOLUME_XML);
+    const { text } = await fetchArticles('7900346');
+    expect(headingAndNext(text)).toStrictEqual([
+      "### \\[Military physician and scientist Iakym Charukivs'kyĭ\\].",
+      "**Original Title:** Viĭs'kovyĭ likar i vchenyĭ Iakym Charukivs'kyĭ.",
+    ]);
   });
 });
 
@@ -690,6 +870,291 @@ describe('substances, languages and the original-language title (#295)', () => {
     expect(read).toContain('# 2,4-D [D000002]');
     // The record's own headings are h2, h3 and h4, and its only links its URLs.
     expect(read).not.toMatch(/⟨em⟩|⟨a href=y⟩|⟨heading_open h1⟩/);
+  });
+});
+
+describe('abstracts beside the main one (#367)', () => {
+  interface AbstractsOut extends ArticleOut {
+    abstractText?: string;
+    otherAbstracts?: { language?: string; text: string; type: string }[];
+  }
+
+  /** PMID 39882688 with `other` in place of its one `OtherAbstract`. */
+  const withOther = (other: string) =>
+    PLAIN_LANGUAGE_SUMMARY_XML.replace(/<OtherAbstract .*<\/OtherAbstract>/s, other);
+
+  /** Every `####` section of `text` as `[heading, body]`, in order. */
+  const sectionsOf = (text: string) =>
+    text
+      .split(/^#### /m)
+      .slice(1)
+      .map((section) => {
+        const end = section.indexOf('\n');
+        return [section.slice(0, end), section.slice(end + 1).trimEnd()];
+      });
+
+  it('returns a plain-language summary where there is no abstract, on both surfaces (PMID 39882688)', async () => {
+    stage(PLAIN_LANGUAGE_SUMMARY_XML);
+    const { article, text } = await fetchArticles('39882688');
+    const out = article as AbstractsOut;
+    expect(out).not.toHaveProperty('abstractText');
+    expect(out.otherAbstracts).toHaveLength(1);
+    const [summary] = out.otherAbstracts ?? [];
+    expect([summary?.type, summary?.language]).toStrictEqual(['plain-language-summary', 'eng']);
+    expect(summary?.text).toMatch(
+      /^What is this summary about\? This is a plain language summary of a clinical research study\./,
+    );
+    expect(summary?.text).toMatch(/approved for use in Japanese people with NSCLC\.$/);
+
+    expect(sectionsOf(text)).toStrictEqual([
+      ['Other Abstract (plain-language-summary, eng)', summary?.text],
+    ]);
+  });
+
+  it("renders each language under its own heading after the abstract, in PubMed's order (PMID 41180283)", async () => {
+    stage(FIVE_LANGUAGES_XML);
+    const { article, text } = await fetchArticles('41180283', { includeGrants: false });
+    const out = article as AbstractsOut;
+    const sections = sectionsOf(text);
+    expect(sections.map(([heading]) => heading)).toStrictEqual([
+      'Abstract',
+      'Other Abstract (Publisher, fre)',
+      'Other Abstract (Publisher, spa)',
+      'Other Abstract (Publisher, ara)',
+      'Other Abstract (Publisher, chi)',
+      'Other Abstract (Publisher, rus)',
+    ]);
+    // No character of these texts needs an escape, so each body is the value itself.
+    expect(sections.map(([, body]) => body)).toStrictEqual([
+      out.abstractText,
+      ...(out.otherAbstracts?.map((o) => o.text) ?? []),
+    ]);
+    expect(text).toMatch(
+      /#### Other Abstract \(Publisher, fre\)\nOBJECTIF: Évaluer la qualité [^\n]+\n\nMÉTHODES: Nous avons effectué /,
+    );
+
+    // Arabic and Chinese read back whole, each labelled section its own paragraph.
+    const read = readCommonMark(text);
+    expect(read).toContain('الغرض تقييم جودة المبادئ التوجيهية العالمية المتعلقة بالصداع');
+    expect(read).toContain('的质量。.\n\n方法: 我们搜索了 31 个电子数据库和 15 个指南资源库');
+    expect(read).not.toMatch(/⟨em⟩|⟨code|⟨ul|⟨ol/);
+  });
+
+  it('returns both of two near-identical entries (PMID 39028172)', async () => {
+    stage(NEAR_DUPLICATE_ABSTRACTS_XML);
+    const { article, text } = await fetchArticles('39028172');
+    const entries = (article as AbstractsOut).otherAbstracts ?? [];
+    expect(entries.map((o) => o.text.slice(0, 14))).toStrictEqual([
+      'RésuméL’enzyme',
+      'L’enzyme méthy',
+    ]);
+    expect(
+      sectionsOf(text).filter(([heading]) => heading === 'Other Abstract (Publisher, fre)'),
+    ).toHaveLength(2);
+  });
+
+  it('names no language in the heading of an entry PubMed gives none', async () => {
+    stage(
+      withOther(
+        '<OtherAbstract Type="Publisher"><AbstractText>Texte.</AbstractText></OtherAbstract>',
+      ),
+    );
+    const { article, text } = await fetchArticles('39882688');
+    expect((article as AbstractsOut).otherAbstracts).toStrictEqual([
+      { type: 'Publisher', text: 'Texte.' },
+    ]);
+    expect(sectionsOf(text)).toStrictEqual([['Other Abstract (Publisher)', 'Texte.']]);
+  });
+
+  it('renders a type, language and text that read as Markdown back as written', async () => {
+    stage(
+      withOther(
+        '<OtherAbstract Type="*PIP*" Language="[x](y)"><AbstractText># But&#xa;- *Aedes* et _Culex_, [x](y)</AbstractText><AbstractText Label="1.">&amp;lt;CD20&amp;gt; &amp;amp;amp; suite</AbstractText></OtherAbstract>',
+      ),
+    );
+    const { article, text } = await fetchArticles('39882688');
+    expect((article as AbstractsOut).otherAbstracts).toStrictEqual([
+      {
+        type: '*PIP*',
+        language: '[x](y)',
+        text: '# But\n- *Aedes* et _Culex_, [x](y)\n\n1.: <CD20> &amp; suite',
+      },
+    ]);
+    const read = readCommonMark(text);
+    expect(read).toContain('Other Abstract (*PIP*, [x](y))');
+    expect(read).toContain('# But\n- *Aedes* et _Culex_, [x](y)');
+    expect(read).toContain('1.: <CD20> &amp; suite');
+    expect(read).not.toMatch(/⟨em⟩|⟨a href=y⟩|⟨heading_open h1⟩|⟨li⟩/);
+  });
+
+  it('has neither the field nor a heading for a record without one', async () => {
+    for (const xml of [FULL, GENEREVIEWS_CHAPTER_XML]) {
+      stage(xml);
+      const { article, text } = await fetchArticles('40000002');
+      expect(article).not.toHaveProperty('otherAbstracts');
+      expect(text).not.toContain('Other Abstract');
+    }
+  });
+
+  it('counts the entries in the maxResponseCharacters size of their article', async () => {
+    stage(FIVE_LANGUAGES_XML);
+    const { article } = await fetchArticles('41180283');
+    const { otherAbstracts, ...without } = article as AbstractsOut;
+    expect(otherAbstracts).toHaveLength(5);
+
+    stage(FIVE_LANGUAGES_XML);
+    const result = await runToolContract(fetchArticlesTool, {
+      pmids: ['41180283'],
+      includeGrants: true,
+      maxResponseCharacters: JSON.stringify(without).length,
+    });
+    const structured = result.structuredContent as {
+      articles: unknown[];
+      deferred: { ids: string[]; nextDeferredCharacters: number };
+    };
+    expect(structured.articles).toStrictEqual([]);
+    expect(structured.deferred.ids).toStrictEqual(['41180283']);
+    expect(structured.deferred.nextDeferredCharacters).toBe(JSON.stringify(article).length);
+  });
+
+  it('leaves every citation without them, the RIS AB line included', async () => {
+    stage(PLAIN_LANGUAGE_SUMMARY_XML);
+    const summaryOnly = await cite('39882688');
+    expect(summaryOnly.citations.ris).not.toMatch(/^(?:AB|N2) {2}- /m);
+    expect(summaryOnly.text).not.toContain('What is this summary about?');
+
+    stage(FIVE_LANGUAGES_XML);
+    const { citations, text } = await cite('41180283');
+    expect(citations.ris?.match(/^(?:AB|N2) {2}- [^:]+: \w+ \w+/gm)).toStrictEqual([
+      'AB  - OBJECTIVE: To evaluate',
+    ]);
+    expect(text).not.toContain('OBJECTIF');
+  });
+});
+
+describe('the conflict-of-interest statement and supplementary concepts (#368)', () => {
+  interface StatedOut extends ArticleOut {
+    coiStatement?: string;
+    meshTerms?: unknown[];
+    supplementaryConcepts?: { name: string; type: string; ui: string }[];
+  }
+
+  const HEADING = '#### Conflict of Interest Statement';
+
+  it('returns both on both surfaces, the concept with the MeSH indexing (PMID 43176013)', async () => {
+    stage(PROTOCOL_CONCEPT_XML);
+    const { article, text } = await fetchArticles('43176013');
+    const out = article as StatedOut;
+    expect(out.coiStatement).toBe('The authors declare no conflicts of interest.');
+    expect(out.supplementaryConcepts).toStrictEqual([
+      { name: 'IFL protocol', type: 'Protocol', ui: 'C480833' },
+    ]);
+    expect(text).toContain(
+      '\n#### Supplementary Concepts\nFind other records listing a concept with `pubmed_search_articles` for `"<name>"[nm]`.\n- IFL protocol [C480833] — Type: Protocol\n',
+    );
+    expect(text).toMatch(
+      new RegExp(`\\n${HEADING}\\nThe authors declare no conflicts of interest\\.$`),
+    );
+    expect(text.match(/^#### .*/gm)).toStrictEqual([
+      '#### MeSH Terms',
+      '#### Supplementary Concepts',
+      '#### Substances',
+      '#### Grants',
+      HEADING,
+    ]);
+  });
+
+  it('returns the statement only under includeMesh: false', async () => {
+    stage(PROTOCOL_CONCEPT_XML);
+    const { article, text } = await fetchArticles('43176013', { includeMesh: false });
+    expect(article).not.toHaveProperty('supplementaryConcepts');
+    expect(text).not.toContain('Supplementary Concepts');
+    expect((article as StatedOut).coiStatement).toBe(
+      'The authors declare no conflicts of interest.',
+    );
+    expect(text).toContain(`${HEADING}\nThe authors declare no conflicts of interest.`);
+  });
+
+  it("lists two concepts in PubMed's order (PMID 43094293)", async () => {
+    stage(TWO_CONCEPTS_XML);
+    const { text } = await fetchArticles('43094293');
+    expect(text).toContain(
+      '\n- COVID-19 breakthrough infections [C000718127] — Type: Disease\n- SARS-CoV-2 variants [C000711908] — Type: Organism\n',
+    );
+  });
+
+  it('keeps the blank lines between the authors of a statement (PMID 27099817)', async () => {
+    stage(PER_AUTHOR_STATEMENT_XML);
+    const { article, text } = await fetchArticles('27099817');
+    const statement = (article as StatedOut).coiStatement ?? '';
+    expect(statement.split('\n\n').map((line) => line.split(',')[0])).toStrictEqual([
+      'Disclosures Bradley S. Duhon',
+      'Daniel J. Cher',
+      'Kathryn D. Wine',
+      'Don A. Kovalsky',
+      'Harry Lockstadt',
+    ]);
+    expect(text.endsWith(`\n${HEADING}\n${statement}`)).toBe(true);
+    expect(readCommonMark(text)).toContain(
+      'Daniel J. Cher, Employee: SI-BONE\n\nKathryn D. Wine, Employee: SI-BONE\n\nDon A. Kovalsky',
+    );
+  });
+
+  it('has neither field, and neither heading, for a record without them (PMID 33395387)', async () => {
+    stage(NO_STATEMENT_XML);
+    const { article, text } = await fetchArticles('33395387');
+    expect((article as StatedOut).meshTerms).toHaveLength(18);
+    expect(article).not.toHaveProperty('coiStatement');
+    expect(article).not.toHaveProperty('supplementaryConcepts');
+    expect(text).not.toMatch(/Conflict of Interest|Supplementary Concepts/);
+  });
+
+  it('renders a statement and a concept that read as Markdown back as written', async () => {
+    stage(
+      PROTOCOL_CONCEPT_XML.replace('>IFL protocol<', '># *IFL* [x](y)<')
+        .replace('Type="Protocol" UI="C480833"', 'Type="_Protocol_" UI="C48*0833"')
+        .replace(
+          '<CoiStatement>The authors declare no conflicts of interest.</CoiStatement>',
+          '<CoiStatement># A.B.&#xa;- *paid* by &lt;X&gt; [x](y)&#xa;&#xa;1. C.D. &amp;amp;lt; none</CoiStatement>',
+        ),
+    );
+    const { article, text } = await fetchArticles('43176013');
+    const out = article as StatedOut;
+    expect(out.supplementaryConcepts).toStrictEqual([
+      { name: '# *IFL* [x](y)', type: '_Protocol_', ui: 'C48*0833' },
+    ]);
+    expect(out.coiStatement).toBe('# A.B.\n- *paid* by <X> [x](y)\n\n1. C.D. &lt; none');
+    const read = readCommonMark(text);
+    expect(read).toContain('# *IFL* [x](y) [C48*0833] — Type: _Protocol_');
+    expect(read).toContain('# A.B.\n- *paid* by <X> [x](y)\n\n1. C.D. &lt; none');
+    expect(read).not.toMatch(/⟨em⟩|⟨a href=y⟩|⟨heading_open h1⟩|⟨ordered/);
+  });
+
+  it('counts both in the maxResponseCharacters size of their article', async () => {
+    stage(PROTOCOL_CONCEPT_XML);
+    const { article } = await fetchArticles('43176013');
+    const { coiStatement, supplementaryConcepts, ...without } = article as StatedOut;
+    expect([coiStatement?.length, supplementaryConcepts?.length]).toStrictEqual([45, 1]);
+
+    stage(PROTOCOL_CONCEPT_XML);
+    const result = await runToolContract(fetchArticlesTool, {
+      pmids: ['43176013'],
+      includeGrants: true,
+      maxResponseCharacters: JSON.stringify(without).length,
+    });
+    const structured = result.structuredContent as {
+      articles: unknown[];
+      deferred: { nextDeferredCharacters: number };
+    };
+    expect(structured.articles).toStrictEqual([]);
+    expect(structured.deferred.nextDeferredCharacters).toBe(JSON.stringify(article).length);
+  });
+
+  it('leaves both out of every citation', async () => {
+    stage(PROTOCOL_CONCEPT_XML);
+    const { text } = await cite('43176013');
+    expect(text).toContain('KW  - Colorectal Neoplasms');
+    expect(text).not.toMatch(/conflicts of interest|IFL protocol/);
   });
 });
 

@@ -63,16 +63,18 @@ function isBookRecord(article: ParsedArticle): article is BookRecord {
 
 /**
  * Whether a journal article is published ahead of print with no assigned
- * volume (`PublicationStatus` `aheadofprint`, no `volume`). Any `issue`,
- * `pages`, or non-DOI `elocationId` on such a record is provisional and is
- * omitted across all five citation styles; Bookshelf records and articles
- * already placed in a volume are unaffected. (#332, #341)
+ * volume (`PublicationStatus` `aheadofprint`, and no `volume` or the `0` some
+ * publishers deposit until there is one). Any `volume`, `issue`, `pages`, or
+ * non-DOI `elocationId` on such a record is provisional and is omitted across
+ * all five citation styles; Bookshelf records and articles already placed in a
+ * volume are unaffected, as is a volume `0` under any other status. (#332, #341)
  */
 function isAheadOfPrintWithoutVolume(article: ParsedArticle): boolean {
+  const volume = article.journalInfo?.volume;
   return (
     !isBookRecord(article) &&
     article.publicationStatus === 'aheadofprint' &&
-    !article.journalInfo?.volume
+    (!volume || volume === '0')
   );
 }
 
@@ -923,9 +925,10 @@ function formatApaBook(article: BookRecord): string {
  * ```
  * Title. (Year). *Journal*, *Volume*(Issue), Pages. https://doi.org/DOI
  * ```
- * A record ahead of print (`publicationStatus` `aheadofprint`) with no volume is
- * an advance online publication, cited with no volume, issue, page, or article
- * number; one that carries a volume keeps the pattern above:
+ * An issue with no volume takes the volume's place (`*Journal*, (Issue), Pages.`).
+ * A record ahead of print (`publicationStatus` `aheadofprint`) with no volume, or
+ * volume `0`, is an advance online publication, cited with no volume, issue, page,
+ * or article number; one that carries any other volume keeps the pattern above:
  * ```
  * Authors (Year). Title. *Journal*. Advance online publication. https://doi.org/DOI
  * ```
@@ -971,12 +974,9 @@ export function formatApa(article: ParsedArticle): string {
       // provisional (`1-8`, a DOI suffix) and is not cited. (#332)
       parts.push([...journalPart, '.'], 'Advance online publication.');
     } else {
-      if (journal.volume) {
-        journalPart.push(', ', { italic: journal.volume });
-        if (journal.issue) {
-          journalPart.push(`(${journal.issue})`);
-        }
-      }
+      if (journal.volume) journalPart.push(', ', { italic: journal.volume });
+      // An issue with no volume takes the volume's place: `, (395), 1–8`. (#366)
+      if (journal.issue) journalPart.push(`${journal.volume ? '' : ', '}(${journal.issue})`);
       // APA 7 p. 294-295: an article number takes the page range's place
       const number = articleNumber(journal);
       if (number) {
@@ -1070,10 +1070,10 @@ function formatMlaBook(article: BookRecord): string {
  * ```
  * Last, First, et al. "Title." *Journal*, vol. 12, no. 3, 2024, pp. 45-67. DOI.
  * ```
- * A record ahead of print (`publicationStatus` `aheadofprint`) with no volume
- * omits provisional issue, pages, and article number (`*Journal*, Year.` before
- * any DOI; MLA 9 has no advance-online label). A Bookshelf record routes to
- * {@link formatMlaBook}.
+ * A record ahead of print (`publicationStatus` `aheadofprint`) with no volume, or
+ * volume `0`, omits provisional volume, issue, pages, and article number
+ * (`*Journal*, Year.` before any DOI; MLA 9 has no advance-online label). A
+ * Bookshelf record routes to {@link formatMlaBook}.
  */
 export function formatMla(article: ParsedArticle): string {
   if (isBookRecord(article)) return formatMlaBook(article);
@@ -1100,11 +1100,9 @@ export function formatMla(article: ParsedArticle): string {
     detailParts.push({ italic: titleCaseJournal(name, MLA_MINOR_WORDS) });
 
     const aheadOfPrint = isAheadOfPrintWithoutVolume(article);
-    if (journal.volume) {
-      detailParts.push(`vol. ${journal.volume}`);
-    }
-    if (!aheadOfPrint && journal.issue) {
-      detailParts.push(`no. ${journal.issue}`);
+    if (!aheadOfPrint) {
+      if (journal.volume) detailParts.push(`vol. ${journal.volume}`);
+      if (journal.issue) detailParts.push(`no. ${journal.issue}`);
     }
 
     const year = getYear(article);
@@ -1152,8 +1150,8 @@ export function formatMla(article: ParsedArticle): string {
  *   ...
  * }
  * ```
- * A record ahead of print (`publicationStatus` `aheadofprint`) with no volume
- * omits `number`, `pages`, and `eid` (no `note` field).
+ * A record ahead of print (`publicationStatus` `aheadofprint`) with no volume, or
+ * volume `0`, omits `volume`, `number`, `pages`, and `eid` (no `note` field).
  */
 export function formatBibtex(article: ParsedArticle): string {
   const key = `pmid${article.pmid}`;
@@ -1205,14 +1203,12 @@ export function formatBibtex(article: ParsedArticle): string {
     fields.push(['year', year]);
   }
 
-  // Volume
-  if (journal?.volume) {
-    fields.push(['volume', escapeBibtex(journal.volume)]);
-  }
-
-  // Number (issue), pages, and article number — omitted when ahead of print
-  // with no volume, where issue, pagination, and non-DOI locators are provisional. (#341)
+  // Volume, number (issue), pages, and article number — omitted when ahead of
+  // print with no volume yet, where each is provisional. (#341)
   if (!isAheadOfPrintWithoutVolume(article)) {
+    if (journal?.volume) {
+      fields.push(['volume', escapeBibtex(journal.volume)]);
+    }
     if (journal?.issue) {
       fields.push(['number', escapeBibtex(journal.issue)]);
     }
@@ -1299,8 +1295,8 @@ function formatNameRis(person: ParsedArticleAuthor): string {
  *
  * Each tag is 2 characters, followed by two spaces, a dash, two spaces, then the value.
  * Record ends with `ER  - ` (trailing spaces per spec).
- * A record ahead of print (`publicationStatus` `aheadofprint`) with no volume
- * omits `IS`, `SP`, `EP`, and `C7` (no `N1` field).
+ * A record ahead of print (`publicationStatus` `aheadofprint`) with no volume, or
+ * volume `0`, omits `VL`, `IS`, `SP`, `EP`, and `C7` (no `N1` field).
  */
 export function formatRis(article: ParsedArticle): string {
   const lines: string[] = [];
@@ -1353,10 +1349,10 @@ export function formatRis(article: ParsedArticle): string {
   const ownDate = chapterDate(article);
   if (ownDate) tag('DA', formatDateRis(ownDate));
 
-  // Volume, issue, and pages / article number — IS, SP, EP, and C7 are omitted
-  // when ahead of print with no volume, where they are provisional. (#341)
-  tag('VL', journal?.volume);
+  // Volume, issue, and pages / article number — omitted when ahead of print with
+  // no volume yet, where each is provisional. (#341)
   if (!isAheadOfPrintWithoutVolume(article)) {
+    tag('VL', journal?.volume);
     tag('IS', journal?.issue);
 
     // Pages — the first page and the last, written in full ({@link splitPages}).
@@ -1522,12 +1518,13 @@ const VANCOUVER_NOTE_LABELS: Partial<Record<CitationNoticeType, string>> = {
  * elided in *Citing Medicine* form whether PubMed supplies it elided or in full
  * (`583-9`, `1637-1645` → `1637-45`; {@link elidePageRanges}); the DOI carries no trailing
  * period so it stays copy-pasteable, unless a note follows it. An article number replaces nothing — with
- * no pagination it trails the source as an NLM note (`. pii: 2400512.`). A
- * record ahead of print (`publicationStatus` `aheadofprint`) with no volume
- * omits provisional pages and `pii` locator and appends `Epub ahead of print.`
- * after `doi: <doi>.` (closing the DOI, before any `Retraction in:`/`Erratum in:`
- * note) or after `<Year>.` without a DOI. A retraction or erratum follows as a
- * note (`Retraction in: <RefSource>`). A Bookshelf record routes to
+ * no pagination it trails the source as an NLM note (`. pii: 2400512.`). An issue
+ * with no volume keeps its parentheses (`Year;(Issue):Pages`). A record ahead of
+ * print (`publicationStatus` `aheadofprint`) with no volume, or volume `0`, omits
+ * provisional volume, issue, pages, and `pii` locator and appends `Epub ahead of
+ * print.` after `doi: <doi>.` (closing the DOI, before any `Retraction in:`/
+ * `Erratum in:` note) or after `<Year>.` without a DOI. A retraction or erratum
+ * follows as a note (`Retraction in: <RefSource>`). A Bookshelf record routes to
  * {@link formatVancouverBook}.
  */
 export function formatVancouver(article: ParsedArticle): string {
@@ -1552,18 +1549,18 @@ export function formatVancouver(article: ParsedArticle): string {
     segments.push(`${stripTrailingPeriod(journalName)}.`);
   }
 
-  // Source — "Year;Volume(Issue):Pages." Ahead-of-print records with no volume
-  // omit provisional pagination and pii locators, carrying NLM's Epub note below. (#341)
+  // Source — "Year;Volume(Issue):Pages.", or "Year;(Issue):Pages." for a journal
+  // that numbers no volumes (#366). Ahead-of-print records with no volume yet omit
+  // provisional numbering and pii locators, carrying NLM's Epub note below. (#341)
   const aheadOfPrint = isAheadOfPrintWithoutVolume(article);
   const year = getYear(article);
-  const pages = !aheadOfPrint && journal?.pages ? elidePageRanges(journal.pages) : undefined;
   let source = year !== 'n.d.' ? year : '';
-  if (journal?.volume) {
-    source += source ? `;${journal.volume}` : journal.volume;
-    if (journal.issue) source += `(${journal.issue})`;
-    if (pages) source += `:${pages}`;
-  } else if (pages) {
-    source += source ? `:${pages}` : pages;
+  if (journal && !aheadOfPrint) {
+    const issue = journal.issue ? `(${journal.issue})` : '';
+    const numbering = `${journal.volume ?? ''}${issue}`;
+    const pages = journal.pages && elidePageRanges(journal.pages);
+    if (numbering) source += source ? `;${numbering}` : numbering;
+    if (pages) source += source ? `:${pages}` : pages;
   }
   if (source) segments.push(`${source}.`);
 

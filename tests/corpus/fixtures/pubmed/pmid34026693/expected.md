@@ -38,6 +38,9 @@ Kawasaki disease (KD), an acute febrile childhood illness and systemic vasculiti
 
 **Keywords:** IL-1 beta, Kawasaki disease, LCWE, NLRP3, miR-223, vasculitis
 
+#### Conflict of Interest Statement
+The authors declare that the research was conducted in the absence of any commercial or financial relationships that could be construed as a potential conflict of interest.
+
 <!-- pubmed_format_citations {"pmids":["34026693"],"format":["apa","mla","bibtex","ris","vancouver"]} -->
 # PubMed Citations
 **Formatted:** 1/1

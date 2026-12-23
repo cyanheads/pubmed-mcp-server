@@ -83,7 +83,12 @@ export const formatCitationsTool = tool('pubmed_format_citations', {
         z
           .object({
             pmid: z.string().describe('PubMed ID'),
-            title: z.string().optional().describe('Article title'),
+            title: z
+              .string()
+              .optional()
+              .describe(
+                'Article title, or the original-language title when NLM has no English one. Absent when PubMed has neither.',
+              ),
             citations: z
               .record(z.string(), z.string())
               .describe(
@@ -144,7 +149,7 @@ export const formatCitationsTool = tool('pubmed_format_citations', {
         const notices = citationNotices(parsed);
         return {
           pmid: parsed.pmid,
-          title: parsed.title,
+          ...(parsed.title !== undefined && { title: parsed.title }),
           citations: formatCitations(parsed, formats),
           ...(notices.length > 0 && { notices }),
         };

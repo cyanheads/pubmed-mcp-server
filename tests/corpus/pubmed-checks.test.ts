@@ -165,6 +165,16 @@ describe('PubMed corpus invariants', () => {
       'investigator 0 affiliations is ["Kennedy Institute, Oxford."] in the source, [] returned',
     ],
     [
+      'a conflict statement word the output does not hold',
+      (s: string) => s.replace('declare no conflicts.', 'declare no conflicts today.'),
+      'conflict statement not read in content[]: "no conflicts ‸ today"',
+    ],
+    [
+      'a conflict statement the source does not carry',
+      (s: string) => s.replace(/<CoiStatement>.*<\/CoiStatement>/s, ''),
+      'coiStatement is undefined in the source, "Conflicts of interest . J.E.E. has served on clinical advisory boards for Lumendi, Boston Scientific, Paion, and Satisfai Health; declares ownership with Satisfai Health; and has received speaker fees from Falk. The other authors declare no conflicts." returned',
+    ],
+    [
       'a different indexing method',
       (s: string) => s.replace('IndexingMethod="Manual"', 'IndexingMethod="Curated"'),
       'indexingMethod is "Curated" in the source, "Manual" returned',

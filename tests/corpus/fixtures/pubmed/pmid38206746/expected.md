@@ -72,6 +72,9 @@ Find other records listing a substance with `pubmed_search_articles` for `"<name
 - Pyridines [D011725]
 - Pyrimidines [D011743]
 
+#### Conflict of Interest Statement
+The authors have no funding and conflicts of interest to disclose.
+
 <!-- pubmed_format_citations {"pmids":["38206746"],"format":["apa","mla","bibtex","ris","vancouver"]} -->
 # PubMed Citations
 **Formatted:** 1/1

@@ -43,6 +43,9 @@ This paper investigates the behavior of fractional-order nonlinear multi-agent s
 
 **Keywords:** Byzantine attacks, Fractional-order Lyapunov approach, Fractional-order systems, Leader-following consensus, Nonlinear dynamics
 
+#### Conflict of Interest Statement
+The authors declare that they have no known competing financial interests or personal relationships that could have appeared to influence the work reported in this paper. Yubin Zhong and Asad Khan reports article publishing charges was provided by 10.13039/501100014881Guangzhou University. Yubin Zhong and Asad Khan reports a relationship with Guangzhou University that includes: employment and funding grants. The authors of this manuscript, declare that there are no conflicts of interest regarding the publication of this paper.
+
 <!-- pubmed_format_citations {"pmids":["39624286"],"format":["apa","mla","bibtex","ris","vancouver"]} -->
 # PubMed Citations
 **Formatted:** 1/1

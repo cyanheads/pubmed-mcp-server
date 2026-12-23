@@ -18,6 +18,8 @@ import type {
   ParsedJournalInfo,
   ParsedMeshQualifier,
   ParsedMeshTerm,
+  ParsedOtherAbstract,
+  ParsedSupplementaryConcept,
   ParseFullArticleOptions,
   XmlAbstractText,
   XmlArticle,
@@ -43,6 +45,7 @@ import type {
   XmlPubmedArticle,
   XmlPubmedArticleSet,
   XmlPubmedBookArticle,
+  XmlSupplMeshList,
 } from '../types.js';
 import { decodeHtmlEntities, stripEncodedMarkupTags } from './text-helpers.js';
 import {
@@ -238,6 +241,7 @@ export function extractJournalInfo(
 
   const month = getText(pubDate?.Month);
   const day = getText(pubDate?.Day);
+  const season = getText(pubDate?.Season);
   const medlineDate = getText(pubDate?.MedlineDate);
   const locator = extractELocationId(articleXml);
   // A field the record does not carry is omitted, never written as "". (#137, #213)
@@ -252,6 +256,7 @@ export function extractJournalInfo(
     ...(year && { year }),
     ...(month && { month }),
     ...(day && { day }),
+    ...(season && { season }),
     ...(medlineDate && { medlineDate }),
   };
 
@@ -324,6 +329,21 @@ function extractChemicals(chemicalListXml?: XmlChemicalList): ParsedChemical[] {
       ...(registryNumber && registryNumber !== '0' && { registryNumber }),
     };
   });
+}
+
+/**
+ * Extracts the record's supplementary MeSH concepts, in upstream order. The names
+ * are NLM-controlled, so they read as parsed, like a MeSH descriptor. (#368)
+ * @param supplMeshListXml - The XML SupplMeshList element.
+ */
+function extractSupplementaryConcepts(
+  supplMeshListXml?: XmlSupplMeshList,
+): ParsedSupplementaryConcept[] {
+  return ensureArray(supplMeshListXml?.SupplMeshName).map((concept) => ({
+    name: getText(concept),
+    type: getAttribute(concept, 'Type'),
+    ui: getAttribute(concept, 'UI'),
+  }));
 }
 
 /**
@@ -531,7 +551,7 @@ export function extractKeywords(keywordListsXml?: XmlKeywordList[] | XmlKeywordL
  * Extracts abstract text from XML. Handles structured abstracts by concatenating sections.
  * If AbstractText is an array, joins them. If it's a single object/string, uses it directly.
  * Prefixes with Label if present.
- * @param abstractXml - The XML Abstract element from an Article.
+ * @param abstractXml - The XML Abstract element from an Article, or one OtherAbstract.
  * @returns The abstract text string, or undefined if not found or empty.
  */
 export function extractAbstractText(abstractXml?: XmlArticle['Abstract']): string | undefined {
@@ -565,6 +585,35 @@ export function extractAbstractText(abstractXml?: XmlArticle['Abstract']): strin
 }
 
 /**
+ * Extracts the abstracts PubMed keeps apart from the main one, in upstream order,
+ * each read as {@link extractAbstractText} reads `Abstract`. An entry with no text
+ * is left out, as an empty `Abstract` is. (#367)
+ * @param otherAbstractXml - The record's `OtherAbstract` elements.
+ */
+function extractOtherAbstracts(
+  otherAbstractXml: XmlMedlineCitation['OtherAbstract'],
+): ParsedOtherAbstract[] {
+  return ensureArray(otherAbstractXml).flatMap((other): ParsedOtherAbstract[] => {
+    const text = extractAbstractText(other);
+    if (text === undefined) return [];
+    const language = getOptionalAttribute(other, 'Language');
+    return [{ type: getAttribute(other, 'Type'), ...(language && { language }), text }];
+  });
+}
+
+/**
+ * Extracts the authors' conflict-of-interest statement, its line breaks kept.
+ * NCBI double-encodes some (`Affairs&amp;apos;`, `&amp;lt;i&amp;gt;eLife`), so an
+ * encoded tag is stripped before the one residual decode, as in an abstract. (#368)
+ * @param coiStatementXml - The XML CoiStatement element.
+ */
+function extractCoiStatement(
+  coiStatementXml: XmlMedlineCitation['CoiStatement'],
+): string | undefined {
+  return decodeHtmlEntities(stripEncodedMarkupTags(getText(coiStatementXml)).trim()) || undefined;
+}
+
+/**
  * Extracts PMID from MedlineCitation.
  * @param medlineCitationXml - The XML MedlineCitation element.
  * @returns The PMID string or undefined.
@@ -591,6 +640,12 @@ export function extractArticleDates(articleXml?: XmlArticle): ParsedArticleDate[
 }
 
 /**
+ * What NLM writes as `ArticleTitle` when it holds no English title. Compared
+ * whole: a real title can contain the words. (#365)
+ */
+const NO_ENGLISH_TITLE = '[Not Available].';
+
+/**
  * Parses a full PubMed article XML structure into a ParsedArticle object,
  * combining all individual extractors.
  * @param xmlArticle - The raw XML PubmedArticle element.
@@ -611,6 +666,7 @@ export function parseFullArticle(
   } = options;
 
   const abstractText = extractAbstractText(article?.Abstract);
+  const otherAbstracts = extractOtherAbstracts(medlineCitation?.OtherAbstract);
   const journalInfo = extractJournalInfo(
     article?.Journal,
     article,
@@ -629,11 +685,17 @@ export function parseFullArticle(
   const keywords = extractKeywords(medlineCitation?.KeywordList ?? article?.KeywordList);
   const articleDates = extractArticleDates(article);
   const meshTerms = includeMesh ? extractMeshTerms(medlineCitation?.MeshHeadingList) : undefined;
+  const supplementaryConcepts = includeMesh
+    ? extractSupplementaryConcepts(medlineCitation?.SupplMeshList)
+    : [];
   const chemicals = includeMesh ? extractChemicals(medlineCitation?.ChemicalList) : undefined;
+  const coiStatement = extractCoiStatement(medlineCitation?.CoiStatement);
   const grantList = includeGrants ? extractGrants(article?.GrantList) : undefined;
   const dataBanks = extractDataBanks(article?.DataBankList);
   const languages = extractLanguages(article?.Language);
   const vernacularTitle = getDecodedText(article?.VernacularTitle) || undefined;
+  const nlmTitle = getDecodedText(article?.ArticleTitle);
+  const title = nlmTitle === NO_ENGLISH_TITLE ? vernacularTitle : nlmTitle || undefined;
   // Verbatim, and absent when NCBI omits them: `IndexingMethod` is missing
   // altogether on a citation NLM has not indexed, never empty. (#327)
   const indexingStatus = getOptionalAttribute(medlineCitation, 'Status');
@@ -646,10 +708,11 @@ export function parseFullArticle(
     ...(indexingStatus !== undefined && { indexingStatus }),
     ...(indexingMethod !== undefined && { indexingMethod }),
     ...(publicationStatus !== undefined && { publicationStatus }),
-    title: getDecodedText(article?.ArticleTitle),
+    ...(title !== undefined && { title }),
     ...(vernacularTitle !== undefined && { vernacularTitle }),
     ...(languages.length > 0 && { languages }),
     ...(abstractText !== undefined && { abstractText }),
+    ...(otherAbstracts.length > 0 && { otherAbstracts }),
     ...(affiliations.length > 0 && { affiliations }),
     authors,
     ...(investigators.length > 0 && { investigators }),
@@ -658,9 +721,11 @@ export function parseFullArticle(
     ...(commentsCorrections.length > 0 && { commentsCorrections }),
     ...(keywords.length > 0 && { keywords }),
     ...(meshTerms !== undefined && meshTerms.length > 0 && { meshTerms }),
+    ...(supplementaryConcepts.length > 0 && { supplementaryConcepts }),
     ...(chemicals !== undefined && chemicals.length > 0 && { chemicals }),
     ...(grantList !== undefined && grantList.length > 0 && { grantList }),
     ...(dataBanks.length > 0 && { dataBanks }),
+    ...(coiStatement !== undefined && { coiStatement }),
     ...(doi !== undefined && { doi }),
     ...(pmcId !== undefined && { pmcId }),
     ...(articleDates.length > 0 && { articleDates }),

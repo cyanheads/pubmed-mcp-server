@@ -40,6 +40,16 @@ import {
   RETRACTED_ARTICLE_XML,
   RETRACTION_NOTICE_XML,
 } from '../parsing/_comments-corrections-fixtures.js';
+import {
+  ISSUE_ONLY_XML,
+  ISSUE_WITH_CD_NUMBER_XML,
+  ISSUE_WITH_PAGES_XML,
+  SUPPLEMENT_ISSUE_XML,
+  VOLUME_ZERO_AHEAD_PAGED_XML,
+  VOLUME_ZERO_AHEAD_XML,
+  VOLUME_ZERO_ELECTRONIC_XML,
+  VOLUME_ZERO_IN_PRINT_XML,
+} from '../parsing/_numbering-fixtures.js';
 import { NO_PAGINATION_XML, NONE_PAGINATION_XML } from '../parsing/_pagination-fixtures.js';
 import { AHEAD_OF_PRINT_XML, withStatus } from '../parsing/_status-fixtures.js';
 import { FRENCK_JR_XML, HORMUTH_2ND_XML } from '../parsing/_suffix-fixtures.js';
@@ -2684,6 +2694,171 @@ describe('ahead-of-print without volume (#332, #341)', () => {
     expect(formatApa(anonymous)).toBe(
       'Overview of Cardiac Cirrhosis. (2026). *JACC. Case Reports*. Advance online publication. https://doi.org/10.1016/j.jaccas.2026.111214',
     );
+  });
+
+  // PubMed writes volume `0` on an ahead-of-print record that has none yet.
+
+  it('reads volume 0 as no volume across all five styles (PMID 43207592)', () => {
+    const article = record(VOLUME_ZERO_AHEAD_XML);
+    expect(article.publicationStatus).toBe('aheadofprint');
+    expect(article.journalInfo).toMatchObject({ volume: '0', issue: '0', pages: '0' });
+
+    expect(formatApa(article)).toBe(
+      'Lombardo, M., Rosa, M., Dietschi, D., & Rocca, G. T. (2026). A Restorative-driven Interdisciplinary Approach to Maxillary Lateral Incisor Agenesis with Premolar Transposition. A 36 Months Follow-up Case Report. *The International Journal of Esthetic Dentistry*. Advance online publication. https://doi.org/10.3290/j.IJED.d_549',
+    );
+    expect(formatMla(article)).toBe(
+      'Lombardo, Massimiliano, et al. "A Restorative-driven Interdisciplinary Approach to Maxillary Lateral Incisor Agenesis with Premolar Transposition. A 36 Months Follow-up Case Report." *The International Journal of Esthetic Dentistry*, 2026. https://doi.org/10.3290/j.IJED.d_549.',
+    );
+    expect(formatVancouver(article)).toBe(
+      'Lombardo M, Rosa M, Dietschi D, Rocca GT. A Restorative-driven Interdisciplinary Approach to Maxillary Lateral Incisor Agenesis with Premolar Transposition. A 36 Months Follow-up Case Report. Int J Esthet Dent. 2026. doi: 10.3290/j.IJED.d_549. Epub ahead of print.',
+    );
+    expect(formatBibtex(article)).not.toMatch(/^\s*(volume|number|pages|eid)\s*=/m);
+    expect(formatBibtex(article)).toContain('doi     = {10.3290/j.IJED.d_549}');
+    expect(formatRis(article)).not.toMatch(/^(VL|IS|SP|EP|C7)\s+-/m);
+    expect(formatRis(article)).toContain('\nPY  - 2026\nSN  - 2198-591X\n');
+  });
+
+  it('drops provisional pages beside volume 0 across all five styles (PMID 43147747)', () => {
+    const article = record(VOLUME_ZERO_AHEAD_PAGED_XML);
+    expect(article.journalInfo).toMatchObject({ volume: '0', issue: '0', pages: '1-22' });
+
+    expect(formatApa(article)).toContain(
+      ' *The International Journal of Prosthodontics*. Advance online publication. https://doi.org/10.11607/ijp.9825',
+    );
+    expect(formatMla(article)).toContain(
+      '" *The International Journal of Prosthodontics*, 2026. https://doi.org/10.11607/ijp.9825.',
+    );
+    expect(formatVancouver(article)).toContain(
+      ' Int J Prosthodont. 2026. doi: 10.11607/ijp.9825. Epub ahead of print.',
+    );
+    expect(formatBibtex(article)).not.toMatch(/^\s*(volume|number|pages|eid)\s*=/m);
+    expect(formatRis(article)).not.toMatch(/^(VL|IS|SP|EP|C7)\s+-/m);
+  });
+
+  it('prints volume 0 on a record in print or published electronically (PMIDs 42708796, 40135387)', () => {
+    const inPrint = record(VOLUME_ZERO_IN_PRINT_XML);
+    expect(inPrint.publicationStatus).toBe('ppublish');
+    expect(formatApa(inPrint)).toContain(
+      ' *Pakistan Journal of Pharmaceutical Sciences*, *0*(0), 3617–3629. https://doi.org/',
+    );
+    expect(formatMla(inPrint)).toContain(', vol. 0, no. 0, 2026, pp. 3617-3629. ');
+    expect(formatVancouver(inPrint)).toContain(' Pak J Pharm Sci. 2026;0(0):3617-29. doi: ');
+    expect(formatBibtex(inPrint)).toContain(
+      '\n  volume  = {0},\n  number  = {0},\n  pages   = {3617-3629},\n',
+    );
+    expect(formatRis(inPrint)).toContain('\nVL  - 0\nIS  - 0\nSP  - 3617\nEP  - 3629\n');
+
+    const electronic = record(VOLUME_ZERO_ELECTRONIC_XML);
+    expect(electronic.publicationStatus).toBe('epublish');
+    expect(formatApa(electronic)).toContain('*, *0*(0), 371–382. https://doi.org/');
+    expect(formatMla(electronic)).toContain(', vol. 0, no. 0, 2025, pp. 371-82. ');
+    expect(formatVancouver(electronic)).toContain(' Biochem Soc Trans. 2025;0(0):371-82. doi: ');
+    expect(formatBibtex(electronic)).toContain('\n  volume  = {0},\n  number  = {0},\n');
+    expect(formatRis(electronic)).toContain('\nVL  - 0\nIS  - 0\nSP  - 371\nEP  - 382\n');
+  });
+
+  it.each(['121', '10', '00', '0-1'])(
+    'keeps volume %s and its issue on an ahead-of-print record',
+    (volume) => {
+      const article: ParsedArticle = {
+        ...mcCandlerWithVolume,
+        journalInfo: { ...mcCandlerWithVolume.journalInfo, volume, issue: 'Ahead of print' },
+      };
+      expect(formatApa(article)).toContain(`*ACS Nano*, *${volume}*(Ahead of print), 1012–1021. `);
+      expect(formatMla(article)).toContain(`, vol. ${volume}, no. Ahead of print, 2022, `);
+      expect(formatVancouver(article)).toContain(`2022;${volume}(Ahead of print):1012-21. doi: `);
+      expect(formatVancouver(article)).not.toContain('Epub ahead of print');
+      expect(formatBibtex(article)).toContain(`volume  = {${volume}}`);
+      expect(formatRis(article)).toContain(`\nVL  - ${volume}\nIS  - Ahead of print\n`);
+    },
+  );
+});
+
+// Some journals number issues and no volumes. APA and Vancouver print the issue
+// where the volume and issue go, in the form NCBI's citation export uses.
+
+describe('an issue with no volume (#366)', () => {
+  const record = (xml: string): ParsedArticle => {
+    const parsed = parseArticleSet(parseArticleSetXml(articleSetXml(xml)))[0];
+    if (!parsed) throw new Error('fixture did not parse');
+    return parsed;
+  };
+
+  it.each([
+    [
+      '33395387, with pages',
+      ISSUE_WITH_PAGES_XML,
+      'Kochanek, K. D., Xu, J., & Arias, E. (2020). Mortality in the United States, 2019. *NCHS Data Brief*, (395), 1–8.',
+      'Kochanek KD, Xu J, Arias E. Mortality in the United States, 2019. NCHS Data Brief. 2020;(395):1-8.',
+    ],
+    [
+      '43171153, with no pages',
+      ISSUE_ONLY_XML,
+      'Zablotsky, B., Claussen, A. H., Jones, J. R., & Robinson, L. R. (2026). ADHD Diagnosis and Treatment Among Adults: United States, 2025. *NCHS Data Brief*, (577). https://doi.org/10.15620/cdc/252487',
+      'Zablotsky B, Claussen AH, Jones JR, Robinson LR. ADHD Diagnosis and Treatment Among Adults: United States, 2025. NCHS Data Brief. 2026;(577). doi: 10.15620/cdc/252487',
+    ],
+    [
+      '16235394, with an article number',
+      ISSUE_WITH_CD_NUMBER_XML,
+      'Buppasiri, P., Lumbiganon, P., Thinkhamrop, J., & Thinkhamrop, B. (2005). Antibiotic prophylaxis for fourth-degree perineal tear during vaginal birth. *The Cochrane Database of Systematic Reviews*, (4), CD005125. https://doi.org/10.1002/14651858.CD005125.pub2',
+      'Buppasiri P, Lumbiganon P, Thinkhamrop J, Thinkhamrop B. Antibiotic prophylaxis for fourth-degree perineal tear during vaginal birth. Cochrane Database Syst Rev. 2005;(4):CD005125. doi: 10.1002/14651858.CD005125.pub2',
+    ],
+    [
+      '12295847, a supplement',
+      SUPPLEMENT_ISSUE_XML,
+      'Bressani, R. (1992). [Nutrition and population of the third age]. *Diario de Centro America*, (Suppl), 9–11.',
+      'Bressani R. [Nutrition and population of the third age]. D Cent Am. 1992;(Suppl):9-11.',
+    ],
+  ])('APA and Vancouver print it (PMID %s)', (_label, xml, apa, vancouver) => {
+    const article = record(xml);
+    expect(article.journalInfo).not.toHaveProperty('volume');
+    expect(formatApa(article)).toBe(apa);
+    expect(formatVancouver(article)).toBe(vancouver);
+  });
+
+  it('MLA, BibTeX, and RIS print it as before (PMID 33395387)', () => {
+    const article = record(ISSUE_WITH_PAGES_XML);
+    expect(formatMla(article)).toBe(
+      'Kochanek, Kenneth D., et al. "Mortality in the United States, 2019." *NCHS Data Brief*, no. 395, 2020, pp. 1-8.',
+    );
+    expect(formatBibtex(article)).toContain(
+      '\n  year    = {2020},\n  number  = {395},\n  pages   = {1-8},\n',
+    );
+    expect(formatRis(article)).toContain('\nPY  - 2020\nIS  - 395\nSP  - 1\nEP  - 8\n');
+  });
+
+  it('opens the source on the issue when the record has no year', () => {
+    const article = record(ISSUE_WITH_PAGES_XML);
+    const { publicationDate: _date, ...undated } = article.journalInfo ?? {};
+    const { articleDates: _dates, ...rest } = article;
+    const vancouver = formatVancouver({ ...rest, journalInfo: undated });
+    expect(vancouver).toMatch(/ NCHS Data Brief\. \(395\):1-8\.$/);
+  });
+
+  it('APA prints a locator after it, and escapes Markdown in it', () => {
+    const { pages: _pages, ...unpaginated } = record(ISSUE_WITH_PAGES_XML).journalInfo ?? {};
+    const article: ParsedArticle = {
+      ...record(ISSUE_WITH_PAGES_XML),
+      journalInfo: { ...unpaginated, issue: '3*9*5', elocationId: 'e42', elocationIdType: 'pii' },
+    };
+    expect(formatApa(article)).toContain('*NCHS Data Brief*, (3\\*9\\*5), Article e42.');
+    expect(formatVancouver(article)).toContain('NCHS Data Brief. 2020;(3*9*5). pii: e42.');
+  });
+
+  it.each([
+    [
+      'a volume and an issue',
+      { volume: '30', issue: '5' },
+      ', *30*(5), 123–130.',
+      '2024;30(5):123-30.',
+    ],
+    ['a volume alone', { volume: '30' }, ', *30*, 123–130.', '2024;30:123-30.'],
+    ['neither', {}, '*, 123–130.', 'Nat Med. 2024:123-30.'],
+  ])('leaves a record with %s as it was', (_label, numbering, apa, vancouver) => {
+    const { volume: _volume, issue: _issue, ...journalInfo } = sampleArticle.journalInfo ?? {};
+    const article = { ...sampleArticle, journalInfo: { ...journalInfo, ...numbering } };
+    expect(formatApa(article)).toContain(apa);
+    expect(formatVancouver(article)).toContain(vancouver);
   });
 });
 
