@@ -84,7 +84,7 @@ export const NCBI_SERVICE_ERRORS = [
   {
     reason: 'ncbi_invalid_response',
     code: JsonRpcErrorCode.SerializationError,
-    when: 'NCBI returned a body that could not be parsed (invalid XML/JSON), or a well-formed document that is not the answer the request asked for (no result element, an ESearch result with no numeric count, or a PMC ID Converter answer with no records list or a record without its `requested-id`).',
+    when: 'NCBI returned a body that could not be parsed (invalid XML/JSON), or a well-formed document that is not the answer the request asked for (no result element, an ESearch result with no numeric count, one that lists fewer PMIDs than it counted or a PMID outside the list it was asked to filter, or a PMC ID Converter answer with no records list or a record without its `requested-id`).',
     recovery:
       'Retry the request; NCBI returned a malformed response that could not be read as an answer.',
     retryable: true,

@@ -788,9 +788,10 @@ const MAX_RESULTS_CAP = 500;
 const FILTER_QUERY_MAX_CHARS = 100_000;
 
 /**
- * The recovery for each NCBI failure of the `query` filter that a retry can clear.
- * A long list's own requests can use up the time or the queue, and then a retry
- * fails the same way, so those two name a narrower `query` as well. (#370)
+ * The recoveries of the `query` filter that differ from the text the NCBI tools share;
+ * every other NCBI reason keeps the shared one. A long list's own requests can use up
+ * the time or the queue, and then a retry fails the same way, so those two name a
+ * narrower `query` as well. (#370)
  */
 const FILTER_RECOVERIES: ReadonlyMap<string, string> = new Map([
   [

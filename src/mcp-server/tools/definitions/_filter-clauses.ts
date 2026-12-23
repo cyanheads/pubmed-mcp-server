@@ -367,8 +367,9 @@ const NOT_AS_WORD = /"not"\[all fields\] and \(*([\p{L}\p{N}][\p{L}\p{N}'’-]*)
  * The first of an author filter's `names` whose opening `Not` PubMed did not read
  * as a surname. Its author index decides: `Not Christelle` is an author, while
  * `Not Smith` becomes a search for the word "Not" and the author Smith, which is
- * neither that author nor an exclusion. `queryTranslation` shows which one ran.
- * Linear in both. (#363)
+ * neither that author nor an exclusion. `queryTranslation` shows which one ran. It
+ * drops accents, so `Not Müller`, searched as the word and `Muller`, is not found
+ * here. Linear in both. (#363)
  */
 export function authorReadAsExclusion(
   names: readonly string[],
