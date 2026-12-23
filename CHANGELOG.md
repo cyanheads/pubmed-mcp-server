@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [2.12.9](changelog/2.12.x/2.12.9.md) — 2026-12-22
+
+A PubMed query filter on pubmed_find_related, pages of up to 500 rows, operators kept inside the author and language filters, other abstracts, conflict-of-interest statements, and figure descriptions, and fixes to split tables, repeated full-text content, and the citation author check.
+
 ## [2.12.8](changelog/2.12.x/2.12.8.md) — 2026-12-14
 
 Retry advice only where a retry can help in pubmed_find_related, pubmed_lookup_mesh, and iCite errors, MeSH unique IDs pinned in pubmed_lookup_mesh, a refused UNPAYWALL_EMAIL reported as a service-error, reference identifiers kept in Europe PMC copies, and fixes to the citation year check and the research_plan prompt.

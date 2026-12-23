@@ -1,6 +1,6 @@
 # pubmed-mcp-server - Directory Structure
 
-Generated on: 2026-12-15 07:33:36
+Generated on: 2026-12-23 05:09:05
 
 ```text
 pubmed-mcp-server/
@@ -177,12 +177,16 @@ pubmed-mcp-server/
 │   │           ├── _cited-by.ts
 │   │           ├── _concepts.ts
 │   │           ├── _europepmc-record.ts
+│   │           ├── _filter-clauses.ts
 │   │           ├── _notices.ts
 │   │           ├── _outline-shares.ts
 │   │           ├── _page-size.ts
+│   │           ├── _pubmed-query.ts
+│   │           ├── _related-filter.ts
 │   │           ├── _retryable-failure.ts
 │   │           ├── _schemas.ts
 │   │           ├── _summary-row.ts
+│   │           ├── _term-mapping.ts
 │   │           ├── _text.ts
 │   │           ├── _visible-text.ts
 │   │           ├── convert-ids.tool.ts
@@ -215,6 +219,7 @@ pubmed-mcp-server/
 │   │   │   │   ├── esummary-parser.ts
 │   │   │   │   ├── ordered-xml-parser-options.ts
 │   │   │   │   ├── pmc-article-parser.ts
+│   │   │   │   ├── pmc-associated-data.ts
 │   │   │   │   ├── pmc-xml-helpers.ts
 │   │   │   │   ├── text-helpers.ts
 │   │   │   │   └── xml-helpers.ts
@@ -351,13 +356,17 @@ pubmed-mcp-server/
 │   │       └── definitions/
 │   │           ├── _budget.test.ts
 │   │           ├── _cited-by.test.ts
+│   │           ├── _filter-clauses.test.ts
 │   │           ├── _fuzz-helpers.ts
 │   │           ├── _mesh-esummary-fixtures.ts
 │   │           ├── _outline-shares.test.ts
 │   │           ├── _page-size.test.ts
+│   │           ├── _pubmed-query.test.ts
+│   │           ├── _related-filter.test.ts
 │   │           ├── _retryable-failure.test.ts
 │   │           ├── _schemas.test.ts
 │   │           ├── _summary-row.test.ts
+│   │           ├── _term-mapping.test.ts
 │   │           ├── _text.test.ts
 │   │           ├── _visible-text.test.ts
 │   │           ├── convert-ids-per-element.test.ts
@@ -382,6 +391,7 @@ pubmed-mcp-server/
 │   │           ├── lookup-mesh.tool.test.ts
 │   │           ├── pubmed-europepmc-fetch.tool.test.ts
 │   │           ├── pubmed-europepmc-search.tool.test.ts
+│   │           ├── refused-query.test.ts
 │   │           ├── search-articles-count-only.test.ts
 │   │           ├── search-articles.tool.test.ts
 │   │           ├── security.test.ts
@@ -418,18 +428,24 @@ pubmed-mcp-server/
 │   │   │   │   ├── citation-formatter.edge.test.ts
 │   │   │   │   └── citation-formatter.test.ts
 │   │   │   ├── parsing/
+│   │   │   │   ├── _associated-data-fixtures.ts
 │   │   │   │   ├── _book-fixtures.ts
+│   │   │   │   ├── _coi-suppl-mesh-fixtures.ts
 │   │   │   │   ├── _comments-corrections-fixtures.ts
 │   │   │   │   ├── _entity-fixtures.ts
 │   │   │   │   ├── _investigator-fixtures.ts
 │   │   │   │   ├── _language-fixtures.ts
 │   │   │   │   ├── _notice-fixtures.ts
+│   │   │   │   ├── _numbering-fixtures.ts
+│   │   │   │   ├── _other-abstract-fixtures.ts
 │   │   │   │   ├── _pagination-fixtures.ts
 │   │   │   │   ├── _status-fixtures.ts
 │   │   │   │   ├── _suffix-fixtures.ts
+│   │   │   │   ├── _title-date-fixtures.ts
 │   │   │   │   ├── article-parser.test.ts
 │   │   │   │   ├── esummary-parser.test.ts
 │   │   │   │   ├── pmc-article-parser.test.ts
+│   │   │   │   ├── pmc-associated-data.test.ts
 │   │   │   │   ├── pmc-xml-helpers.test.ts
 │   │   │   │   ├── text-helpers.test.ts
 │   │   │   │   └── xml-helpers.test.ts
