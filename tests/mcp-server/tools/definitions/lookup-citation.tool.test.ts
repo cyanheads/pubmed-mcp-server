@@ -11,6 +11,7 @@ import { toJSONSchema } from 'zod/v4/core';
 
 import {
   bunMarkdown,
+  cpuMsPerCallAsync,
   readCommonMark,
   renderedHtml,
   renderedText,
@@ -2083,4 +2084,82 @@ describe('lookupCitationTool call deadline (issue #310)', () => {
     expect(summaryOptions.signal).toBe(ctx.signal);
     expect(summaryOptions.deadline).toBe(citMatchOptions.deadline);
   });
+});
+
+describe('the author check takes linear time (issue #364)', () => {
+  /**
+   * The handler on one matched citation by `authorName`, with `roster` as the
+   * article's authors. Both upstream calls are stubs that settle at once, so the
+   * comparison is what a reading times.
+   */
+  const checker = (authorName: string, roster: readonly string[]) => {
+    mockECitMatch
+      .mockReset()
+      .mockResolvedValue([{ key: '1', matched: true, pmid: '1', status: 'matched' }]);
+    mockESummary.mockReset().mockResolvedValue({});
+    mockExtractBriefSummaries
+      .mockReset()
+      .mockResolvedValue([{ pmid: '1', authors: roster[0], authorNames: roster }]);
+    const input = lookupCitationTool.input.parse({ citations: [{ journal: 'J', authorName }] });
+    const ctx = createMockContext({ errors: lookupCitationTool.errors });
+    return async () => lookupCitationTool.handler(input, ctx);
+  };
+
+  /** CPU time per call, after checking that the call flags the author. */
+  const msToFlag = async (size: number, authorName: string, roster: readonly string[]) => {
+    const check = checker(authorName, roster);
+    const { results } = await check();
+    expect(results[0]?.warnings?.map((w) => w.code)).toEqual(['author_mismatch']);
+    return cpuMsPerCallAsync(size, check);
+  };
+
+  /** `authorName` takes no CR or LF, so the two line-break shapes carry U+2028. */
+  it.each<[string, (n: number) => string]>([
+    ['combining marks in alternating classes', (n) => `a${'\u0301\u0323'.repeat(n / 2)}`],
+    [
+      'combining marks in descending classes',
+      (n) => `a${'\u0301'.repeat(n / 2)}${'\u0323'.repeat(n / 2)}`,
+    ],
+    ['letters that decompose to marks', (n) => `\uFF76${'\uFF9E\uFF9F'.repeat(n / 2)}`],
+    ['one-letter words before an apostrophe and a space', (n) => "o' ".repeat(n / 3)],
+    ['longer words before an apostrophe and a space', (n) => "de' ".repeat(n / 4)],
+    ['an apostrophe before one long run of spaces', (n) => `ricco'${' '.repeat(n)}x`],
+    ['hyphens', (n) => `a${'-'.repeat(n)}`],
+    ['particles', (n) => 'van '.repeat(n / 4)],
+    ['suffixes', (n) => 'jr '.repeat(n / 3)],
+    ['a long digit run', (n) => '1'.repeat(n)],
+    ['one long line ending in a break', (n) => `${'§1 x'.repeat(n / 4)}\u2028y`],
+    ['line breaks throughout', (n) => `a${'  \u2028'.repeat(n / 3)}`],
+  ])(
+    'in an authorName from 5k to 320k characters: %s',
+    async (_label, build) => {
+      const roster = ['Smith J', "O' Connell H", "Calo' L"];
+      const base = build(5_000);
+      const baselines: number[] = [];
+      let largest = 0;
+      for (let n = 5_000; n <= 320_000; n *= 2) {
+        baselines.push(await msToFlag(5_000, base, roster));
+        largest = await msToFlag(n, build(n), roster);
+        expect(largest).toBeLessThan(200);
+      }
+      // Linear work grows 64× across the span; quadratic grows 4096×. The least
+      // growth over the baselines read beside each size is the one asserted.
+      expect(largest / Math.max(...baselines, 0.0005)).toBeLessThan(256);
+    },
+    0,
+  );
+
+  it('in a roster from 80 to 5,120 authors, about the most PubMed lists on one article', async () => {
+    const authors = (n: number) =>
+      Array.from({ length: n }, (_, i) => `van der Süd${String.fromCharCode(97 + (i % 26))}h JD`);
+    const base = authors(80);
+    const baselines: number[] = [];
+    let largest = 0;
+    for (let n = 80; n <= 5_120; n *= 2) {
+      baselines.push(await msToFlag(80 * 15, 'van Dijk PA', base));
+      largest = await msToFlag(n * 15, 'van Dijk PA', authors(n));
+      expect(largest).toBeLessThan(200);
+    }
+    expect(largest / Math.max(...baselines, 0.0005)).toBeLessThan(256);
+  }, 0);
 });

@@ -29,9 +29,136 @@ import {
 import { escapeMarkdownInline, escapeMarkdownInParagraph } from './_text.js';
 import { hasVisibleText } from './_visible-text.js';
 
-/** Extract the surname token (first whitespace-separated part) from an author string. */
-function surname(name: string): string {
-  return name.trim().split(/\s+/)[0]?.toLowerCase() ?? '';
+/** Words that open many surnames, so sharing one says nothing about sharing a surname. (#364) */
+const SURNAME_PARTICLES: ReadonlySet<string> = new Set(
+  'van von vom zu zur de der den des del della dello do dos da das dal di du la las le lo los el al bin ben abu abd abdel abdul af ter ten st the'.split(
+    ' ',
+  ),
+);
+
+/** Letters Unicode gives no decomposition, as a reference list writes them without diacritics. */
+const PLAIN_LETTERS: ReadonlyMap<string, string> = new Map([
+  ['ø', 'o'],
+  ['ł', 'l'],
+  ['đ', 'd'],
+  ['ð', 'd'],
+  ['ı', 'i'],
+  ['ß', 'ss'],
+  ['æ', 'ae'],
+  ['œ', 'oe'],
+  ['þ', 'th'],
+]);
+
+/** An apostrophe, or a mark typed or transliterated as one. */
+const APOSTROPHE = /['`\u00B4\u02B9-\u02BF\u2018-\u201B\u2032\uFF07]/g;
+const APOSTROPHE_AND_SPACE = new RegExp(`${APOSTROPHE.source}\\s+`, 'g');
+/** The same after a word of one letter, always the start of a longer word: `O' Connell`. */
+const ELISION_AND_SPACE = new RegExp(`(?<!\\p{L})(\\p{L})${APOSTROPHE_AND_SPACE.source}`, 'gu');
+
+/** The initials in PubMed's `Surname Initials Suffix`: `JD`, `RLAAW`, `IaF`, `N'`. */
+const INITIALS = /^(?:\p{Lu}[\p{Ll}'’]?){1,6}$/u;
+
+/** A generational suffix. PubMed's own `Jr` would otherwise read as initials. */
+const GENERATION = /^(?:jr|sr|[2-9](?:nd|rd|th)|ii|iii|iv)$/i;
+
+/**
+ * A name as lower-case words of plain letters and digits, hyphens kept inside
+ * them. Marks are stripped before normalization as well as after it, which keeps
+ * the fold linear in the length of the name.
+ */
+function foldName(name: string): string {
+  return name
+    .replace(APOSTROPHE, '')
+    .toLowerCase()
+    .replace(/\p{M}/gu, '')
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[øłđðıßæœþ]/g, (letter) => PLAIN_LETTERS.get(letter) ?? letter)
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .replace(/[^\p{L}\p{N}-]+/gu, ' ')
+    .trim();
+}
+
+/** A folded name's first word that can tell two surnames apart: not a particle, nor one letter. */
+function mainWord(folded: string): string | undefined {
+  return folded.split(' ').find((word) => word.length > 1 && !SURNAME_PARTICLES.has(word));
+}
+
+interface RosterAuthor {
+  /** Folded; empty for a collective name, or a person PubMed gives no initials. */
+  initials: string;
+  mainWord: string | undefined;
+  /** Folded, with a space for each hyphen. */
+  surname: string;
+}
+
+/** Read an author as ESummary names one: the surname is what stands before the initials. */
+function readRosterAuthor(name: string): RosterAuthor {
+  const words = name.trim().split(/\s+/);
+  if (words.length > 2 && GENERATION.test(words.at(-1) ?? '')) words.pop();
+  const at = words.findLastIndex((word, index) => index > 0 && INITIALS.test(word));
+  const surname = foldName((at > 0 ? words.slice(0, at) : words).join(' '));
+  return {
+    surname: surname.replaceAll('-', ' '),
+    mainWord: mainWord(surname),
+    initials: at > 0 ? foldName(words[at] ?? '') : '',
+  };
+}
+
+interface QueriedAuthor {
+  mainWord: string | undefined;
+  /** `text` with a space for each hyphen, so an index into one is an index into the other. */
+  spaced: string;
+  text: string;
+}
+
+function readQueriedAuthor(name: string): QueriedAuthor {
+  const words = foldName(name).split(' ');
+  if (words.length > 1 && GENERATION.test(words.at(-1) ?? '')) words.pop();
+  const text = words.join(' ');
+  return { text, spaced: text.replaceAll('-', ' '), mainWord: mainWord(text) };
+}
+
+/**
+ * Whether a queried name can be this author: both have the same main word
+ * (`Berg JD` and `Garcia M` for `van der Berg JD` and `Garcia Lopez M`), or it
+ * opens with the author's whole surname (`Watson, James`), or closes with it
+ * after a given name that agrees with the initials (`James Watson`). Without
+ * that last condition `Smith MA` would pass for `Ma Y`. A whole surname ends at a
+ * space, never at a hyphen: `Hernández-Restrepo` is not `Hernández`.
+ */
+function canBe(queried: QueriedAuthor, author: RosterAuthor): boolean {
+  const { surname, initials } = author;
+  if (!surname) return false;
+  if (author.mainWord && queried.mainWord === author.mainWord) return true;
+
+  const { text, spaced } = queried;
+  if (spaced.startsWith(surname) && (text[surname.length] ?? ' ') === ' ') return true;
+  return (
+    spaced.endsWith(surname) &&
+    text[text.length - surname.length - 1] === ' ' &&
+    (!initials || initials.includes(text.charAt(0)))
+  );
+}
+
+/**
+ * A name in each way an apostrophe with a space after it can be meant. PubMed
+ * prints `Dell' Acqua F`, where the two make one word, and `Calo' L`, where the
+ * space parts the surname from its initials. After one letter it is only the first.
+ */
+function readings(name: string): string[] {
+  const parted = name.replace(ELISION_AND_SPACE, '$1');
+  const joined = parted.replace(APOSTROPHE_AND_SPACE, '');
+  return joined === parted ? [parted] : [joined, parted];
+}
+
+/** Whether a queried author is anywhere on an article's roster, by surname. (#364) */
+function isOnRoster(queriedName: string, roster: readonly string[]): boolean {
+  const queried = readings(queriedName).map(readQueriedAuthor);
+  return roster.flatMap(readings).some((name) => {
+    const author = readRosterAuthor(name);
+    return queried.some((reading) => canBe(reading, author));
+  });
 }
 
 /** The years a date spans: one, or both ends of a range (`2006-12-12/2007-01-01`). (#293) */
@@ -354,21 +481,17 @@ export const lookupCitationTool = tool('pubmed_lookup_citation', {
         // Verified against the full roster, not `authors` — that display string
         // collapses to three names plus "et al.", so matching on it flags a
         // genuine fourth-or-later author as a mismatch. (#87)
-        if (queried && authorNames?.length) {
-          const querySurname = surname(queried);
-          const articleSurnames = authorNames.map(surname);
-          if (querySurname && !articleSurnames.includes(querySurname)) {
-            warnings.push({
-              code: 'author_mismatch',
-              message: `Queried author "${queried}" not found in the matched article's ${authorNames.length}-author roster (${authors}). ECitMatch weights journal+volume+page and may return a PMID whose authors disagree with the query — verify before using this PMID.`,
-            });
-            ctx.log.warning('Citation match returned PMID with author mismatch', {
-              key: r.key,
-              pmid: r.pmid,
-              queriedAuthor: queried,
-              matchedAuthorCount: authorNames.length,
-            });
-          }
+        if (queried && authorNames?.length && !isOnRoster(queried, authorNames)) {
+          warnings.push({
+            code: 'author_mismatch',
+            message: `Queried author "${queried}" not found in the matched article's ${authorNames.length}-author roster (${authors}). ECitMatch weights journal+volume+page and may return a PMID whose authors disagree with the query — verify before using this PMID.`,
+          });
+          ctx.log.warning('Citation match returned PMID with author mismatch', {
+            key: r.key,
+            pmid: r.pmid,
+            queriedAuthor: queried,
+            matchedAuthorCount: authorNames.length,
+          });
         }
       }
 
