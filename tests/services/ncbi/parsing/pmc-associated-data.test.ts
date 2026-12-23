@@ -541,6 +541,8 @@ describe('what counts as a repeat (#360)', () => {
     let growth = 0;
     for (let size = 10_000; size <= 320_000; size *= 2) {
       const large = build(size);
+      // The same object back means nothing was found to repeat, and nothing was timed.
+      expect(withoutRepeatedAssociatedData(large, readers)).not.toBe(large);
       const smallMs = msPerCall(small, 5_000);
       const largeMs = msPerCall(large, size);
       expect(largeMs).toBeLessThan(400);
