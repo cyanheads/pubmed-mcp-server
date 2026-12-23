@@ -466,3 +466,66 @@ describe('fetchFulltextTool escapes JATS prose for content[] (#255)', () => {
     }
   });
 });
+
+/**
+ * PMC4106282's front matter as EFetch returned it 2026-12-22, trimmed to the
+ * fields the journal line reads: JoVE numbers its issues and has no volumes.
+ */
+const issueOnlyBody = (numbering: string) =>
+  `<?xml version="1.0"?><pmc-articleset><article article-type="research-article" xml:lang="en" dtd-version="1.4"><front><journal-meta><journal-title-group><journal-title>Journal of Visualized Experiments : JoVE</journal-title></journal-title-group><issn pub-type="epub">1940-087X</issn></journal-meta><article-meta><article-id pub-id-type="pmcid">PMC4106282</article-id><article-id pub-id-type="pmid">24430581</article-id><title-group><article-title>Waste Water Derived Electroactive Microbial Biofilms: Growth, Maintenance, and Basic Characterization</article-title></title-group><pub-date pub-type="collection"><year>2013</year></pub-date>${numbering}<elocation-id>50800</elocation-id></article-meta></front><body><sec><title>Introduction</title><p>The elucidation of the fundamentals of microbial extracellular electron transfer.</p></sec></body></article></pmc-articleset>`;
+
+describe('fetchFulltextTool journal line with an issue and no volume (#366)', () => {
+  async function journalOf(numbering: string) {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('unmocked fetch')));
+    mockIdConvert.mockReset().mockRejectedValue(new Error('unmocked idConvert'));
+    mockEFetch.mockReset().mockImplementation(async (params: { db: string }) => {
+      if (params.db !== 'pmc') throw new Error(`unmocked eFetch db=${params.db}`);
+      return new XMLParser(ORDERED_XML_PARSER_OPTIONS).parse(issueOnlyBody(numbering));
+    });
+    const result = await runToolContract(fetchFulltextTool, { pmcids: ['PMC4106282'] });
+    const { articles } = result.structuredContent as {
+      articles: { journal?: { issue?: string; volume?: string } }[];
+    };
+    return {
+      journal: articles[0]?.journal,
+      line: rendered(result)
+        .split('\n')
+        .find((line) => line.startsWith('**Journal:**')),
+    };
+  }
+
+  it('prints the issue where the volume and issue go (PMC4106282)', async () => {
+    const { journal, line } = await journalOf('<issue>82</issue>');
+
+    expect(journal).toEqual({
+      title: 'Journal of Visualized Experiments : JoVE',
+      issn: '1940-087X',
+      issue: '82',
+      elocationId: '50800',
+    });
+    expect(line).toBe(
+      '**Journal:** Journal of Visualized Experiments : JoVE, (82), 50800, ISSN 1940-087X',
+    );
+  });
+
+  it('escapes an issue that stands alone', async () => {
+    const { journal, line } = await journalOf('<issue>8*2*</issue>');
+
+    expect(journal?.issue).toBe('8*2*');
+    expect(line).toBe(
+      '**Journal:** Journal of Visualized Experiments : JoVE, (8\\*2\\*), 50800, ISSN 1940-087X',
+    );
+  });
+
+  it.each([
+    ['a volume and an issue', '<volume>9</volume><issue>82</issue>', ' **9**(82),'],
+    ['a volume alone', '<volume>9</volume>', ' **9**,'],
+    ['neither', '', ''],
+  ])('leaves a record with %s as it was', async (_label, numbering, printed) => {
+    const { line } = await journalOf(numbering);
+
+    expect(line).toBe(
+      `**Journal:** Journal of Visualized Experiments : JoVE,${printed} 50800, ISSN 1940-087X`,
+    );
+  });
+});

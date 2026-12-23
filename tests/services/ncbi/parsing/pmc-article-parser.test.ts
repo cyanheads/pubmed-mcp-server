@@ -1177,6 +1177,217 @@ describe('extractPmcTables', () => {
   });
 });
 
+describe('a table deposited in several parts (#362)', () => {
+  /** An article whose Results section holds `body`. */
+  const inResults = (body: string) =>
+    jatsArticle(articleXml('', `<sec><title>Results</title>${body}</sec>`));
+  /** A `<table>` with one header row over the given body rows; a cell is a column. */
+  const grid = (head: string[], ...rows: string[][]) =>
+    `<table frame="hsides" rules="groups"><thead><tr>${head.map((c) => `<th>${c}</th>`).join('')}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+  const CAPTION = '<label>Table 1.</label><caption><p>Outcomes.</p></caption>';
+  const wrap = (content: string) => `<table-wrap id="t1">${CAPTION}${content}</table-wrap>`;
+  /** What every entry read from {@link wrap} carries. */
+  const SHARED = {
+    id: 't1',
+    label: 'Table 1',
+    caption: 'Outcomes.',
+    sectionTitle: 'Results',
+  };
+  const GRAPHIC = '<graphic xlink:href="t1.webp"/>';
+  const A = grid(['Arm', 'n'], ['Active', '149']);
+  const B = grid(['Outcome', 'n', 'p'], ['Response', '136', '0.01']);
+  const ROWS_A = [
+    ['Arm', 'n'],
+    ['Active', '149'],
+  ];
+  const ROWS_B = [
+    ['Outcome', 'n', 'p'],
+    ['Response', '136', '0.01'],
+  ];
+
+  it('returns one entry per <table>, each with its own header rows (PMC13815429 Table 3)', () => {
+    const article = inResults(
+      `<table-wrap position="float" id="t0015"><label>Table 3</label><caption><p>Pooled out-of-fold AUCs.</p></caption>${grid(
+        ['Endpoint', 'SIM Only', 'SIM + Fx1–5'],
+        ['GU1', '0.53', '0.59 (<italic>p</italic> = 0.11)'],
+      )}${grid(
+        ['Endpoint', 'SIM Only', 'Fx1 + Fx2 + Fx3'],
+        ['GU1', '0.53', '<bold>0.79</bold> (<italic>p</italic> = 0.001)'],
+      )}</table-wrap>`,
+    );
+
+    const shared = {
+      id: 't0015',
+      label: 'Table 3',
+      caption: 'Pooled out-of-fold AUCs.',
+      sectionTitle: 'Results',
+      headerRowCount: 1,
+    };
+    expect(extractPmcTables(article)).toEqual([
+      {
+        ...shared,
+        rows: [
+          ['Endpoint', 'SIM Only', 'SIM + Fx1–5'],
+          ['GU1', '0.53', '0.59 (p = 0.11)'],
+        ],
+      },
+      {
+        ...shared,
+        rows: [
+          ['Endpoint', 'SIM Only', 'Fx1 + Fx2 + Fx3'],
+          ['GU1', '0.53', '0.79 (p = 0.001)'],
+        ],
+      },
+    ]);
+  });
+
+  it('reads the <table>s one <alternatives> holds as parts, in source order (PMC13815466, PMC13677984)', () => {
+    const parts = Array.from({ length: 8 }, (_, i) => grid([`Part ${i + 1}`], [`value ${i + 1}`]));
+    const tables = extractPmcTables(
+      inResults(wrap(`<alternatives>${GRAPHIC}${parts.join('')}</alternatives>`)),
+    );
+
+    expect(tables.map((table) => table.rows)).toEqual([
+      [['Part 1'], ['value 1']],
+      [['Part 2'], ['value 2']],
+      [['Part 3'], ['value 3']],
+      [['Part 4'], ['value 4']],
+      [['Part 5'], ['value 5']],
+      [['Part 6'], ['value 6']],
+      [['Part 7'], ['value 7']],
+      [['Part 8'], ['value 8']],
+    ]);
+    for (const table of tables) expect(table).toMatchObject({ ...SHARED, headerRowCount: 1 });
+  });
+
+  it('keeps source order across direct and <alternatives> parts', () => {
+    const C = grid(['C'], ['3']);
+    const tables = extractPmcTables(
+      inResults(wrap(`${A}<alternatives>${GRAPHIC}${B}</alternatives>${C}`)),
+    );
+    expect(tables.map((table) => table.rows)).toEqual([ROWS_A, ROWS_B, [['C'], ['3']]]);
+  });
+
+  it('joins every <table-wrap-foot> line by line (PMC13815721 Table 2)', () => {
+    const article = inResults(
+      wrap(
+        `${A}<table-wrap-foot><fn><p>CEF – Cephalosporins.</p></fn><fn><p>SD – Standard Deviation.</p></fn></table-wrap-foot><table-wrap-foot><fn><label>⁎</label><p>Group A: substances prohibited in food-producing animals.</p></fn></table-wrap-foot>`,
+      ),
+    );
+
+    expect(extractPmcTables(article)).toEqual([
+      {
+        ...SHARED,
+        headerRowCount: 1,
+        rows: ROWS_A,
+        footnotes:
+          'CEF – Cephalosporins.\nSD – Standard Deviation.\n⁎ Group A: substances prohibited in food-producing animals.',
+      },
+    ]);
+  });
+
+  it('puts the footnotes on the last part alone (PMC7185697 Table 1)', () => {
+    const foot = '<table-wrap-foot><p>First note.</p></table-wrap-foot>';
+    const empty = '<table-wrap-foot><p> </p></table-wrap-foot>';
+    const tables = extractPmcTables(
+      inResults(
+        wrap(`${A}${B}${foot}${empty}<table-wrap-foot><p>Second note.</p></table-wrap-foot>`),
+      ),
+    );
+
+    expect(tables).toEqual([
+      { ...SHARED, headerRowCount: 1, rows: ROWS_A },
+      { ...SHARED, headerRowCount: 1, rows: ROWS_B, footnotes: 'First note.\nSecond note.' },
+    ]);
+    expect(tables[0]).not.toHaveProperty('footnotes');
+  });
+
+  const EMPTY = '<table><tbody/></table>';
+  const FOOT = '<table-wrap-foot><p>Note.</p></table-wrap-foot>';
+
+  it.each([
+    ['before', `${EMPTY}${A}${B}${FOOT}`],
+    ['between', `${A}${EMPTY}${B}${FOOT}`],
+    ['after', `${A}${B}${EMPTY}${FOOT}`],
+  ])('leaves out a <table> with no rows %s the parts that have some', (_where, content) => {
+    expect(extractPmcTables(inResults(wrap(content)))).toEqual([
+      { ...SHARED, headerRowCount: 1, rows: ROWS_A },
+      { ...SHARED, headerRowCount: 1, rows: ROWS_B, footnotes: 'Note.' },
+    ]);
+  });
+
+  // One entry per wrap, as before: what sits beside the `<table>` is no part of it.
+  it.each([
+    ['a lone <table>', A],
+    ['a <table> beside a <graphic> (PMC13798175)', `${GRAPHIC}${A}`],
+    [
+      'an <alternatives> with one <table>',
+      `<alternatives>${GRAPHIC}<textual-form>Arm</textual-form>${A}</alternatives>`,
+    ],
+  ])('returns one entry for %s', (_shape, content) => {
+    expect(extractPmcTables(inResults(wrap(`${content}${FOOT}`)))).toEqual([
+      { ...SHARED, headerRowCount: 1, rows: ROWS_A, footnotes: 'Note.' },
+    ]);
+  });
+
+  it.each([
+    ['graphic-only', 'two graphics', `${GRAPHIC}${GRAPHIC}`],
+    ['graphic-only', 'a graphic in <alternatives>', `<alternatives>${GRAPHIC}</alternatives>`],
+    ['graphic-only', 'empty parts beside a graphic', `${GRAPHIC}${EMPTY}${EMPTY}`],
+    ['cals-tgroup', 'a CALS body', '<tgroup><tbody/></tgroup>'],
+    [
+      'cals-tgroup',
+      'a CALS body in the second part',
+      `${EMPTY}<table><tgroup><tbody/></tgroup></table>`,
+    ],
+    ['no-rows', 'parts with no rows', `${EMPTY}${EMPTY}`],
+  ])(
+    'returns one entry with unextractableReason %s for %s',
+    (unextractableReason, _shape, content) => {
+      expect(extractPmcTables(inResults(wrap(`${content}${FOOT}`)))).toEqual([
+        { ...SHARED, headerRowCount: 0, rows: [], footnotes: 'Note.', unextractableReason },
+      ]);
+    },
+  );
+
+  it('gives the parts of a nested wrap one section, and keeps neighbouring wraps apart', () => {
+    const parts = (id: string, label: string) =>
+      `<table-wrap id="${id}"><label>${label}</label>${A}${B}</table-wrap>`;
+    const article = jatsArticle(
+      `<article><front><article-meta/></front><body><sec><title>Results</title><sec><title>Safety</title><p>See below. ${parts('t1', 'Table 1')}</p></sec></sec></body>` +
+        `<back><app-group><app><title>Appendix A</title><sec><title>Models</title><table-wrap-group>${parts('a1', 'Table A1')}${parts('a2', 'Table A2')}</table-wrap-group></sec></app></app-group></back>` +
+        `<floats-group>${parts('f1', 'Table 2')}</floats-group></article>`,
+    );
+
+    expect(
+      extractPmcTables(article).map((table) => [table.id, table.sectionTitle, table.rows.length]),
+    ).toEqual([
+      ['t1', 'Safety', 2],
+      ['t1', 'Safety', 2],
+      ['a1', 'Models', 2],
+      ['a1', 'Models', 2],
+      ['a2', 'Models', 2],
+      ['a2', 'Models', 2],
+      ['f1', undefined, 2],
+      ['f1', undefined, 2],
+    ]);
+    // The cells stay out of the prose, whichever part they sit in.
+    expect(parsePmcArticle(article).sections[0]?.subsections?.[0]?.text).toBe('See below.');
+  });
+
+  it('returns a table deposited inside another as an entry of its own, after the outer one', () => {
+    const inner = `<table-wrap id="t2"><label>Table 2</label>${B}</table-wrap>`;
+    const article = inResults(
+      `<table-wrap id="t1"><label>Table 1</label><caption><p>Outcomes.</p><p>${inner}</p></caption>${A}</table-wrap>`,
+    );
+
+    expect(extractPmcTables(article)).toEqual([
+      { ...SHARED, headerRowCount: 1, rows: ROWS_A },
+      { id: 't2', label: 'Table 2', sectionTitle: 'Results', headerRowCount: 1, rows: ROWS_B },
+    ]);
+  });
+});
+
 describe('extractPmcAssets', () => {
   /** `<fig>` in the shape every one of 258 in the validation draw carries. */
   const fig = (id: string, label: string, caption: string, href: string) =>
@@ -1638,6 +1849,477 @@ describe('extractPmcAssets', () => {
         },
       ]);
     });
+  });
+});
+
+describe('an asset deposited inside another', () => {
+  const inResults = (body: string) =>
+    jatsArticle(articleXml('', `<sec><title>Results</title>${body}</sec>`));
+
+  /** PMC13249424 Figure 1, its captions shortened: an eLife figure supplement. */
+  const FIGURE_WITH_SUPPLEMENTS =
+    '<fig position="float" id="fig1"><label>Figure 1.</label><caption><title>Olfactory responses.</title><p>Recorded areas.</p></caption><graphic xlink:href="elife-103373-fig1.jpg"/>' +
+    '<p content-type="supplemental-figure"><fig position="anchor" id="fig1s1" specific-use="child-fig"><label>Figure 1—figure supplement 1.</label><caption><title>Experimental protocol.</title></caption><graphic xlink:href="elife-103373-fig1-figsupp1.jpg"/></fig></p>' +
+    '<p content-type="supplemental-figure"><fig position="anchor" id="fig1s2" specific-use="child-fig"><label>Figure 1—figure supplement 2.</label><graphic xlink:href="elife-103373-fig1-figsupp2.jpg"/></fig></p></fig>';
+
+  it('returns a figure’s supplements after it, in the same section (PMC13249424)', () => {
+    const next =
+      '<fig id="fig2"><label>Figure 2.</label><graphic xlink:href="elife-103373-fig2.jpg"/></fig>';
+    const article = inResults(`<p>Odors evoked spikes.</p>${FIGURE_WITH_SUPPLEMENTS}${next}`);
+
+    expect(extractPmcAssets(article)).toEqual([
+      {
+        assetType: 'figure',
+        id: 'fig1',
+        label: 'Figure 1',
+        caption: 'Olfactory responses. Recorded areas.',
+        sectionTitle: 'Results',
+        href: 'elife-103373-fig1.jpg',
+      },
+      {
+        assetType: 'figure',
+        id: 'fig1s1',
+        label: 'Figure 1—figure supplement 1',
+        caption: 'Experimental protocol.',
+        sectionTitle: 'Results',
+        href: 'elife-103373-fig1-figsupp1.jpg',
+      },
+      {
+        assetType: 'figure',
+        id: 'fig1s2',
+        label: 'Figure 1—figure supplement 2',
+        sectionTitle: 'Results',
+        href: 'elife-103373-fig1-figsupp2.jpg',
+      },
+      {
+        assetType: 'figure',
+        id: 'fig2',
+        label: 'Figure 2',
+        sectionTitle: 'Results',
+        href: 'elife-103373-fig2.jpg',
+      },
+    ]);
+    // The outer figure's marker stands for the group; the prose is otherwise as before.
+    expect(parsePmcArticle(article).sections[0]?.text).toBe(
+      'Odors evoked spikes.\n\n[Figure: Figure 1]\n\n[Figure: Figure 2]',
+    );
+  });
+
+  it('reaches source data in the caption of a supplement, three levels deep (PMC9213002)', () => {
+    const article = inResults(
+      '<fig id="fig3"><label>Figure 3.</label><caption><title>Alignment.</title></caption><graphic xlink:href="fig3.jpg"/>' +
+        '<p content-type="supplemental-figure"><fig id="fig3s1"><label>Figure 3—figure supplement 1.</label><caption><title>Cross-modality alignments.</title>' +
+        '<p>\n<supplementary-material id="fig3s1sdata1"><label>Figure 3—figure supplement 1—source data 1.</label><caption><title>Bean stage.</title></caption><media xlink:href="fig3-figsupp1-data1.zip"/></supplementary-material>\n</p>' +
+        '</caption><graphic xlink:href="fig3-figsupp1.jpg"/></fig></p></fig>',
+    );
+
+    expect(extractPmcAssets(article).map((a) => [a.assetType, a.id, a.caption, a.href])).toEqual([
+      ['figure', 'fig3', 'Alignment.', 'fig3.jpg'],
+      [
+        'figure',
+        'fig3s1',
+        'Cross-modality alignments. [Supplementary: Figure 3—figure supplement 1—source data 1]',
+        'fig3-figsupp1.jpg',
+      ],
+      ['supplementary-material', 'fig3s1sdata1', 'Bean stage.', 'fig3-figsupp1-data1.zip'],
+    ]);
+  });
+
+  it.each([
+    [
+      'a paragraph (PMC13554608)',
+      '<supplementary-material id="s1"><p>\n<fig id="v1"><media xlink:href="video.mov"/></fig>\n</p></supplementary-material>',
+    ],
+    [
+      'its caption (PMC13530966)',
+      '<supplementary-material id="s1"><caption><p>\n<fig id="v1"><media xlink:href="video.mov"/></fig>\n</p></caption></supplementary-material>',
+    ],
+  ])('returns the figure a supplementary item holds in %s, with its file', (_where, xml) => {
+    expect(extractPmcAssets(inResults(xml)).map((a) => [a.assetType, a.id, a.href])).toEqual([
+      ['supplementary-material', 's1', undefined],
+      ['figure', 'v1', 'video.mov'],
+    ]);
+  });
+
+  it('names no section for a supplement in a <floats-group>, like its figure', () => {
+    const article = jatsArticle(
+      `<article><front><article-meta/></front><body><sec><title>Results</title><p>Text.</p></sec></body><floats-group>${FIGURE_WITH_SUPPLEMENTS}</floats-group></article>`,
+    );
+    expect(extractPmcAssets(article).map((a) => [a.id, a.sectionTitle])).toEqual([
+      ['fig1', undefined],
+      ['fig1s1', undefined],
+      ['fig1s2', undefined],
+    ]);
+  });
+
+  it('returns a table inside a figure, and a figure inside a table, once each', () => {
+    const table = (id: string, cell: string) =>
+      `<table-wrap id="${id}"><table><tbody><tr><td>${cell}</td></tr></tbody></table></table-wrap>`;
+    const article = inResults(
+      `<fig id="f1"><graphic xlink:href="f1.jpg"/><p>${table('t1', '149')}</p></fig>${table('t2', '<fig id="f2"><graphic xlink:href="f2.jpg"/></fig>')}`,
+    );
+    expect(extractPmcAssets(article).map((a) => a.id)).toEqual(['f1', 'f2']);
+    expect(extractPmcTables(article).map((tb) => [tb.id, tb.rows.length])).toEqual([
+      ['t1', 1],
+      ['t2', 1],
+    ]);
+  });
+});
+
+describe('the text deposited beside a figure or supplementary file (#372)', () => {
+  /** The assets of one untitled-section article holding `xml`, a captured element unless a test says otherwise. */
+  const assetsIn = (xml: string) =>
+    extractPmcAssets(jatsArticle(articleXml('', `<sec>${xml}</sec>`)));
+
+  /** A `<fig>` labelled `Fig. 1` with the caption `Cohort flow.`, around the given children. */
+  const figure = (children: string, label = 'Fig. 1') =>
+    `<fig id="f1"><label>${label}</label><caption><p>Cohort flow.</p></caption>${children}</fig>`;
+
+  describe('alt text and long descriptions', () => {
+    it('reads both off the <fig>, and ends the caption with every <attrib> (PMC13816120)', () => {
+      expect(
+        assetsIn(
+          '<fig position="float" id="f0003" fig-type="figure" orientation="portrait"><label>Figure 3</label><caption><p>Adjusted associations with LNG-IUS malposition within 1 year.</p></caption><long-desc>A forest plot listing variables with aHR (95 percent CI) and P value, plotted against hazard ratio. Postabortion insertion: 0.91 (0.53 to 1.57), P value 0.729.</long-desc><alt-text>A forest plot of aHR values for LNG-IUS malposition predictors, with confidence intervals and P values.</alt-text><graphic xmlns:xlink="http://www.w3.org/1999/xlink" content-type="print-only" position="float" orientation="portrait" xlink:href="IJWH-18-660337-g0003.webp"/><attrib><bold>Notes</bold>: Forest plot of aHRs and 95% CIs from Model A (1 year). Uterine volume was analyzed per 10 mL increase. Vertical reference line indicates HR=1.0. Red markers indicate P&lt;0.05.</attrib><attrib><bold>Abbreviations</bold>: aHR, adjusted hazard ratio; CI, confidence interval.</attrib></fig>',
+        ),
+      ).toEqual([
+        {
+          assetType: 'figure',
+          id: 'f0003',
+          label: 'Figure 3',
+          caption:
+            'Adjusted associations with LNG-IUS malposition within 1 year. Notes: Forest plot of aHRs and 95% CIs from Model A (1 year). Uterine volume was analyzed per 10 mL increase. Vertical reference line indicates HR=1.0. Red markers indicate P<0.05. Abbreviations: aHR, adjusted hazard ratio; CI, confidence interval.',
+          href: 'IJWH-18-660337-g0003.webp',
+          altText:
+            'A forest plot of aHR values for LNG-IUS malposition predictors, with confidence intervals and P values.',
+          longDescription:
+            'A forest plot listing variables with aHR (95 percent CI) and P value, plotted against hazard ratio. Postabortion insertion: 0.91 (0.53 to 1.57), P value 0.729.',
+        },
+      ]);
+    });
+
+    it('reads both off the <graphic> the href comes from, and says the deposit marks them machine-generated (PMC13883115)', () => {
+      expect(
+        assetsIn(
+          '<fig position="float" id="zoi261305f2" fig-type="figure" orientation="portrait"><label>Figure 2. </label><caption><title>Bar Graphs of Mean Change</title></caption><graphic xmlns:xlink="http://www.w3.org/1999/xlink" position="float" orientation="portrait" xlink:href="jamanetwopen-e2649504-g002.webp"><alt-text content-type="machine-generated">Two-panel bar charts of DASH score change and systolic blood pressure change.</alt-text><long-desc content-type="machine-generated">Two side-by-side panels labeled A and B. At week 12, an orange bar rises to about zero point six seven.</long-desc></graphic></fig>',
+        ),
+      ).toEqual([
+        {
+          assetType: 'figure',
+          id: 'zoi261305f2',
+          label: 'Figure 2',
+          caption: 'Bar Graphs of Mean Change',
+          href: 'jamanetwopen-e2649504-g002.webp',
+          altText: 'Two-panel bar charts of DASH score change and systolic blood pressure change.',
+          longDescription:
+            'Two side-by-side panels labeled A and B. At week 12, an orange bar rises to about zero point six seven.',
+          descriptionMachineGenerated: true,
+        },
+      ]);
+    });
+
+    it.each([
+      ['no content-type', '<alt-text>Flow of 116 subjects.</alt-text>'],
+      [
+        'another content-type (PMC13812863)',
+        '<alt-text content-type="Alt Text">Flow of 116 subjects.</alt-text>',
+      ],
+    ])('leaves the machine-generated field out for %s', (_case, altText) => {
+      const [asset] = assetsIn(figure(altText));
+      expect(asset?.altText).toBe('Flow of 116 subjects.');
+      expect(asset).not.toHaveProperty('descriptionMachineGenerated');
+    });
+
+    it.each([
+      ['alt text', ' content-type="machine-generated"', ''],
+      ['long description', '', ' content-type="machine-generated"'],
+    ])('sets it when only the %s is marked', (_case, altMark, longMark) => {
+      const [asset] = assetsIn(
+        figure(`<alt-text${altMark}>Flow.</alt-text><long-desc${longMark}>Two arms.</long-desc>`),
+      );
+      expect(asset).toMatchObject({
+        altText: 'Flow.',
+        longDescription: 'Two arms.',
+        descriptionMachineGenerated: true,
+      });
+    });
+
+    it('prefers the text on the <fig> to the text on its <graphic>', () => {
+      const [asset] = assetsIn(
+        figure(
+          '<alt-text>On the figure.</alt-text><graphic><alt-text content-type="machine-generated">On the graphic.</alt-text><long-desc>Only on the graphic.</long-desc></graphic>',
+        ),
+      );
+      expect(asset?.altText).toBe('On the figure.');
+      expect(asset?.longDescription).toBe('Only on the graphic.');
+      // The marked text is not the text returned, so nothing here is machine-generated.
+      expect(asset).not.toHaveProperty('descriptionMachineGenerated');
+    });
+
+    it('reads a figure holding <alternatives> from itself, else from the rendering its href names (PMC13761380)', () => {
+      const alternatives = (web = '', print = '') =>
+        `<alternatives><graphic specific-use="print-only" xlink:href="F1_PB.webp">${print}</graphic><graphic specific-use="web-only" xlink:href="F1_OC.webp">${web}</graphic></alternatives>`;
+      const own = assetsIn(figure(`<alt-text>On the figure.</alt-text>${alternatives()}`))[0];
+      expect(own).toMatchObject({ altText: 'On the figure.', href: 'F1_OC.webp' });
+      const wrapped = assetsIn(
+        figure(alternatives('<alt-text>Web copy.</alt-text>', '<alt-text>Print copy.</alt-text>')),
+      )[0];
+      expect(wrapped).toMatchObject({ altText: 'Web copy.', href: 'F1_OC.webp' });
+    });
+
+    it('describes only the file it points at when a figure deposits several graphics', () => {
+      const graphics = (first: string, second: string) =>
+        assetsIn(
+          figure(
+            `<graphic xlink:href="f1a.webp">${first}</graphic><graphic xlink:href="f1b.webp">${second}</graphic>`,
+          ),
+        )[0];
+      expect(
+        graphics('<alt-text>Panel A.</alt-text>', '<alt-text>Panel B.</alt-text>'),
+      ).toMatchObject({ href: 'f1a.webp', altText: 'Panel A.' });
+      const second = graphics('', '<alt-text>Panel B.</alt-text>');
+      expect(second?.href).toBe('f1a.webp');
+      expect(second).not.toHaveProperty('altText');
+    });
+
+    it('reads source line breaks as spaces and an empty element as no text (PMC13596876)', () => {
+      expect(
+        assetsIn(
+          figure(
+            '<alt-text>\n</alt-text><long-desc>\nHydrogen peroxide (H\n2\nO\n2) in the aorta (E<sub>max</sub>).\n</long-desc>',
+          ),
+        ),
+      ).toEqual([
+        {
+          assetType: 'figure',
+          id: 'f1',
+          label: 'Fig. 1',
+          caption: 'Cohort flow.',
+          longDescription: 'Hydrogen peroxide (H 2 O 2) in the aorta (Emax).',
+        },
+      ]);
+    });
+  });
+
+  describe('alt text that repeats the entry', () => {
+    it.each([
+      ['the label (PMC6424015)', 'Fig. 1', 'Fig. 1'],
+      ['the label with the delimiter `label` drops', 'Figure 1.', 'Figure 1.'],
+      ['the label without that delimiter', 'Figure 1 |', 'Figure 1'],
+      ['the label in another case and spacing', 'Fig. 1', ' FIG.\n1 '],
+      ['the caption (PMC13852198)', 'Fig. 1', 'Cohort flow.'],
+      ['the caption without its final period', 'Fig. 1', 'Cohort flow'],
+    ])('leaves out %s', (_case, label, altText) => {
+      const [asset] = assetsIn(figure(`<alt-text>${altText}</alt-text>`, label));
+      expect(asset?.caption).toBe('Cohort flow.');
+      expect(asset).not.toHaveProperty('altText');
+    });
+
+    it.each([
+      ['a stub (PMC13690585)', 'Fig 1 dummy alt text'],
+      ['the label under another abbreviation (PMC13681667)', 'Figure 1'],
+      ['another figure’s label', 'Fig. 11'],
+      ['the caption with more after it', 'Cohort flow. 116 enrolled.'],
+      ['one word of the caption', 'Cohort'],
+    ])('keeps %s', (_case, altText) => {
+      expect(assetsIn(figure(`<alt-text>${altText}</alt-text>`))[0]?.altText).toBe(altText);
+    });
+
+    it('reads the caption whole, title and paragraphs, and before its notes', () => {
+      const withTitle = (altText: string) =>
+        assetsIn(
+          `<fig><caption><title>Trial profile.</title><p>Two arms.</p></caption><alt-text>${altText}</alt-text><attrib>Source: registry.</attrib></fig>`,
+        )[0];
+      expect(withTitle('Trial profile. Two arms.')).toEqual({
+        assetType: 'figure',
+        caption: 'Trial profile. Two arms. Source: registry.',
+      });
+      expect(withTitle('Trial profile.')?.altText).toBe('Trial profile.');
+    });
+
+    it('leaves out alt text repeating a statement that stands in for the caption', () => {
+      expect(
+        assetsIn(
+          '<fig><statement><p>PSC grade.</p></statement><alt-text>PSC grade.</alt-text></fig>',
+        ),
+      ).toEqual([{ assetType: 'figure', caption: 'PSC grade.' }]);
+    });
+
+    it('drops the machine-generated mark with the text that carried it', () => {
+      const marked = '<alt-text content-type="machine-generated">Fig. 1</alt-text>';
+      expect(assetsIn(figure(marked))[0]).not.toHaveProperty('descriptionMachineGenerated');
+      const described = assetsIn(figure(`${marked}<long-desc>Two arms.</long-desc>`))[0];
+      expect(described?.longDescription).toBe('Two arms.');
+      expect(described).not.toHaveProperty('descriptionMachineGenerated');
+    });
+  });
+
+  describe('figure notes', () => {
+    it('takes a <statement> as the caption of a figure that has none (PMC4715392)', () => {
+      expect(
+        assetsIn(
+          '<fig id="F5" orientation="portrait" position="float"><label>\nFig. 5\n</label><graphic xmlns:xlink="http://www.w3.org/1999/xlink" position="float" orientation="portrait" xlink:href="MJIRI-29-251-g005.jpg"/><statement><p>Average percentage of respondents giving their PSC grade</p></statement></fig>',
+        ),
+      ).toEqual([
+        {
+          assetType: 'figure',
+          id: 'F5',
+          label: 'Fig. 5',
+          caption: 'Average percentage of respondents giving their PSC grade',
+          href: 'MJIRI-29-251-g005.jpg',
+        },
+      ]);
+    });
+
+    it('ends the caption with a footnote deposited in a <p> of the figure (PMC13884711)', () => {
+      expect(
+        assetsIn(
+          '<fig position="float" id="sch4" fig-type="scheme" orientation="portrait"><label>4</label><caption><title>Proposed Rationale<xref rid="sch4-fn1" ref-type="fn"/>\n</title></caption><graphic xmlns:xlink="http://www.w3.org/1999/xlink" id="gr4" position="float" orientation="portrait" xlink:href="ja6c21008_0004.webp"/><p>\n<fn id="sch4-fn1"><label>a</label><p>DHP = dihydropyridine.</p></fn>\n</p></fig>',
+        )[0]?.caption,
+      ).toBe('Proposed Rationale a DHP = dihydropyridine.');
+    });
+
+    it('joins notes in source order after the caption, wherever the caption sits', () => {
+      expect(
+        assetsIn(
+          '<fig><attrib>Source: registry.</attrib><statement><title>Theorem 1</title><p>First.</p><p>Second.</p></statement><graphic xlink:href="a.jpg"><caption><p>On the graphic.</p></caption></graphic><attrib>CI, confidence interval.</attrib></fig>',
+        )[0]?.caption,
+      ).toBe('On the graphic. Source: registry. Theorem 1 First. Second. CI, confidence interval.');
+    });
+
+    it('leaves the section text as it was: the marker, and nothing the entry carries', () => {
+      const { sections } = parsePmcArticle(
+        jatsArticle(
+          articleXml(
+            '',
+            `<sec><title>Results</title><p>Enrolment closed.</p>${figure('<alt-text>Flow of 116 subjects.</alt-text><long-desc>Two arms.</long-desc><attrib>Source: registry.</attrib>')}<disp-quote><p>Quoted.</p><attrib>Carson, 1962</attrib></disp-quote></sec>`,
+          ),
+        ),
+      );
+      expect(sections).toEqual([
+        {
+          title: 'Results',
+          text: 'Enrolment closed.\n\n[Figure: Fig. 1]\n\n> Quoted.\n> — Carson, 1962',
+        },
+      ]);
+    });
+  });
+
+  describe('a figure nested inside a figure', () => {
+    /** eLife's figure-supplement shape (PMC13249424), with text on each nested figure. */
+    const supplement = (id: string, inner = '') =>
+      `<p content-type="supplemental-figure"><fig id="${id}" specific-use="child-fig"><label>Figure 1—figure supplement 1.</label><caption><title>Child caption.</title></caption><alt-text content-type="machine-generated">Child alt text.</alt-text><long-desc>Child long description.</long-desc><graphic xlink:href="${id}.jpg"/><attrib>Child note.</attrib>${inner}</fig></p>`;
+
+    it.each([
+      ['one level down', supplement('fig1s1')],
+      ['two levels down', supplement('fig1s1', supplement('fig1s2'))],
+      ['beside each other', supplement('fig1s1') + supplement('fig1s2')],
+    ])('leaves the parent without the text of one %s', (_case, nested) => {
+      const parent = assetsIn(
+        `<fig id="fig1"><label>Figure 1.</label><caption><title>Olfactory responses.</title></caption><graphic xlink:href="fig1.jpg"/>${nested}</fig>`,
+      ).find((asset) => asset.id === 'fig1');
+      expect(parent).toEqual({
+        assetType: 'figure',
+        id: 'fig1',
+        label: 'Figure 1',
+        caption: 'Olfactory responses.',
+        href: 'fig1.jpg',
+      });
+    });
+
+    it('keeps the parent’s own note from a <p> that also holds a nested figure', () => {
+      const parent = assetsIn(
+        figure(`<p>a Adapted from ref 9.<fig id="f1s1"><label>S1</label></fig></p>`),
+      ).find((asset) => asset.id === 'f1');
+      expect(parent?.caption).toBe('Cohort flow. a Adapted from ref 9.');
+    });
+  });
+
+  describe('supplementary files', () => {
+    it('takes the <p> of an uncaptioned file as its caption (PMC13815748)', () => {
+      expect(
+        assetsIn(
+          '<supplementary-material id="app1" position="float" content-type="local-data" orientation="portrait"><label>Multimedia Appendix 1</label><p>Guide Groups and Interviews – Lived Experience.</p><media xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="rehab_v13i1e97602_app1.docx" xlink:title="DOCX File , 197 KB" id="d103e1241" position="anchor" orientation="portrait"/></supplementary-material>',
+        ),
+      ).toEqual([
+        {
+          assetType: 'supplementary-material',
+          id: 'app1',
+          label: 'Multimedia Appendix 1',
+          caption: 'Guide Groups and Interviews – Lived Experience.',
+          href: 'rehab_v13i1e97602_app1.docx',
+        },
+      ]);
+    });
+
+    it.each([
+      ['on the element (PMC13815254)', '<caption><title>Data S1</title></caption>', ''],
+      ['on the <media>', '', '<caption><title>Data S1</title></caption>'],
+    ])('keeps a caption deposited %s without the <p> beside it', (_case, own, onMedia) => {
+      expect(
+        assetsIn(
+          `<supplementary-material>${own}<media xlink:href="s1.docx">${onMedia}</media><p>Supplemental material, s1 for the article.</p></supplementary-material>`,
+        )[0]?.caption,
+      ).toBe('Data S1');
+    });
+
+    it('joins several paragraphs with a space, and reads an empty <caption> as none', () => {
+      expect(
+        assetsIn(
+          '<supplementary-material><caption/><p>Raw data.</p><p>Units are mg.</p></supplementary-material>',
+        )[0]?.caption,
+      ).toBe('Raw data. Units are mg.');
+    });
+
+    it.each([
+      [
+        'other supplementary files (PMC12699793)',
+        '<supplementary-material><label>Data S1</label><caption><p>Counts.</p></caption></supplementary-material>',
+      ],
+      ['a figure (PMC13554608)', '<fig><label>Video 1</label><media xlink:href="v1.mov"/></fig>'],
+      ['a link to the file (PMC13492543)', '<inline-supplementary-material xlink:href="s1.pdf"/>'],
+      ['nothing', ''],
+    ])('gives no caption to a wrapper whose <p> holds only %s', (_case, held) => {
+      const [wrapper] = assetsIn(
+        `<supplementary-material id="wrap"><p>\n${held}\n</p></supplementary-material>`,
+      );
+      expect(wrapper).toEqual({ assetType: 'supplementary-material', id: 'wrap' });
+    });
+
+    it('returns no alt text for a supplementary file (PMC6661399)', () => {
+      expect(
+        assetsIn(
+          '<supplementary-material><caption><title>S1 Table - Kafta Humera data</title></caption><media xlink:href="s1.csv"><alt-text>S1 Table</alt-text></media></supplementary-material>',
+        ),
+      ).toEqual([
+        {
+          assetType: 'supplementary-material',
+          caption: 'S1 Table - Kafta Humera data',
+          href: 's1.csv',
+        },
+      ]);
+    });
+  });
+
+  it('leaves a table as it was: no alt text, its <attrib> in the footnotes (PMC13623392)', () => {
+    expect(
+      extractPmcTables(
+        jatsArticle(
+          articleXml(
+            '',
+            '<sec><table-wrap id="t2"><label>Table 2</label><caption><title>Results from factor analysis</title></caption><alt-text>Table 2</alt-text><table><tbody><tr><td>1</td><td>3.835</td></tr></tbody></table><table-wrap-foot><attrib>\n<italic toggle="yes">KMO - Kaiser-Meyer-Olkin measure of sampling adequacy.</italic>\n</attrib></table-wrap-foot></table-wrap></sec>',
+          ),
+        ),
+      ),
+    ).toEqual([
+      {
+        id: 't2',
+        label: 'Table 2',
+        caption: 'Results from factor analysis',
+        headerRowCount: 0,
+        rows: [['1', '3.835']],
+        footnotes: 'KMO - Kaiser-Meyer-Olkin measure of sampling adequacy.',
+      },
+    ]);
   });
 });
 

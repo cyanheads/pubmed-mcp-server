@@ -78,6 +78,19 @@ const ALTERNATIVES_TAG = 'alternatives';
 export const IDENTIFIER_TAGS: ReadonlySet<string> = new Set(['institution-id']);
 
 /**
+ * Block content extracted into a field of its own and therefore left out of the
+ * prose a section contributes. Each one nested inside a `<p>` would otherwise be
+ * flattened into the surrounding sentence — a `<table-wrap>` concatenating
+ * adjacent cell values into numbers that never existed, a `<fig>` gluing its
+ * label and caption onto the sentence terminator before it. (#111, #130)
+ */
+export const LIFTED_BLOCK_TAGS: ReadonlySet<string> = new Set([
+  'table-wrap',
+  'fig',
+  'supplementary-material',
+]);
+
+/**
  * JATS pointers to an external rendering: a file reference, not a rendering of
  * the object itself.
  */

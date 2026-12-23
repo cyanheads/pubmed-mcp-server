@@ -25,6 +25,10 @@ import {
   renderedText,
   textBlocks,
 } from '../../../_helpers.js';
+import {
+  ALL_KINDS_XML,
+  UNTITLED_STATEMENT_XML,
+} from '../../../services/ncbi/parsing/_associated-data-fixtures.js';
 
 /** Reader-side view of a body section at any nesting level. */
 interface DeepSection {
@@ -7144,6 +7148,206 @@ describe('fetchFulltextTool JATS tables (issue #111)', () => {
   });
 });
 
+describe('fetchFulltextTool a table deposited in several parts (issue #362)', () => {
+  beforeEach(() => {
+    mockEFetch.mockReset();
+    mockIdConvert.mockReset();
+    mockParsePmcArticle.mockReset();
+    mockGetUnpaywallService.mockReset();
+    mockGetEpmcService.mockReset();
+    mockGetUnpaywallService.mockReturnValue(undefined);
+    mockGetEpmcService.mockReturnValue(undefined);
+    mockParsePmcArticle.mockImplementation(realParsePmcArticle);
+  });
+
+  /** One `<table>`: a header row over one data row. */
+  const part = (head: string, value: string) =>
+    `<table><thead><tr><th>Endpoint</th><th>${head}</th></tr></thead><tbody><tr><td>GU</td><td>${value}</td></tr></tbody></table>`;
+  const SIM = part('SIM', '0.53');
+  const FX = part('Fx1', '0.79');
+
+  /**
+   * PMC13815429 Table 3, reduced. Each part costs the budget 20 characters of
+   * label and caption and 17 of cells, and the last one 9 more of footnotes:
+   * 37 + 46 = 83.
+   */
+  const TABLE_3 = `<table-wrap id="t0015"><label>Table 3</label><caption><p>AUC by model.</p></caption>${SIM}${FX}<table-wrap-foot><p>p = 0.001</p></table-wrap-foot></table-wrap>`;
+  /** 20 characters of body text. */
+  const PROSE = '<p>AUCs are in Table 3.</p>';
+  /** One part, 24 characters: `Table 4` and 17 of cells. */
+  const TABLE_4 = `<table-wrap id="t4"><label>Table 4</label>${SIM}</table-wrap>`;
+
+  const article = (pmcId: string, results: string) =>
+    `<article><front><article-meta><article-id pub-id-type="pmcid">${pmcId}</article-id></article-meta></front><body><sec><title>Results</title>${results}</sec><sec><title>Discussion</title></sec></body></article>`;
+
+  const ENTRY = {
+    id: 't0015',
+    label: 'Table 3',
+    caption: 'AUC by model.',
+    sectionTitle: 'Results',
+    headerRowCount: 1,
+  };
+  const BOTH = [
+    {
+      ...ENTRY,
+      rows: [
+        ['Endpoint', 'SIM'],
+        ['GU', '0.53'],
+      ],
+    },
+    {
+      ...ENTRY,
+      rows: [
+        ['Endpoint', 'Fx1'],
+        ['GU', '0.79'],
+      ],
+      footnotes: 'p = 0.001',
+    },
+  ];
+
+  /** Fetch the articles through the real parser and read both surfaces. */
+  async function fetchArticles(articles: string[], input: Record<string, unknown> = {}) {
+    mockEFetch.mockResolvedValue([{ 'pmc-articleset': articles.map(pmcArticleNode) }]);
+    const call = await runToolContract(fetchFulltextTool, {
+      pmcids: articles.map((_, i) => `PMC${i + 1}`),
+      ...input,
+    });
+    const structured = call.structuredContent as {
+      articles: { pmcId: string; tables?: { label?: string; rows: string[][] }[] }[];
+      deferred?: { ids: string[] };
+      notice?: string;
+      truncation?: {
+        originalCharacters: number;
+        returnedCharacters: number;
+        omittedTables?: number;
+        articles: { omittedTables?: number; omittedTableNames?: string[] }[];
+      };
+    };
+    const text = (call.content as { text?: string }[]).map((b) => b.text ?? '').join('\n');
+    return { structured, text, tables: structured.articles[0]?.tables };
+  }
+  const fetchResults = (results: string, input?: Record<string, unknown>) =>
+    fetchArticles([article('PMC1', results)], input);
+
+  it('returns every part on both surfaces, the footnotes on the last', async () => {
+    const { tables, text } = await fetchResults(`${PROSE}${TABLE_3}`);
+
+    expect(tables).toEqual(BOTH);
+    expect(text).toContain('#### Tables (2)');
+    expect(text.split('##### Table 3 — AUC by model.')).toHaveLength(3);
+    const [first, second] = ['| GU | 0.53 |', '| GU | 0.79 |'].map((row) => text.indexOf(row));
+    expect(first).toBeGreaterThan(0);
+    expect(second).toBeGreaterThan(first ?? 0);
+    expect(text.split('Footnotes: ')).toHaveLength(2);
+    expect(text.indexOf('Footnotes: p = 0.001')).toBeGreaterThan(second ?? 0);
+  });
+
+  describe.each(['truncate', 'outline'] as const)('under maxCharacters in %s mode', (mode) => {
+    // 57 holds the prose and the first part, 102 is one short of the whole table.
+    it.each([20, 57, 102])('returns no part when %i characters cannot hold them all', async (n) => {
+      const { structured, tables, text } = await fetchResults(`${PROSE}${TABLE_3}`, {
+        maxCharacters: n,
+        overflowMode: mode,
+      });
+
+      expect(tables).toBeUndefined();
+      expect(structured.truncation).toMatchObject({
+        originalCharacters: 103,
+        returnedCharacters: 20,
+        omittedTables: 1,
+        articles: [{ omittedTables: 1, omittedTableNames: ['Table 3'] }],
+      });
+      expect(structured.notice).toContain(
+        '1 table(s) were dropped whole rather than cut mid-row: Table 3.',
+      );
+      expect(text).toContain('1 table(s) dropped whole: Table 3');
+      expect(text).not.toContain('0.53');
+    });
+
+    it('returns every part when the budget holds them exactly', async () => {
+      const { structured, tables } = await fetchResults(`${PROSE}${TABLE_3}`, {
+        maxCharacters: 103,
+        overflowMode: mode,
+      });
+      expect(tables).toEqual(BOTH);
+      expect(structured.truncation).toBeUndefined();
+    });
+
+    it('counts the tables around a split one, not its parts', async () => {
+      // 20 of prose and 24 for Table 4 leave 63 of the 83 Table 3 needs.
+      const { structured, tables } = await fetchResults(
+        `${PROSE}${TABLE_4}${TABLE_3}<table-wrap>${SIM}</table-wrap>`,
+        { maxCharacters: 107, overflowMode: mode },
+      );
+      expect(tables?.map((tb) => tb.label)).toEqual(['Table 4']);
+      expect(structured.truncation?.omittedTables).toBe(2);
+      expect(structured.truncation?.articles[0]?.omittedTableNames).toEqual(['Table 3', 'table 3']);
+    });
+  });
+
+  it('keeps parts together when the deposit gives the table no id', async () => {
+    const noId = TABLE_3.replace(' id="t0015"', '');
+    const { structured, tables } = await fetchResults(`${PROSE}${noId}`, { maxCharacters: 57 });
+    expect(tables).toBeUndefined();
+    expect(structured.truncation?.articles[0]?.omittedTableNames).toEqual(['Table 3']);
+  });
+
+  it.each([
+    [
+      'one label and caption under two ids',
+      `<table-wrap id="a"><label>Table</label>${SIM}</table-wrap><table-wrap id="b"><label>Table</label>${FX}</table-wrap>`,
+      ['Table'],
+    ],
+    [
+      'one label over two captions and no id',
+      `<table-wrap><label>Table</label><caption><p>A</p></caption>${SIM}</table-wrap><table-wrap><label>Table</label><caption><p>B</p></caption>${FX}</table-wrap>`,
+      ['Table'],
+    ],
+    [
+      'no id, label or caption',
+      `<table-wrap>${SIM}</table-wrap><table-wrap>${FX}</table-wrap>`,
+      ['table 2'],
+    ],
+  ])('budgets two separate tables one at a time: %s', async (_case, wraps, omitted) => {
+    const { structured, tables } = await fetchResults(`${PROSE}${wraps}`, { maxCharacters: 45 });
+    expect(tables?.map((tb) => tb.rows[1])).toEqual([['GU', '0.53']]);
+    expect(structured.truncation?.articles[0]?.omittedTableNames).toEqual(omitted);
+  });
+
+  it('keeps or drops the parts together under sections and includeTables', async () => {
+    const results = `${PROSE}${TABLE_3}`;
+    expect((await fetchResults(results, { sections: ['Results'] })).tables).toEqual(BOTH);
+    expect((await fetchResults(results, { sections: ['Discussion'] })).tables).toBeUndefined();
+
+    const off = await fetchResults(results, { includeTables: false, maxCharacters: 57 });
+    expect(off.tables).toBeUndefined();
+    expect(off.structured.truncation).toBeUndefined();
+    expect(off.text).not.toContain('Table 3 —');
+  });
+
+  it('defers an article with all its parts under maxResponseCharacters', async () => {
+    const articles = [article('PMC1', TABLE_3), article('PMC2', TABLE_3)];
+    const { structured } = await fetchArticles(articles);
+    expect(structured.articles.map((a) => a.tables?.length)).toEqual([2, 2]);
+
+    const { structured: capped } = await fetchArticles(articles, {
+      maxResponseCharacters: JSON.stringify(structured.articles[0]).length + 100,
+    });
+    expect(capped.articles.map((a) => [a.pmcId, a.tables?.length])).toEqual([['PMC1', 2]]);
+    expect(capped.deferred?.ids).toEqual(['PMC2']);
+  });
+
+  it('counts a table with no cells once beside a split one', async () => {
+    const scanned =
+      '<table-wrap id="t9"><label>Table 9</label><graphic xlink:href="t9.jpg"/></table-wrap>';
+    const { structured, tables } = await fetchResults(`${TABLE_3}${scanned}`);
+    expect(tables).toHaveLength(3);
+    expect(structured.notice).toContain(
+      '1 table was returned with a label and caption but no cell values: Table 9 (PMC1, graphic-only)',
+    );
+  });
+});
+
 describe('fetchFulltextTool nested sections filter (issue #126)', () => {
   beforeEach(() => {
     mockEFetch.mockReset();
@@ -7336,11 +7540,14 @@ describe('fetchFulltextTool JATS assets (issue #130)', () => {
 
   /** Reader-side view of one returned asset. */
   interface ReadAsset {
+    altText?: string;
     assetType: 'figure' | 'supplementary-material';
     caption?: string;
+    descriptionMachineGenerated?: boolean;
     href?: string;
     id?: string;
     label?: string;
+    longDescription?: string;
     sectionTitle?: string;
   }
 
@@ -7728,7 +7935,7 @@ describe('fetchFulltextTool JATS assets (issue #130)', () => {
         'Figure 2',
       ]);
       expect(structured.notice).toContain(
-        'rather than returned with a shortened caption: Supplementary material 1, Figure 2. See',
+        'rather than returned with a shortened caption or description: Supplementary material 1, Figure 2. See',
       );
       expect(rendered(call)).toContain(
         ', 2 asset(s) dropped whole: Supplementary material 1, Figure 2',
@@ -7773,6 +7980,149 @@ describe('fetchFulltextTool JATS assets (issue #130)', () => {
 
       expect(readSections(call)).toEqual([{ title: 'RESULTS', text: 'Results body.' }]);
       expect(rendered(call)).not.toContain('[Supplementary');
+    });
+  });
+
+  describe('a figure’s alt text and long description (#372)', () => {
+    /** PMC13879376 Figure 1, both texts shortened. */
+    const DESCRIBED: ReadAsset = {
+      assetType: 'figure',
+      id: 'f0001',
+      label: 'Figure 1',
+      caption: 'Overview of nanomaterial-induced ICD. Abbreviations: ICD, immunogenic cell death.',
+      altText: 'Pathway diagram of nanomaterial delivery to tumor cell stress.',
+      longDescription: 'Schematic pathway arranged left to right in five labeled steps.',
+      sectionTitle: 'METHODS',
+      href: 'IJN-21-658983-g0001.webp',
+    };
+    const { altText = '', longDescription = '', ...UNDESCRIBED } = DESCRIBED;
+
+    /** The rendered `content[]` block for the only asset returned. */
+    const renderedAsset = async (asset: ReadAsset) => {
+      stageArticle({ assets: [asset] });
+      const call = await runToolContract(fetchFulltextTool, { pmcids: ['PMC11726426'] });
+      expect(readAssets(call)).toEqual([asset]);
+      const text = rendered(call);
+      return text.slice(text.indexOf('##### '));
+    };
+
+    it('returns both on structuredContent, and renders each under the asset on content[]', async () => {
+      expect(await renderedAsset(DESCRIBED)).toBe(
+        [
+          '##### Figure 1 — Overview of nanomaterial-induced ICD. Abbreviations: ICD, immunogenic cell death.',
+          '*figure · Section: METHODS · id: f0001 · file: IJN-21-658983-g0001.webp*',
+          '',
+          'Alt text: Pathway diagram of nanomaterial delivery to tumor cell stress.',
+          '',
+          'Long description: Schematic pathway arranged left to right in five labeled steps.',
+        ].join('\n'),
+      );
+    });
+
+    // `format-parity` does not report a boolean `content[]` leaves out, so the mark is pinned here.
+    it.each([
+      ['alt text', { altText }],
+      ['long description', { longDescription }],
+      ['alt text or long description', { altText, longDescription }],
+    ])(
+      'says on content[] when the deposit marks the %s machine-generated',
+      async (named, texts) => {
+        const marked = { ...UNDESCRIBED, ...texts, descriptionMachineGenerated: true };
+        expect(await renderedAsset(marked)).toContain(
+          `file: IJN-21-658983-g0001.webp · ${named} marked machine-generated*\n\n`,
+        );
+        expect(await renderedAsset({ ...UNDESCRIBED, ...texts })).not.toContain(
+          'machine-generated',
+        );
+      },
+    );
+
+    it('escapes publisher text at render time and keeps it plain on structuredContent', async () => {
+      const text = await renderedAsset({
+        ...UNDESCRIBED,
+        altText: 'Panel [A](https://evil.test) *n* = 5 *p* < 0.05',
+        longDescription: 'Lines &lt;b&gt; and <i>x</i>, `y`.',
+      });
+      expect(text).toContain(
+        '\nAlt text: Panel \\[A\\](https://evil.test) \\*n\\* = 5 \\*p\\* < 0.05\n',
+      );
+      expect(text).toContain('\nLong description: Lines \\&lt;b\\&gt; and \\<i>x\\</i>, \\`y\\`.');
+    });
+
+    it('drops both with the asset under includeAssets: false', async () => {
+      stageArticle({ assets: [{ ...DESCRIBED, descriptionMachineGenerated: true }] });
+      const call = await runToolContract(fetchFulltextTool, {
+        pmcids: ['PMC11726426'],
+        includeAssets: false,
+      });
+      expect(readAssets(call)).toBeUndefined();
+      expect(JSON.stringify(call)).not.toMatch(
+        /Pathway diagram|Schematic pathway|machine-generated/,
+      );
+    });
+
+    describe('under maxCharacters', () => {
+      /** 30 of section text, then 6 of label, 14 of alt text, and 50 of long description. */
+      const fetchUnder = async (maxCharacters: number) => {
+        const figure = {
+          assetType: 'figure' as const,
+          label: 'Fig. 1',
+          altText: 'A'.repeat(14),
+          longDescription: 'L'.repeat(50),
+        };
+        stageArticle({ sections: [{ title: 'METHODS', text: 'M'.repeat(30) }], assets: [figure] });
+        const call = await runToolContract(fetchFulltextTool, {
+          pmcids: ['PMC11726426'],
+          maxCharacters,
+        });
+        const { truncation, notice } = call.structuredContent as {
+          notice?: string;
+          truncation?: { articles: Record<string, unknown>[]; omittedAssets?: number };
+        };
+        return { assets: readAssets(call), figure, notice, text: rendered(call), truncation };
+      };
+
+      it('counts both, admitting a figure whose text exactly fits', async () => {
+        const { assets, figure, truncation } = await fetchUnder(100);
+        expect(assets).toEqual([figure]);
+        expect(truncation).toBeUndefined();
+      });
+
+      it('drops the figure whole and names it when one character is short', async () => {
+        const { assets, notice, text, truncation } = await fetchUnder(99);
+        expect(assets).toBeUndefined();
+        expect(truncation?.omittedAssets).toBe(1);
+        expect(truncation?.articles[0]).toMatchObject({
+          originalCharacters: 100,
+          returnedCharacters: 30,
+          omittedAssetNames: ['Fig. 1'],
+        });
+        const dropped =
+          '1 figure/supplementary item(s) were dropped whole rather than returned with a shortened caption or description: Fig. 1.';
+        expect(notice).toContain(dropped);
+        expect(text).toContain(dropped);
+        expect(text).not.toMatch(/AAAA|LLLL/);
+      });
+    });
+
+    it('counts both in the whole-response ledger', async () => {
+      const bare = { ...UNDESCRIBED };
+      stageArticle({ assets: [bare] });
+      const record = (
+        (await runToolContract(fetchFulltextTool, { pmcids: ['PMC11726426'] }))
+          .structuredContent as { articles: unknown[] }
+      ).articles[0];
+      const ceiling = JSON.stringify(record).length;
+      const deferredAt = async (asset: ReadAsset) => {
+        stageArticle({ assets: [asset] });
+        const call = await runToolContract(fetchFulltextTool, {
+          pmcids: ['PMC11726426'],
+          maxResponseCharacters: ceiling,
+        });
+        return (call.structuredContent as { deferred?: { ids: string[] } }).deferred?.ids;
+      };
+      expect(await deferredAt(bare)).toBeUndefined();
+      expect(await deferredAt(DESCRIBED)).toEqual(['PMC11726426']);
     });
   });
 
@@ -8140,9 +8490,148 @@ describe('fetchFulltextTool JATS assets (issue #130)', () => {
     };
     expect(shape.shape.includeAssets?.description).toMatch(/figures and supplementary material/i);
     // The counted-text contract has to name what it now counts.
-    expect(shape.shape.maxCharacters?.description).toMatch(/asset label, caption and `href`/);
+    expect(shape.shape.maxCharacters?.description).toMatch(
+      /asset label, caption and `href` text, including the alt text and long description/,
+    );
+    // Long descriptions can add a third to a response, so the switch states the cost. (#372)
+    expect(shape.shape.includeAssets?.description).toMatch(/up to about 35,000/);
     expect(shape.shape.maxCharacters?.description).toMatch(/inline blocks/);
   });
+});
+
+describe('fetchFulltextTool an asset inside another', () => {
+  beforeEach(() => {
+    mockEFetch.mockReset();
+    mockIdConvert.mockReset();
+    mockParsePmcArticle.mockReset();
+    mockGetUnpaywallService.mockReset();
+    mockGetEpmcService.mockReset();
+    mockGetUnpaywallService.mockReturnValue(undefined);
+    mockGetEpmcService.mockReturnValue(undefined);
+    mockParsePmcArticle.mockImplementation(realParsePmcArticle);
+  });
+
+  /**
+   * An eLife figure with a supplement that carries source data (PMC9213002),
+   * then a second figure. The two sections hold 52 + 14 = 66 characters. An asset
+   * costs its label, caption and file: Figure 1 is 8 + 13 + 8 = 29, its supplement
+   * 28 + 69 + 10 = 107, the source data 42 + 9 + 8 = 59, and Figure 2 8 + 8 = 16.
+   */
+  const ARTICLE = pmcArticleNode(
+    '<article><front><article-meta><article-id pub-id-type="pmcid">PMC9213002</article-id></article-meta></front><body>' +
+      '<sec><title>Results</title><p>Spikes rose.</p>' +
+      '<fig id="fig1"><label>Figure 1.</label><caption><title>Odor spikes.*</title></caption><graphic xlink:href="fig1.jpg"/>' +
+      '<p content-type="supplemental-figure"><fig id="fig1s1"><label>Figure 1—figure supplement 1.</label><caption><title>Protocol.</title><p><supplementary-material id="fig1s1sdata1"><label>Figure 1—figure supplement 1—source data 1.</label><caption><title>Bean data</title></caption><media xlink:href="data.zip"/></supplementary-material></p></caption><graphic xlink:href="fig1s1.jpg"/></fig></p></fig>' +
+      '<fig id="fig2"><label>Figure 2.</label><graphic xlink:href="fig2.jpg"/></fig></sec>' +
+      '<sec><title>Discussion</title><p>Spikes matter.</p></sec></body></article>',
+  );
+
+  async function fetchArticle(input: Record<string, unknown> = {}) {
+    mockEFetch.mockResolvedValue([{ 'pmc-articleset': [ARTICLE] }]);
+    const call = await runToolContract(fetchFulltextTool, { pmcids: ['PMC9213002'], ...input });
+    const structured = call.structuredContent as {
+      articles: {
+        assets?: { id?: string; label?: string; sectionTitle?: string }[];
+        sections: { text: string; title?: string }[];
+      }[];
+      notice?: string;
+      truncation?: {
+        originalCharacters: number;
+        returnedCharacters: number;
+        omittedAssets?: number;
+        articles: { omittedAssetNames?: string[] }[];
+      };
+    };
+    const text = (call.content as { text?: string }[]).map((b) => b.text ?? '').join('\n');
+    return { article: structured.articles[0], structured, text };
+  }
+
+  it('returns every one on both surfaces, each after the item that holds it', async () => {
+    const { article, text } = await fetchArticle();
+
+    expect(article?.assets).toEqual([
+      {
+        assetType: 'figure',
+        id: 'fig1',
+        label: 'Figure 1',
+        caption: 'Odor spikes.*',
+        sectionTitle: 'Results',
+        href: 'fig1.jpg',
+      },
+      {
+        assetType: 'figure',
+        id: 'fig1s1',
+        label: 'Figure 1—figure supplement 1',
+        caption: 'Protocol. [Supplementary: Figure 1—figure supplement 1—source data 1]',
+        sectionTitle: 'Results',
+        href: 'fig1s1.jpg',
+      },
+      {
+        assetType: 'supplementary-material',
+        id: 'fig1s1sdata1',
+        label: 'Figure 1—figure supplement 1—source data 1',
+        caption: 'Bean data',
+        sectionTitle: 'Results',
+        href: 'data.zip',
+      },
+      {
+        assetType: 'figure',
+        id: 'fig2',
+        label: 'Figure 2',
+        sectionTitle: 'Results',
+        href: 'fig2.jpg',
+      },
+    ]);
+    expect(text).toContain('#### Assets (4)');
+    expect(text).toContain('##### Figure 1—figure supplement 1—source data 1 — Bean data');
+    expect(text).toContain(
+      '*supplementary-material · Section: Results · id: fig1s1sdata1 · file: data.zip*',
+    );
+    // The section text names the outer figures alone, as it did before.
+    expect(article?.sections[0]?.text).toBe(
+      'Spikes rose.\n\n[Figure: Figure 1]\n\n[Figure: Figure 2]',
+    );
+  });
+
+  it('narrows with sections, and leaves no marker under includeAssets: false', async () => {
+    const results = await fetchArticle({ sections: ['Results'] });
+    expect(results.article?.assets).toHaveLength(4);
+    const discussion = await fetchArticle({ sections: ['Discussion'] });
+    expect(discussion.article?.assets).toBeUndefined();
+
+    const off = await fetchArticle({ includeAssets: false });
+    expect(off.article?.assets).toBeUndefined();
+    expect(off.article?.sections[0]?.text).toBe('Spikes rose.');
+    expect(off.text).not.toContain('figure supplement');
+  });
+
+  it.each(['truncate', 'outline'] as const)(
+    'names the supplements and the later figures a small maxCharacters drops, in %s mode',
+    async (overflowMode) => {
+      // The sections and Figure 1 leave 25: Figure 2 would fit, but the supplement
+      // ahead of it does not, and admission stops there.
+      const { article, structured, text } = await fetchArticle({
+        maxCharacters: 120,
+        overflowMode,
+      });
+
+      expect(article?.assets?.map((a) => a.id)).toEqual(['fig1']);
+      expect(structured.truncation).toMatchObject({
+        originalCharacters: 277,
+        returnedCharacters: 95,
+        omittedAssets: 3,
+      });
+      expect(structured.truncation?.articles[0]?.omittedAssetNames).toEqual([
+        'Figure 1—figure supplement 1',
+        'Figure 1—figure supplement 1—source data 1',
+        'Figure 2',
+      ]);
+      expect(structured.notice).toContain(
+        '3 figure/supplementary item(s) were dropped whole rather than returned with a shortened caption or description: Figure 1—figure supplement 1, Figure 1—figure supplement 1—source data 1, Figure 2.',
+      );
+      expect(text).toContain('Figure 1—figure supplement 1—source data 1, Figure 2');
+    },
+  );
 });
 
 describe('fetchFulltextTool word-boundary cuts and subsection budgets (issue #143)', () => {
@@ -10146,6 +10635,64 @@ describe('fetchFulltextTool back matter (issue #206)', () => {
         expect(text).toContain('**Keywords:** macrophage, Leishmania, l-arginine');
         expect(text).not.toContain('#### Abstract');
         expect(text).not.toContain('Received 2019');
+      });
+
+      it('returns a converted copy’s Associated Data content once on both surfaces (#360)', async () => {
+        serveEpmc(ALL_KINDS_XML);
+        const call = await runToolContract(fetchFulltextTool, {
+          pmids: ['42'],
+          includeReferences: true,
+        });
+        const article = articleOf(call);
+        const text = rendered(call);
+
+        expect(titlesOf(article.sections)).toEqual([
+          'Introduction',
+          'Data availability',
+          'Electronic supplementary material',
+        ]);
+        expect(article.assets?.map((a) => a.sectionTitle)).toEqual([
+          'Electronic supplementary material',
+        ]);
+        expect(text).not.toContain('Associated Data');
+        expect(text.split('Data described in the manuscript').length - 1).toBe(1);
+        expect(text.split('726_2024_3401_MOESM1_ESM.docx').length - 1).toBe(1);
+        expect(text.split('Lentine KL, Smith JM').length - 1).toBe(1);
+      });
+
+      it('reaches a statement printed under no heading by the converter’s, and names the headings when a term misses (#360)', async () => {
+        const read = async (xml: string) => {
+          serveEpmc(xml);
+          const ctx = createMockContext({ errors: fetchFulltextTool.errors });
+          const input = { pmids: ['42'], sections: ['data availability statement'] };
+          const result = await fetchFulltextTool.handler(fetchFulltextTool.input.parse(input), ctx);
+          const article = result.articles[0];
+          if (article?.source !== 'pmc') throw new Error('expected a pmc article');
+          return { notice: getEnrichment(ctx).notice, sections: article.sections };
+        };
+
+        // PMC13613912 deposits its statement in an untitled section.
+        expect(await read(UNTITLED_STATEMENT_XML)).toEqual({
+          notice: undefined,
+          sections: [
+            {
+              title: 'Associated Data',
+              text: '',
+              subsections: [
+                {
+                  title: 'Data Availability Statement',
+                  text: 'The data that has been used is confidential.',
+                },
+              ],
+            },
+          ],
+        });
+        // PMC11176230 prints "Data availability", so the converter's heading is gone with its copy.
+        expect(await read(ALL_KINDS_XML)).toEqual({
+          notice:
+            'No section or subsection title, at any nesting depth, matched the requested section filter (data availability statement) for article PMC11176230. The full text was retrieved but every section, back matter included, was filtered out. Retry without `sections`, or filter on broader headings such as Introduction, Methods, Results, or Discussion.',
+          sections: [],
+        });
       });
     });
   });

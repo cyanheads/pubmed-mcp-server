@@ -22,6 +22,7 @@ import {
   type ParsedPmcTableUnextractableReason,
   PMC_NOTICE_TYPES,
 } from '../types.js';
+import { withoutRepeatedAssociatedData } from './pmc-associated-data.js';
 import {
   attrOf,
   CLOSING_PUNCTUATION,
@@ -34,6 +35,7 @@ import {
   isTextNode,
   type JatsNode,
   type JatsNodeList,
+  LIFTED_BLOCK_TAGS,
   linearMath,
   lineTextContent,
   rawTextContent,
@@ -44,19 +46,6 @@ import {
   textContentExcluding,
   textOf,
 } from './pmc-xml-helpers.js';
-
-/**
- * Block content extracted into a field of its own and therefore left out of the
- * prose a section contributes. Each one nested inside a `<p>` would otherwise be
- * flattened into the surrounding sentence — a `<table-wrap>` concatenating
- * adjacent cell values into numbers that never existed, a `<fig>` gluing its
- * label and caption onto the sentence terminator before it. (#111, #130)
- */
-const LIFTED_BLOCK_TAGS: ReadonlySet<string> = new Set([
-  'table-wrap',
-  'fig',
-  'supplementary-material',
-]);
 
 /**
  * JATS block-level elements, which interrupt prose rather than reading inside
@@ -811,9 +800,12 @@ const LABEL_DELIMITERS: ReadonlySet<string> = new Set(['.', '|', ':']);
  * read here and keep their printed form (#209). (#240)
  */
 function floatLabel(label: JatsNode | undefined): string | undefined {
-  const text = textContent(label);
-  const stripped = LABEL_DELIMITERS.has(text.at(-1) ?? '') ? text.slice(0, -1).trimEnd() : text;
-  return stripped || undefined;
+  return withoutDelimiter(textContent(label)) || undefined;
+}
+
+/** `text` without one trailing {@link LABEL_DELIMITERS} character. */
+function withoutDelimiter(text: string): string {
+  return LABEL_DELIMITERS.has(text.at(-1) ?? '') ? text.slice(0, -1).trimEnd() : text;
 }
 
 /**
@@ -1471,7 +1463,8 @@ function extractSection(sec: JatsNode, back = false): ParsedPmcSection | null {
 
 /**
  * Extract every `<table-wrap>` under `root` in document order — pass the
- * `<article>` node.
+ * `<article>` node. A wrap that holds several `<table>`s is several consecutive
+ * entries (see {@link parseTableWrap}).
  *
  * The walk covers the whole article rather than `<body>` alone: about a quarter
  * of real tables sit in `<floats-group>`, `<back>/<sec>`, `<table-wrap-group>`
@@ -1492,17 +1485,22 @@ export function extractPmcTables(root: JatsNode | undefined): ParsedPmcTable[] {
   if (!root) return [];
   const tables: ParsedPmcTable[] = [];
   collectSectioned(root, undefined, tables, (child, tag, sectionTitle) =>
-    tag === 'table-wrap' ? parseTableWrap(child, sectionTitle) : undefined,
+    tag === 'table-wrap' ? parseTableWrap(child, sectionTitle) : [],
   );
   return tables;
 }
 
 /**
- * Walk a subtree in document order, collecting whatever `take` recognizes and
- * carrying the title of the innermost enclosing section down to it. An untitled
- * `<sec>` keeps its parent's title rather than dropping the reader's only
- * positional cue, and an element inside no section at all gets none. A
- * recognized element is not descended into — it parses its own subtree.
+ * Walk a subtree in document order, collecting what `take` reads from each
+ * element — nothing, for one it does not recognize — and carrying the title of
+ * the innermost enclosing section down to it. An untitled `<sec>` keeps its
+ * parent's title rather than dropping the reader's only positional cue, and an
+ * element inside no section at all gets none.
+ *
+ * The walk goes on inside an element it has collected: eLife deposits a figure
+ * supplement as `<fig><p><fig>` and a figure's source data as a
+ * `<supplementary-material>` in its caption, and a supplement can hold source
+ * data of its own (PMC9213002). Each follows the element that holds it.
  *
  * A section here is whatever {@link extractBodySections},
  * {@link extractBackSections} and {@link extractFrontNotes} report as one, under
@@ -1521,7 +1519,7 @@ function collectSectioned<T>(
   node: JatsNode,
   sectionTitle: string | undefined,
   out: T[],
-  take: (child: JatsNode, tag: string, sectionTitle: string | undefined) => T | undefined,
+  take: (child: JatsNode, tag: string, sectionTitle: string | undefined) => T[],
   inBox = false,
   inBack = false,
 ): void {
@@ -1530,11 +1528,7 @@ function collectSectioned<T>(
   for (const child of childrenOf(node)) {
     const tag = tagNameOf(child);
     if (!tag) continue;
-    const collected = take(child, tag, sectionTitle);
-    if (collected) {
-      out.push(collected);
-      continue;
-    }
+    out.push(...take(child, tag, sectionTitle));
     const frontNote = parentTag === 'front' && isPublisherFrontNote(child);
     const own = inBox
       ? undefined
@@ -1554,39 +1548,69 @@ function collectSectioned<T>(
   }
 }
 
-function parseTableWrap(tableWrap: JatsNode, sectionTitle: string | undefined): ParsedPmcTable {
+/**
+ * Read a `<table-wrap>` as one entry per `<table>` it holds, in source order,
+ * each under the wrap's own id, label, caption and section. The parts differ in
+ * column count and header rows, so no single grid could hold them.
+ *
+ * Several `<table>`s in one `<alternatives>` are parts too, not renderings of
+ * one table: SAGE deposits a split table that way (PMC13815466 Table 1 holds
+ * patients' characteristics, then microbiological data), and the other rendering
+ * is a `<graphic>`. In 38 multi-table wraps compared cell by cell, no two
+ * `<table>`s shared even half their cells.
+ *
+ * Every `<table-wrap-foot>` follows the last `<table>` in the deposits seen, with
+ * nothing tying one to a part, so the footnotes go on the last entry rather than
+ * repeating on each. A `<table>` with no rows adds nothing beside one that has
+ * some, and a wrap with no rows at all is one entry that says why. (#362)
+ */
+function parseTableWrap(tableWrap: JatsNode, sectionTitle: string | undefined): ParsedPmcTable[] {
   const id = attrOf(tableWrap, 'id');
   const label = floatLabel(findOne(tableWrap, 'label'));
   const caption = renderCaption(findOne(tableWrap, 'caption'));
-  // One line per footnote or paragraph: a footer is a list of statements, and a
-  // marker run into the previous note (`…dose.*No patient…`) misattributes it. (#185)
-  const footnotes = lineTextContent(findOne(tableWrap, 'table-wrap-foot')) || undefined;
-
-  // Some deposits offer both renderings inside <alternatives>; prefer the markup.
-  const table = findOne(tableWrap, 'table') ?? findOne(findOne(tableWrap, 'alternatives'), 'table');
-  const { rows, headerRowCount } = table
-    ? extractTableRows(table)
-    : { rows: [] as string[][], headerRowCount: 0 };
-
-  return {
+  const shared = {
     ...(id && { id }),
     ...(label && { label }),
     ...(caption && { caption }),
     ...(sectionTitle && { sectionTitle }),
-    headerRowCount,
-    rows,
-    ...(footnotes && { footnotes }),
-    ...(rows.length === 0 && {
-      unextractableReason: classifyUnextractable(tableWrap, table),
-    }),
   };
+  // One line per footnote or paragraph: a footer is a list of statements, and a
+  // marker run into the previous note (`…dose.*No patient…`) misattributes it. (#185)
+  const footnotes = findAll(tableWrap, 'table-wrap-foot')
+    .map((foot) => lineTextContent(foot))
+    .filter(Boolean)
+    .join('\n');
+
+  const tables = childrenOf(tableWrap).flatMap((child) => {
+    const tag = tagNameOf(child);
+    if (tag === 'alternatives') return findAll(child, 'table');
+    return tag === 'table' ? [child] : [];
+  });
+  const parts = tables.map(extractTableRows).filter((part) => part.rows.length > 0);
+
+  if (parts.length === 0) {
+    return [
+      {
+        ...shared,
+        headerRowCount: 0,
+        rows: [],
+        ...(footnotes && { footnotes }),
+        unextractableReason: classifyUnextractable(tableWrap, tables),
+      },
+    ];
+  }
+  return parts.map((part, i) => ({
+    ...shared,
+    ...part,
+    ...(footnotes && i === parts.length - 1 && { footnotes }),
+  }));
 }
 
 function classifyUnextractable(
   tableWrap: JatsNode,
-  table: JatsNode | undefined,
+  tables: JatsNode[],
 ): ParsedPmcTableUnextractableReason {
-  if (findOne(tableWrap, 'tgroup') || findOne(table, 'tgroup')) return 'cals-tgroup';
+  if ([tableWrap, ...tables].some((node) => findOne(node, 'tgroup'))) return 'cals-tgroup';
   if (findOne(tableWrap, 'graphic') || findOne(findOne(tableWrap, 'alternatives'), 'graphic')) {
     return 'graphic-only';
   }
@@ -1704,7 +1728,8 @@ function extractTableRows(table: JatsNode): { headerRowCount: number; rows: stri
 
 /**
  * Extract every `<fig>` and `<supplementary-material>` under `root` in document
- * order — pass the `<article>` node.
+ * order — pass the `<article>` node. One inside another follows it: over 50 eLife
+ * articles, 406 of 793 figures sat in another figure.
  *
  * Whole-article, for the reason the table walk is: 17% of figures and 23% of
  * supplementary material sit outside `<body>` entirely — `<floats-group>`
@@ -1720,7 +1745,7 @@ export function extractPmcAssets(root: JatsNode | undefined): ParsedPmcAsset[] {
   const assets: ParsedPmcAsset[] = [];
   collectSectioned(root, undefined, assets, (child, tag, sectionTitle) => {
     const assetType = ASSET_TAG_TYPES[tag];
-    return assetType ? parseAsset(child, assetType, sectionTitle) : undefined;
+    return assetType ? [parseAsset(child, assetType, sectionTitle)] : [];
   });
   return assets;
 }
@@ -1749,16 +1774,84 @@ function parseAsset(
   // Reading direct children alone returns a pointer with no text at all. The
   // asset's own label and caption win where it deposits them. (#130)
   const label = assetLabel(node);
-  const caption =
+  const deposited =
     renderCaption(findOne(node, 'caption')) ?? renderCaption(findOne(pointer, 'caption'));
+  const isFigure = assetType === 'figure';
+  const beside = isFigure || !deposited ? textBesideCaption(node, assetType) : '';
+  const caption = [deposited, beside].filter(Boolean).join(' ');
 
   return {
     assetType,
     ...(id && { id }),
     ...(label && { label }),
     ...(caption && { caption }),
+    ...(isFigure && figureDescriptions(node, pointer, [label, deposited ?? caption])),
     ...(sectionTitle && { sectionTitle }),
     ...(href && { href }),
+  };
+}
+
+/**
+ * Direct children that carry an asset's caption text outside its `<caption>`.
+ *
+ * A figure's are its notes — sources, abbreviation keys, footnotes — deposited
+ * as `<attrib>` (PMC13816120), as `<statement>` (PMC4715392), or by ACS as a
+ * `<p>` around an `<fn>` (PMC13884711); they end the caption, or are the only
+ * one the figure has. A supplementary item's `<p>` describes the file when
+ * nothing else does (PMC13815748); beside a caption it is publisher boilerplate
+ * repeating it (PMC13815254), so {@link parseAsset} reads it only without one.
+ * (#372)
+ */
+const BESIDE_CAPTION_TAGS: Readonly<Record<ParsedPmcAssetType, ReadonlySet<string>>> = {
+  figure: new Set(['attrib', 'p', 'statement']),
+  'supplementary-material': new Set(['p']),
+};
+
+/**
+ * The text of an asset's {@link BESIDE_CAPTION_TAGS} children in source order,
+ * space-joined. A lifted block inside one is left out, marker included: eLife
+ * nests a figure's supplements in its `<p>`s (PMC13249424), and some deposits
+ * wrap several supplementary files the same way (PMC12699793), where a marker
+ * would read as a caption nobody wrote. (#372)
+ */
+function textBesideCaption(node: JatsNode, assetType: ParsedPmcAssetType): string {
+  const tags = BESIDE_CAPTION_TAGS[assetType];
+  return textContentExcluding(
+    childrenOf(node).filter((child) => tags.has(tagNameOf(child) ?? '')),
+    LIFTED_BLOCK_TAGS,
+  );
+}
+
+/**
+ * A figure's alt text and long description, each read from the `<fig>`, else
+ * from the pointer its `href` comes from — the order its label and caption
+ * follow. Direct children only, so a nested figure keeps its own.
+ *
+ * Alt text that is only one of `repeated` — the label, or the whole caption —
+ * is left out, case and one closing delimiter aside: Elsevier deposits the label
+ * there (PMC6424015). Any other stub is returned as deposited. The
+ * machine-generated mark is read off the texts returned, so it goes with an alt
+ * text left out. (#372)
+ */
+function figureDescriptions(
+  fig: JatsNode,
+  pointer: JatsNode | undefined,
+  repeated: readonly (string | undefined)[],
+): Pick<ParsedPmcAsset, 'altText' | 'descriptionMachineGenerated' | 'longDescription'> {
+  const read = (tag: string) =>
+    [findOne(fig, tag), findOne(pointer, tag)].find((element) => textContent(element));
+  const fold = (text: string) => withoutDelimiter(text).toLowerCase();
+
+  const altElement = read('alt-text');
+  const altFolded = fold(textContent(altElement));
+  const alt = repeated.some((text) => text && fold(text) === altFolded) ? undefined : altElement;
+  const long = read('long-desc');
+  return {
+    ...(alt && { altText: textContent(alt) }),
+    ...(long && { longDescription: textContent(long) }),
+    ...([alt, long].some(
+      (element) => element && attrOf(element, 'content-type') === 'machine-generated',
+    ) && { descriptionMachineGenerated: true }),
   };
 }
 
@@ -2183,6 +2276,17 @@ function renderCitation(node: JatsNode): string {
 }
 
 /**
+ * A `<ref>`'s rendered citation, empty when it holds none. JATS wraps the two
+ * citation forms in `<citation-alternatives>` (the NLM construct carrying both a
+ * structured `<element-citation>` and a readable `<mixed-citation>`), and
+ * `findOne` matches direct children only, so that container is resolved first. A
+ * ref with a direct citation node falls through to itself.
+ */
+function referenceCitation(ref: JatsNode): string {
+  return renderCitation(findOne(ref, 'citation-alternatives') ?? ref);
+}
+
+/**
  * A `<ref>`'s `<label>`, without the one pair of square brackets some deposits
  * print it in: `[19]` is reference 19, and the tool already writes each
  * reference's label and id inside brackets of its own (`[19 R19]`, not
@@ -2221,11 +2325,7 @@ export function extractReferences(root: JatsNode | undefined): ParsedPmcReferenc
       const id = attrOf(ref, 'id');
       if (id && seenIds.has(id)) continue;
 
-      // JATS wraps the two citation forms in <citation-alternatives> (the NLM
-      // construct carrying both a structured <element-citation> and a readable
-      // <mixed-citation>). findOne matches direct children only, so resolve that
-      // container first; refs with a direct citation node fall through to `ref`.
-      const citation = renderCitation(findOne(ref, 'citation-alternatives') ?? ref);
+      const citation = referenceCitation(ref);
       if (!citation) continue;
 
       if (id) seenIds.add(id);
@@ -2249,14 +2349,19 @@ export function extractReferences(root: JatsNode | undefined): ParsedPmcReferenc
  * Parse a single JATS `<article>` node (from PMC EFetch via the ordered parser)
  * into a structured `ParsedPmcArticle`. The input node is the element wrapper
  * itself — `{ article: [...], ':@': { '@_article-type': ... } }` — not the
- * outer `<pmc-articleset>`.
+ * outer `<pmc-articleset>`. The node is not changed: what a converted copy
+ * repeats is left out of a copy of it before anything below reads it. (#360)
  */
 export function parsePmcArticle(articleNode: JatsNode): ParsedPmcArticle {
-  const front = findOne(articleNode, 'front');
+  const article = withoutRepeatedAssociatedData(articleNode, {
+    citation: referenceCitation,
+    pointer: assetPointer,
+  });
+  const front = findOne(article, 'front');
   const articleMeta = findOne(front, 'article-meta');
   const journalMeta = findOne(front, 'journal-meta');
-  const body = findOne(articleNode, 'body');
-  const back = findOne(articleNode, 'back');
+  const body = findOne(article, 'body');
+  const back = findOne(article, 'back');
 
   const pmcId =
     extractArticleId(articleMeta, 'pmcid') ?? extractArticleId(articleMeta, 'pmc-uid') ?? '';
@@ -2276,12 +2381,12 @@ export function parsePmcArticle(articleNode: JatsNode): ParsedPmcArticle {
   const notices = extractNotices(articleMeta);
   const sections = extractBodySections(body);
   const backSections = [...extractBackSections(back), ...extractFrontNotes(front)];
-  const references = extractReferences(articleNode);
-  const tables = extractPmcTables(articleNode);
-  const assets = extractPmcAssets(articleNode);
+  const references = extractReferences(article);
+  const tables = extractPmcTables(article);
+  const assets = extractPmcAssets(article);
 
   const normalizedPmcId = !pmcId ? '' : pmcId.startsWith('PMC') ? pmcId : `PMC${pmcId}`;
-  const articleType = attrOf(articleNode, 'article-type');
+  const articleType = attrOf(article, 'article-type');
 
   return {
     pmcId: normalizedPmcId,

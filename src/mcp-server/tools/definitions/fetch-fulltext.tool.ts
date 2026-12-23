@@ -744,7 +744,8 @@ const ReferenceSchema = z
   .describe('Reference entry');
 
 /**
- * One `<table-wrap>`, hung off the article rather than off a section.
+ * One `<table-wrap>`, or one `<table>` of a wrap that holds several (#362), hung
+ * off the article rather than off a section.
  *
  * The article is the only level that can hold every table: roughly a quarter of
  * real `<table-wrap>` elements sit in `<floats-group>`, `<back>`, a
@@ -772,7 +773,9 @@ const TableSchema = z
     id: z
       .string()
       .optional()
-      .describe('JATS `id` attribute — the target body-text cross-references point at'),
+      .describe(
+        'JATS `id` attribute — the target body-text cross-references point at. Consecutive entries with the same `id` are the parts of one table.',
+      ),
     sectionTitle: z
       .string()
       .optional()
@@ -793,7 +796,7 @@ const TableSchema = z
       .string()
       .optional()
       .describe(
-        '`<table-wrap-foot>` text, one line per footnote or paragraph, joined by `\\n`. A footnote marker deposited as a `<label>` leads its line, followed by a space (`* No patient …`).',
+        '`<table-wrap-foot>` text, one line per footnote or paragraph, joined by `\\n`. A footnote marker deposited as a `<label>` leads its line, followed by a space (`* No patient …`). For a table in several parts, the last part carries the footnotes of all of them.',
       ),
     unextractableReason: z
       .enum(['cals-tgroup', 'graphic-only', 'no-rows'])
@@ -802,7 +805,9 @@ const TableSchema = z
         'Why `rows` is empty — set only then. graphic-only: the table was deposited as an image with no underlying markup. cals-tgroup: the table uses the CALS `<tgroup>` model, which this server does not extract (0 of 283 tables in an open-access survey used it). no-rows: the markup carried no rows. The label and caption are still returned, so a table that could not be read is visible rather than silently missing.',
       ),
   })
-  .describe('One table from the article, with its cells, caption, and owning section');
+  .describe(
+    'One table from the article, or one part of a table deposited in several, with its cells, caption, and owning section',
+  );
 
 /**
  * One `<fig>` or `<supplementary-material>`, hung off the article beside
@@ -834,7 +839,30 @@ const AssetSchema = z
       .describe(
         'Display label as printed, e.g. `Fig. 1`, less one trailing ` |`, `.` or `:` (`Figure 1.` reads `Figure 1`). Some supplements carry a bare number (`1`), kept as deposited here',
       ),
-    caption: z.string().optional().describe('Caption text, with the label excluded'),
+    caption: z
+      .string()
+      .optional()
+      .describe(
+        'Caption text, with the label excluded. A figure caption ends with the notes deposited beside it, such as a source, an abbreviation key, or a footnote, and is those notes alone when the figure has no other caption. For a supplementary item with no caption, the description deposited with the file.',
+      ),
+    altText: z
+      .string()
+      .optional()
+      .describe(
+        'Alternative text the publisher deposits for a figure, placeholders such as `Fig 1 dummy alt text` included. Absent when the deposit has none, when it only repeats `label` or the caption, and on every supplementary item.',
+      ),
+    longDescription: z
+      .string()
+      .optional()
+      .describe(
+        'Long description the publisher deposits for a figure: what the image shows, which can include values the caption lacks. Absent when the deposit has none, and on every supplementary item.',
+      ),
+    descriptionMachineGenerated: z
+      .boolean()
+      .optional()
+      .describe(
+        'True when the deposit marks `altText` or `longDescription` as machine-generated, so a number in it may be read off the image rather than reported by the authors. Absent otherwise, which does not show that a person wrote the text, since not every copy keeps the mark.',
+      ),
     id: z
       .string()
       .optional()
@@ -852,7 +880,9 @@ const AssetSchema = z
         'The `<graphic>`/`<media>` `@xlink:href` exactly as deposited — a pointer into the PMC deposit (`MOL2-20-1253-g001.jpg`), not a fetchable URL. No absolute form of it resolves; read the rendered article at `pmcUrl` instead. Absent when the deposit names no file.',
       ),
   })
-  .describe('One figure or supplementary-material item, with its caption, pointer, and section');
+  .describe(
+    'One figure or supplementary-material item, with its caption, descriptions, pointer, and section',
+  );
 
 const PublicationDateSchema = z
   .object({
@@ -938,13 +968,13 @@ const PmcArticleSchema = z
       .array(TableSchema)
       .optional()
       .describe(
-        'Every `<table-wrap>` the article carries, in document order — from the body and from `<floats-group>`, `<back>` and appendices alike. Absent when the article deposits none, when `includeTables` is false, or when a `sections` filter left none standing.',
+        'Every `<table-wrap>` the article carries, in document order — from the body and from `<floats-group>`, `<back>` and appendices alike. One that holds several `<table>` parts is one entry per part, in order, each repeating its `id`, `label`, `caption` and `sectionTitle`. Absent when the article deposits none, when `includeTables` is false, or when a `sections` filter left none standing.',
       ),
     assets: z
       .array(AssetSchema)
       .optional()
       .describe(
-        'Every `<fig>` and `<supplementary-material>` the article carries, in document order — from the body and from `<floats-group>`, `<back>` and appendices alike. Each one lifted from a section, body or back matter, leaves a `[Figure: <label>]` or `[Supplementary: <label>]` marker at its position in the section text, so reading order survives the lift. Absent when the article deposits none, when `includeAssets` is false, or when a `sections` filter left none standing.',
+        'Every `<fig>` and `<supplementary-material>` the article carries, in document order — from the body and from `<floats-group>`, `<back>` and appendices alike. Each one lifted from a section, body or back matter, leaves a `[Figure: <label>]` or `[Supplementary: <label>]` marker at its position in the section text, so reading order survives the lift. One inside another, such as a figure supplement or the source data in a figure caption, follows the item that holds it and leaves no marker in the section text. Absent when the article deposits none, when `includeAssets` is false, or when a `sections` filter left none standing.',
       ),
     references: z.array(ReferenceSchema).optional().describe('Reference list'),
     epmcId: z
@@ -1200,19 +1230,19 @@ const TruncatedArticleSchema = z
       .number()
       .optional()
       .describe(
-        'Tables this article dropped whole because the budget left no room for them. A table is never cut mid-row, so it is either returned complete or counted here. Absent when none were dropped.',
+        'Tables this article dropped whole because the budget left no room for them. A table is never cut mid-row, so it is either returned complete or counted here. A table in several parts counts once, and its parts are returned or dropped together. Absent when none were dropped.',
       ),
     omittedTableNames: z
       .array(z.string())
       .optional()
       .describe(
-        "The dropped tables by name, in document order — each table's label, else its `id`, else `table <n>` for its position in the article. Names the tables a bare count only hints at, the way `deferred.ids` names deferred articles. Every table from the first that did not fit onward is here: admission stops at that table rather than skipping ahead to a smaller one, so these are contiguous. Absent when none were dropped.",
+        "The dropped tables by name, in document order — each table's label, else its `id`, else `table <n>` for its position in the article, a table in several parts named once. Names the tables a bare count only hints at, the way `deferred.ids` names deferred articles. Every table from the first that did not fit onward is here: admission stops at that table rather than skipping ahead to a smaller one, so these are contiguous. Absent when none were dropped.",
       ),
     omittedAssets: z
       .number()
       .optional()
       .describe(
-        'Figures and supplementary items this article dropped whole because the budget left no room once body sections and tables were served. An asset is never returned with a truncated caption, so it is either returned complete or counted here. Absent when none were dropped.',
+        'Figures and supplementary items this article dropped whole because the budget left no room once body sections and tables were served. An asset is never returned with a truncated caption or description, so it is either returned complete or counted here. Absent when none were dropped.',
       ),
     omittedAssetNames: z
       .array(z.string())
@@ -1248,7 +1278,7 @@ const TruncationSchema = z
       .number()
       .optional()
       .describe(
-        'Tables dropped whole across every budgeted article, because the budget left no room once body sections were served. Absent when none were dropped. Re-request the affected articles with a higher `maxCharacters`, or with `sections` narrowed, to receive them.',
+        'Tables dropped whole across every budgeted article, because the budget left no room once body sections were served, a table in several parts counted once. Absent when none were dropped. Re-request the affected articles with a higher `maxCharacters`, or with `sections` narrowed, to receive them.',
       ),
     omittedAssets: z
       .number()
@@ -1437,25 +1467,56 @@ function sectionCharacters(section: ParsedSection): number {
 }
 
 /**
- * Characters a table costs the budget: everything it renders — label, caption,
- * every cell, footnotes. The whole figure is what admitting the table spends,
- * and a table is admitted or dropped whole, so there is no partial measure to
- * take. (#111)
+ * Characters a table entry costs the budget: everything it renders — label,
+ * caption, every cell, footnotes. The whole figure is what admitting the entry
+ * spends, and a table is admitted or dropped whole, so there is no partial
+ * measure to take. (#111)
  */
 function tableCharacters(table: ParsedPmcTable): number {
   return totalLength([table.label, table.caption, table.footnotes, ...table.rows.flat()]);
 }
 
+/** The entries read from one `<table-wrap>`, one per `<table>` it holds. */
+type TableParts = [ParsedPmcTable, ...ParsedPmcTable[]];
+
+/**
+ * Group table entries by the `<table-wrap>` they were read from — the unit the
+ * budget admits, counts and names, so part of a split table is never returned as
+ * though it were all of it. The parts are consecutive and repeat the wrap's `id`,
+ * which is unique in its article; a wrap deposited without one is recognized by
+ * its label and caption. (#362)
+ */
+function groupTableParts(tables: readonly ParsedPmcTable[]): TableParts[] {
+  const isSameWrap = (a: ParsedPmcTable, b: ParsedPmcTable) =>
+    a.id !== undefined || b.id !== undefined
+      ? a.id === b.id
+      : (a.label ?? a.caption) !== undefined && a.label === b.label && a.caption === b.caption;
+
+  const groups: TableParts[] = [];
+  for (const table of tables) {
+    const open = groups.at(-1);
+    if (open && isSameWrap(open[0], table)) open.push(table);
+    else groups.push([table]);
+  }
+  return groups;
+}
+
 /**
  * Characters an asset costs the budget: the text it carries — label, caption,
- * and the `href` pointer. Positional metadata is excluded, exactly as {@link
- * tableCharacters} excludes `sectionTitle` and `id`: it places the asset rather
- * than being content the caller asked for. An asset is admitted or dropped
- * whole — a caption cut in half is a caption that says something else — so there
- * is no partial measure to take. (#130)
+ * alt text, long description, and the `href` pointer. Positional metadata is
+ * excluded, exactly as {@link tableCharacters} excludes `sectionTitle` and `id`:
+ * it places the asset rather than being content the caller asked for. An asset
+ * is admitted or dropped whole — a caption cut in half is a caption that says
+ * something else — so there is no partial measure to take. (#130, #372)
  */
 function assetCharacters(asset: ParsedPmcAsset): number {
-  return totalLength([asset.label, asset.caption, asset.href]);
+  return totalLength([
+    asset.label,
+    asset.caption,
+    asset.altText,
+    asset.longDescription,
+    asset.href,
+  ]);
 }
 
 /**
@@ -1689,7 +1750,8 @@ function allotSectionBudgets(sizes: number[], budget: BudgetOptions): number[] {
  * Body sections are served first, then tables, then assets, then back-matter
  * sections, each spending what `maxCharacters` has left, in document order. A
  * table or asset that does not fit is dropped whole and counted, never
- * truncated into a partial grid or a caption cut short. Back matter comes last
+ * truncated into a partial grid or a caption cut short, and the parts of a split
+ * table are kept or dropped as one (#362). Back matter comes last
  * so it never displaces a table or figure: it is shortened or dropped the way
  * body sections are, from whatever the rest left. The first `bodySections`
  * entries of `article.sections` are the body; spend order aside, `sections` and
@@ -1757,10 +1819,10 @@ function applyPmcBudget<
   fitSections(article.sections.slice(0, bodySections), budget.maxCharacters);
 
   const fittedTables = fitWholeNamed(
-    tables,
+    groupTableParts(tables),
     remainingAllowance(),
-    tableCharacters,
-    tableDisplayName,
+    (parts) => parts.reduce((sum, part) => sum + tableCharacters(part), 0),
+    ([first], index) => tableDisplayName(first, index),
   );
   returnedCharacters += fittedTables.spent;
   const omittedTables = fittedTables.omittedNames.length;
@@ -1791,7 +1853,7 @@ function applyPmcBudget<
 
   return {
     article: withAssets(
-      withTables({ ...article, sections: kept }, fittedTables.kept),
+      withTables({ ...article, sections: kept }, fittedTables.kept.flat()),
       fittedAssets.kept,
     ),
     omittedSections,
@@ -1952,7 +2014,7 @@ function buildTruncationNotice(truncation: z.infer<typeof TruncationSchema>): st
   // something the deposit does not — so name them on the same terms.
   const droppedAssetNames = truncation.articles.flatMap((a) => a.omittedAssetNames ?? []);
   const omittedAssets = truncation.omittedAssets
-    ? ` ${truncation.omittedAssets} figure/supplementary item(s) were dropped whole rather than returned with a shortened caption: ${droppedAssetNames.join(', ')}.`
+    ? ` ${truncation.omittedAssets} figure/supplementary item(s) were dropped whole rather than returned with a shortened caption or description: ${droppedAssetNames.join(', ')}.`
     : '';
   // Name only the budgets the request actually set — pointing at `maxCharacters`
   // when the caller only capped per-section sends them to a knob that is unset.
@@ -2146,7 +2208,7 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
         .boolean()
         .default(true)
         .describe(
-          "Include the article's figures and supplementary material — `assets[]`, each with its label, caption, enclosing section and deposit pointer. On by default because it is cheaper than tables: a median asset-bearing article grows about 10%, and the body prose already refers to these by label. Set false to omit them, which also removes the `[Figure: …]` / `[Supplementary: …]` markers from the section text, since without the array they point at nothing. Prose-shaped blocks — lists, definition lists, block quotes, boxed text, preformatted blocks, displayed formulae — are section text rather than assets and this switch never affects them. Applies to `source=pmc` results only.",
+          "Include the article's figures and supplementary material — `assets[]`, each with its label, caption, enclosing section and deposit pointer, and a figure's alt text and long description where the publisher deposits them. On by default because it is cheaper than tables: a median asset-bearing article grows about 10%, and the body prose already refers to these by label. Alt text, long descriptions and figure notes add a median of about 1,700 characters to an article that has them, and up to about 35,000. Set false to omit them, which also removes the `[Figure: …]` / `[Supplementary: …]` markers from the section text, since without the array they point at nothing. Prose-shaped blocks — lists, definition lists, block quotes, boxed text, preformatted blocks, displayed formulae — are section text rather than assets and this switch never affects them. Applies to `source=pmc` results only.",
         ),
       maxSections: z
         .number()
@@ -2168,7 +2230,7 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
         .min(1)
         .optional()
         .describe(
-          'Per-article budget for body text, in characters. Counts `source=pmc` section and subsection text — which carries the inline blocks the parser renders in place, such as lists, definition lists, block quotes, boxed text, preformatted blocks and displayed formulae — plus table label, caption, cell and footnote text and asset label, caption and `href` text; or the `source=unpaywall` `content` body. Titles, abstracts, identifiers, licenses, notices, and references are never counted or shortened. Shortened text ends at the last word boundary inside its allowance, so it can come back a few characters under it; a section or subsection whose allowance cannot hold its first word returns no text rather than part of that word, so it is dropped in `truncate` mode and heading-only in `outline` mode, while text that is one unbroken token, such as a sequence or URL, is cut at the allowance. The counted unit is that text alone — the Markdown grid `content[]` renders around the cells (pipes, padding, the divider row, headings) is scaffolding this budget does not measure, so a table renders longer than it costs here. Body sections are served first, then tables, then assets, then back-matter sections, each spending what is left, in document order. For tables and assets, admission stops at the first entry that does not fit, and every entry from there on is dropped whole rather than cut mid-row or returned with a shortened caption, counted in `truncation.omittedTables` / `truncation.omittedAssets` and named in `truncation.articles[].omittedTableNames` / `omittedAssetNames`. Back matter takes only what remains and is shortened or dropped as body sections are; `sections` still returns it after the body. Applied after `sections`, `maxSections`, `includeReferences`, `includeTables`, and `includeAssets`, so semantic filtering is unaffected. This knob alone bounds only bodies: the response-wide ceiling it implies is this value times the number of articles returned, plus every uncounted field. Use `maxResponseCharacters` for a true whole-response ceiling. Omit for the full body.',
+          'Per-article budget for body text, in characters. Counts `source=pmc` section and subsection text — which carries the inline blocks the parser renders in place, such as lists, definition lists, block quotes, boxed text, preformatted blocks and displayed formulae — plus table label, caption, cell and footnote text and asset label, caption and `href` text, including the alt text and long description of a figure; or the `source=unpaywall` `content` body. Titles, abstracts, identifiers, licenses, notices, and references are never counted or shortened. Shortened text ends at the last word boundary inside its allowance, so it can come back a few characters under it; a section or subsection whose allowance cannot hold its first word returns no text rather than part of that word, so it is dropped in `truncate` mode and heading-only in `outline` mode, while text that is one unbroken token, such as a sequence or URL, is cut at the allowance. The counted unit is that text alone — the Markdown grid `content[]` renders around the cells (pipes, padding, the divider row, headings) is scaffolding this budget does not measure, so a table renders longer than it costs here. Body sections are served first, then tables, then assets, then back-matter sections, each spending what is left, in document order. For tables and assets, admission stops at the first one that does not fit, a table in several parts counting as one, and every one from there on is dropped whole rather than cut mid-row or returned with a shortened caption or description, counted in `truncation.omittedTables` / `truncation.omittedAssets` and named in `truncation.articles[].omittedTableNames` / `omittedAssetNames`. Back matter takes only what remains and is shortened or dropped as body sections are; `sections` still returns it after the body. Applied after `sections`, `maxSections`, `includeReferences`, `includeTables`, and `includeAssets`, so semantic filtering is unaffected. This knob alone bounds only bodies: the response-wide ceiling it implies is this value times the number of articles returned, plus every uncounted field. Use `maxResponseCharacters` for a true whole-response ceiling. Omit for the full body.',
         ),
       maxCharactersPerSection: z
         .number()
@@ -4318,9 +4380,11 @@ function formatPmcArticle(
     const j = a.journal;
     const parts: string[] = [];
     if (j.title) parts.push(escapeMarkdownInParagraph(j.title));
-    if (j.volume) {
+    // Some journals number issues and no volumes, so either stands alone. (#366)
+    if (j.volume || j.issue) {
+      const volume = j.volume ? `**${escapeMarkdownInParagraph(j.volume)}**` : '';
       const issue = j.issue ? `(${escapeMarkdownInParagraph(j.issue)})` : '';
-      parts.push(`**${escapeMarkdownInParagraph(j.volume)}**${issue}`);
+      parts.push(`${volume}${issue}`);
     }
     if (j.pages) parts.push(escapeMarkdownInParagraph(j.pages));
     if (j.elocationId) parts.push(escapeMarkdownInParagraph(j.elocationId));
@@ -4456,15 +4520,21 @@ function inlineLines(text: string): string {
 
 /**
  * Render every figure and supplementary item, so a `content[]` reader gets the
- * same caption, pointer and placement `structuredContent` carries rather than a
- * count saying they exist. Each field of `AssetSchema` appears here — that is
- * what `format-parity` verifies. (#130)
+ * same caption, descriptions, pointer and placement `structuredContent` carries
+ * rather than a count saying they exist. Each field of `AssetSchema` appears here
+ * — that is what `format-parity` verifies, except for a boolean, which it does
+ * not report when missing. (#130, #372)
  *
- * Label and caption go through {@link escapeMarkdownInline}, the meta-line
- * values through {@link escapeMarkdownInParagraph}, since they share this
- * server's `*…*`: the parser stores the raw upstream text, and a value carrying
- * `[`, `*` or a tag-shaped `<` would otherwise form a link, emphasis or raw HTML
- * at the render boundary. (#261)
+ * The heading and each description are a whole inline run and go through {@link
+ * escapeMarkdownInline}, the meta-line values through {@link
+ * escapeMarkdownInParagraph}, since they share this server's `*…*`: the parser
+ * stores the raw upstream text, and a value carrying `[`, `*` or a tag-shaped
+ * `<` would otherwise form a link, emphasis or raw HTML at the render boundary.
+ * (#261)
+ *
+ * The machine-generated mark sits on the meta line, above the text it is about.
+ * One flag covers both texts, so with both present it names either rather than
+ * calling each of them machine-generated. (#372)
  *
  * The note about `href` is worth its line: the value is a filename inside the PMC
  * deposit, and an agent that reads it as a URL will spend a request on a 404 for
@@ -4479,13 +4549,24 @@ function formatAssets(assets: z.infer<typeof AssetSchema>[], lines: string[]): v
     const heading = [assetLabelName(asset), asset.caption].filter(Boolean).join(' — ');
     lines.push(`\n##### ${escapeMarkdownInline(heading || 'Asset')}`);
 
+    const described = [
+      asset.altText ? 'alt text' : undefined,
+      asset.longDescription ? 'long description' : undefined,
+    ].filter((name) => name !== undefined);
     const meta = [
       asset.assetType,
       asset.sectionTitle ? `Section: ${escapeMarkdownInParagraph(asset.sectionTitle)}` : undefined,
       asset.id ? `id: ${escapeMarkdownInParagraph(asset.id)}` : undefined,
       asset.href ? `file: ${escapeMarkdownInParagraph(asset.href)}` : undefined,
+      asset.descriptionMachineGenerated
+        ? `${described.join(' or ')} marked machine-generated`
+        : undefined,
     ].filter((part): part is string => part !== undefined);
     lines.push(`*${meta.join(' · ')}*`);
+    if (asset.altText) lines.push(`\nAlt text: ${escapeMarkdownInline(asset.altText)}`);
+    if (asset.longDescription) {
+      lines.push(`\nLong description: ${escapeMarkdownInline(asset.longDescription)}`);
+    }
   }
 }
 
