@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [2.12.10](changelog/2.12.x/2.12.10.md) — 2026-12-26
+
+Vancouver citations name a non-English article's languages, a full-text sections filter finds statements deposited without a heading, and more author names opening with Not that PubMed splits are rejected.
+
 ## [2.12.9](changelog/2.12.x/2.12.9.md) — 2026-12-22
 
 A PubMed query filter on pubmed_find_related, pages of up to 500 rows, operators kept inside the author and language filters, other abstracts, conflict-of-interest statements, and figure descriptions, and fixes to split tables, repeated full-text content, and the citation author check.

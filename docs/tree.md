@@ -1,6 +1,6 @@
 # pubmed-mcp-server - Directory Structure
 
-Generated on: 2026-12-23 05:09:05
+Generated on: 2026-12-26 14:08:37
 
 ```text
 pubmed-mcp-server/
@@ -178,6 +178,7 @@ pubmed-mcp-server/
 │   │           ├── _concepts.ts
 │   │           ├── _europepmc-record.ts
 │   │           ├── _filter-clauses.ts
+│   │           ├── _letters.ts
 │   │           ├── _notices.ts
 │   │           ├── _outline-shares.ts
 │   │           ├── _page-size.ts
@@ -213,7 +214,8 @@ pubmed-mcp-server/
 │   │   │   └── types.ts
 │   │   ├── ncbi/
 │   │   │   ├── formatting/
-│   │   │   │   └── citation-formatter.ts
+│   │   │   │   ├── citation-formatter.ts
+│   │   │   │   └── language-names.ts
 │   │   │   ├── parsing/
 │   │   │   │   ├── article-parser.ts
 │   │   │   │   ├── esummary-parser.ts
@@ -221,6 +223,7 @@ pubmed-mcp-server/
 │   │   │   │   ├── pmc-article-parser.ts
 │   │   │   │   ├── pmc-associated-data.ts
 │   │   │   │   ├── pmc-xml-helpers.ts
+│   │   │   │   ├── section-subjects.ts
 │   │   │   │   ├── text-helpers.ts
 │   │   │   │   └── xml-helpers.ts
 │   │   │   ├── api-client.ts
@@ -358,6 +361,7 @@ pubmed-mcp-server/
 │   │           ├── _cited-by.test.ts
 │   │           ├── _filter-clauses.test.ts
 │   │           ├── _fuzz-helpers.ts
+│   │           ├── _letters.test.ts
 │   │           ├── _mesh-esummary-fixtures.ts
 │   │           ├── _outline-shares.test.ts
 │   │           ├── _page-size.test.ts
@@ -447,6 +451,7 @@ pubmed-mcp-server/
 │   │   │   │   ├── pmc-article-parser.test.ts
 │   │   │   │   ├── pmc-associated-data.test.ts
 │   │   │   │   ├── pmc-xml-helpers.test.ts
+│   │   │   │   ├── section-subjects.test.ts
 │   │   │   │   ├── text-helpers.test.ts
 │   │   │   │   └── xml-helpers.test.ts
 │   │   │   ├── _espell-fixtures.ts
