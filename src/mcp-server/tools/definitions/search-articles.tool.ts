@@ -52,6 +52,7 @@ import {
   quotedFilterClause,
   withoutQuotes,
 } from './_filter-clauses.js';
+import { asciiSyntax } from './_letters.js';
 import { noticeLines } from './_notices.js';
 import { pageSizeCeiling, pageSizeClampNotice } from './_page-size.js';
 import {
@@ -171,7 +172,8 @@ function dateRangeProblem(
 
 /**
  * PubMed query syntax a filter value can hold without holding a term:
- * grouping parentheses, field-tag brackets, and phrase quotes.
+ * grouping parentheses, field-tag brackets, and phrase quotes, each also in the
+ * curly or full-width form {@link asciiSyntax} makes plain.
  */
 const FILTER_SYNTAX = /[()[\]"]/g;
 
@@ -194,7 +196,9 @@ async function filterValue(
 ): Promise<string | undefined> {
   if (!value) return;
   const sanitized = await sanitization.sanitizeString(value, { context: 'text' });
-  if (hasVisibleText(sanitized.replace(FILTER_SYNTAX, ''))) return withoutFormattingTags(value);
+  if (hasVisibleText(asciiSyntax(sanitized).replace(FILTER_SYNTAX, ''))) {
+    return withoutFormattingTags(value);
+  }
   blank.push(path);
   return;
 }
@@ -478,7 +482,7 @@ export const searchArticlesTool = tool('pubmed_search_articles', {
     {
       reason: 'negated_filter',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'An `author` or `language` value has a NOT with no name right before it, as in `NOT Smith J` or `Smith J OR NOT Jones K`, where PubMed does not apply it. A NOT between two names is applied (`Smith J NOT Jones K`). A name that opens with `Not` is searched as an author with that surname (`Not R`), and rejected when PubMed holds none and searches for the word instead (`Not Smith`).',
+      when: 'An `author` or `language` value has a NOT with no name right before it, as in `NOT Smith J` or `Smith J OR NOT Jones K`, where PubMed does not apply it. A NOT between two names is applied (`Smith J NOT Jones K`). A name that opens with `Not` is searched as an author with that surname (`Not R`), and rejected when PubMed does not read it as one name and searches for the word instead (`Not Smith`).',
       recovery:
         'Move the exclusion to `query`, such as `asthma NOT Smith J[Author]` or `asthma NOT english[Language]`, and drop it from the named filter; the same value will be rejected again.',
       retryable: false,
@@ -881,11 +885,11 @@ export const searchArticlesTool = tool('pubmed_search_articles', {
     };
 
     const first = await search({ journal, meshTerms }, deadline);
-    const misread = authorReadAsExclusion(authorFilter?.names ?? [], first.result.queryTranslation);
+    const misread = authorReadAsExclusion(authorFilter?.names ?? [], first.result);
     if (misread !== undefined) {
       throw ctx.fail(
         'negated_filter',
-        `PubMed holds no author under ${markdownCodeSpan(misread)}, so it searched for the word "Not" and the rest of the name apart. To exclude an author, put the NOT in \`query\`; for the surname Not, give initials, such as \`Not R\`.`,
+        `PubMed did not read ${markdownCodeSpan(misread)} as one name: it searched for the word "Not" and the rest of the name apart. To exclude an author, put the NOT in \`query\`. For the surname Not, give initials, such as \`Not R\`; for an organization, search \`query\` for \`"name"[cn]\`.`,
         { fields: ['author'] },
       );
     }

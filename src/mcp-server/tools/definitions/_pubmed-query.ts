@@ -17,6 +17,7 @@ import {
 } from '@/services/ncbi/field-tags.js';
 import { decodeHtmlEntities } from '@/services/ncbi/parsing/text-helpers.js';
 import type { ESearchResult } from '@/services/ncbi/types.js';
+import { pubmedSpelling } from './_letters.js';
 import { markdownCodeSpan } from './_text.js';
 import { hasVisibleText } from './_visible-text.js';
 
@@ -174,19 +175,21 @@ function proximitySearches(clauses: string[]): string[] {
  * advice. The field is read from ESearch's own report of each clause
  * ({@link clauseFieldGroup}), never from the caller's text: a quoted clause
  * keeps its tag, while an unquoted one comes back bare and trimmed, so a bare
- * phrase that is one of the `languages` sent is the language filter's and any
- * other is `unknown`. A clause carrying a proximity modifier is advised on where
- * proximity searching works instead of by its field, and a tagged phrase in a
- * field with proximity search gains the `:~0` search for its words. An
- * untagged phrase never does: ESearch keeps one whole only when none of its
- * words matched a term. Linear in the clauses and languages.
+ * phrase that is one of the `languages` sent, in ESearch's own spelling, is the
+ * language filter's and any other is `unknown`. A clause carrying a proximity
+ * modifier is advised on where proximity searching works instead of by its
+ * field, and a tagged phrase in a field with proximity search gains the `:~0`
+ * search for its words. An untagged phrase never does: ESearch keeps one whole
+ * only when none of its words matched a term. Linear in the clauses and
+ * languages.
  */
 function unmatchedClauseNotices(clauses: string[], languages: readonly string[]): string[] {
-  const sentLanguages = new Set(languages);
+  const sentLanguages = new Set(languages.map(pubmedSpelling));
   const byField = Map.groupBy(clauses, (clause) =>
     clauseProximity(clause)?.kind === 'modifier'
       ? 'proximity'
-      : (clauseFieldGroup(clause) ?? (sentLanguages.has(clause) ? 'language' : 'unknown')),
+      : (clauseFieldGroup(clause) ??
+        (sentLanguages.has(pubmedSpelling(clause)) ? 'language' : 'unknown')),
   );
   return [...byField].map(([field, fieldClauses]) => {
     const advice =

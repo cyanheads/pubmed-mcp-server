@@ -4,11 +4,14 @@
  * its operators as query syntax, so each is applied inside one parenthesized
  * group with every name tagged. A `journal`, `meshTerms`, or `publicationTypes`
  * value is sent as one quoted phrase. Either way no character of the value acts
- * outside its own filter. (#363)
+ * outside its own filter, a curly quote or full-width bracket that PubMed reads as
+ * syntax included. (#363, #376)
  * @module src/mcp-server/tools/definitions/_filter-clauses
  */
 
 import { fieldTagKind } from '@/services/ncbi/field-tags.js';
+import type { ESearchResult } from '@/services/ncbi/types.js';
+import { asciiSyntax, pubmedSpelling } from './_letters.js';
 
 type Operator = 'AND' | 'OR' | 'NOT';
 
@@ -269,9 +272,10 @@ function taggedName(
  * other becomes one parenthesized group with each name tagged and the operators
  * in order, which PubMed applies left to right, the value's own parentheses kept
  * where they group (`(Liu DR[Author] OR Kim JS[Author])`). Text in double quotes
- * is never split. Linear in `value`, and iterative, so nesting has no depth limit.
+ * is never split. Linear in the value, and iterative, so nesting has no depth limit.
  */
-export function booleanFilterClause(value: string, field: BooleanField): BooleanFilter {
+export function booleanFilterClause(written: string, field: BooleanField): BooleanFilter {
+  const value = asciiSyntax(written);
   const read = readTokens(value, field);
   const resolved = resolveOperators(read.tokens, field);
   if (!resolved) return { kind: 'negated' };
@@ -316,12 +320,12 @@ export function booleanFilterClause(value: string, field: BooleanField): Boolean
   const names: string[] = [];
   /** The field tag of each group being written, innermost last. */
   const tags = [tag];
-  let written = '';
+  let clause = '';
   let name: Token[] = [];
   /** Whether what was written last is a name or a group, which PubMed ANDs with the next. */
   let operand = false;
   const write = (text: string) => {
-    written += operand ? ` AND ${text}` : text;
+    clause += operand ? ` AND ${text}` : text;
   };
   const endName = (): boolean => {
     if (name.length === 0) return true;
@@ -345,56 +349,66 @@ export function booleanFilterClause(value: string, field: BooleanField): Boolean
       operand = false;
       tags.push(item.tag ?? tags.at(-1) ?? field);
     } else if (item.kind === 'close') {
-      written += ')';
+      clause += ')';
       operand = true;
       tags.pop();
     } else if (item.kind === 'applied') {
-      written += ` ${item.operator} `;
+      clause += ` ${item.operator} `;
       operand = false;
     }
   }
   if (!endName()) return { kind: 'negated' };
-  return { kind: 'clause', clause: `(${written})`, names };
+  return { kind: 'clause', clause: `(${clause})`, names };
 }
 
-/** The `Not` that opens an author's name, and the first word after it. */
-const OPENING_NOT = /^Not[\s,]+([\p{L}\p{N}][\p{L}\p{N}'’-]*)/u;
+/** A name whose first word is `Not`. */
+const OPENS_WITH_NOT = /^not[^\p{L}\p{N}]/iu;
 
-/** A `Not` that PubMed searched for as a word, and the first word after it. */
-const NOT_AS_WORD = /"not"\[all fields\] and \(*([\p{L}\p{N}][\p{L}\p{N}'’-]*)/giu;
+/** The word "not" searched for in a `QueryTranslation`. */
+const NOT_AS_WORD = /"not"\[all fields\]/i;
+
+/** The letters and digits of `text` as PubMed writes them, which survive its reformatting of a name. */
+const nameKey = (text: string) => pubmedSpelling(text).replace(/[^a-z0-9]+/g, '');
 
 /**
  * The first of an author filter's `names` whose opening `Not` PubMed did not read
  * as a surname. Its author index decides: `Not Christelle` is an author, while
  * `Not Smith` becomes a search for the word "Not" and the author Smith, which is
- * neither that author nor an exclusion. `queryTranslation` shows which one ran. It
- * drops accents, so `Not Müller`, searched as the word and `Muller`, is not found
- * here. Linear in both. (#363)
+ * neither that author nor an exclusion. What ESearch reports shows which one ran.
+ * It writes a name it kept whole as one term (`not, christelle[Author]`). It drops
+ * a name whose last word it does not know, and lists that word as not found, with
+ * or without the `Not` (`Qqqqx` of `Not Garcia Qqqqx`). Any other name is split,
+ * however PubMed reorders, expands, or respells the rest of it, one with an
+ * unknown word before its last included (`Not Qqqqx Garcia`). Linear in the names
+ * and the report. (#363, #376)
  */
 export function authorReadAsExclusion(
   names: readonly string[],
-  queryTranslation: string,
+  { errorList, queryTranslation }: Pick<ESearchResult, 'errorList' | 'queryTranslation'>,
 ): string | undefined {
-  const opened = names.flatMap((name) => {
-    const next = OPENING_NOT.exec(name)?.[1];
-    return next ? [{ name, next: next.toLowerCase() }] : [];
-  });
-  if (opened.length === 0) return;
-  const split = new Set(
-    Array.from(queryTranslation.matchAll(NOT_AS_WORD), ([, next = '']) => next.toLowerCase()),
+  if (!NOT_AS_WORD.test(queryTranslation)) return;
+  const unknown = new Set((errorList?.PhraseNotFound ?? []).map(nameKey).filter(Boolean));
+  const whole = new Set([
+    ...queryTranslation
+      .split(/[()[\]]/)
+      .map((term) => nameKey(term.replace(/^\s*(?:AND|OR|NOT)\s/, ''))),
+    ...[...unknown].flatMap((key) => [key, `not${key}`]),
+  ]);
+  const dropped = (name: string) => unknown.has(nameKey(name.trimEnd().split(/\s/).at(-1) ?? ''));
+  return names.find(
+    (name) => OPENS_WITH_NOT.test(name) && !whole.has(nameKey(name)) && !dropped(name),
   );
-  return opened.find(({ next }) => split.has(next))?.name;
 }
 
 /** A field tag that ends a value (`"Asthma"[mh]`), with the text before it. */
 const CLOSING_BRACKET = /\[([^[\]]*)\]\s*$/;
 
 /**
- * `value` as a quoted filter sends it: with no double quote, since one inside the
- * clause's own quotes would end them (`Lancet" OR "BMJ`).
+ * `value` as a quoted filter sends it: with no double quote, straight or curly,
+ * since one inside the clause's own quotes would end them (`Lancet" OR "BMJ`).
  */
 export function withoutQuotes(value: string): string {
-  return value.replaceAll('"', '');
+  return asciiSyntax(value).replaceAll('"', '');
 }
 
 /**

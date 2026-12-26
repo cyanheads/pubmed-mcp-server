@@ -68,6 +68,17 @@ describe('queryNotices — a bare phrase that is a language sent (issues #294, #
     expect(notices).toHaveLength(1);
     expect(notices[0]?.includes(LANGUAGE_ADVICE)).toBe(advised);
   });
+
+  // ESearch reports the name without its accents (`español[Language]`, 2026-12-26). (#376)
+  it('advises on an accented name, quoting it as PubMed reports it', () => {
+    const { notices } = queryNotices(
+      { queryTranslation: '"french"[Language]', errorList: { PhraseNotFound: ['espanol'] } },
+      ['español', 'french'],
+    );
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain('PubMed matched nothing for `espanol`');
+    expect(notices[0]).toContain(LANGUAGE_ADVICE);
+  });
 });
 
 describe('queryNotices — a NOT PubMed dropped (issue #370)', () => {

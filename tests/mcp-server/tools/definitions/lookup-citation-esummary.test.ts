@@ -765,6 +765,8 @@ describe('the queried author is checked by surname, not by first word (#364)', (
     ['Yildiz M', ['Yıldız M']],
     ['YILDIZ M', ['Yıldız M']],
     ['İnan M', ['Inan M']],
+    ['Əliyev E', ['Aliyev E']],
+    ['Ŋuyen T', ['Nuyen T']],
     // Apostrophes, a space after one, and a surname that ends in one.
     ['O’Brien JM', ["O'Brien JM"]],
     ['O´Brien JM', ["O'Brien JM"]],

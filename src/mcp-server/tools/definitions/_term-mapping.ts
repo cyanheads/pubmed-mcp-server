@@ -11,6 +11,7 @@
 
 import { decodeHtmlEntities } from '@/services/ncbi/parsing/text-helpers.js';
 import type { ESearchResult } from '@/services/ncbi/types.js';
+import { pubmedSpelling } from './_letters.js';
 import { droppedNegation } from './_pubmed-query.js';
 import { markdownCodeSpan } from './_text.js';
 
@@ -26,8 +27,11 @@ export interface MappedTerm extends FilterTerm {
   mapped: string;
 }
 
-/** A clause without its whitespace, which ESearch trims inside the quotes when it reports one. */
-const clauseKey = (clause: string) => clause.replace(/\s+/g, '');
+/**
+ * A clause in the spelling ESearch reports it in (`"TNF-α"` as `"TNF-alpha"`),
+ * without its whitespace, which ESearch trims inside the quotes. (#376)
+ */
+const clauseKey = (clause: string) => pubmedSpelling(clause).replace(/\s+/g, '');
 
 /**
  * The `terms` whose quoted clause ESearch reported matching nothing, each once.

@@ -1221,6 +1221,9 @@ describe('searchArticlesTool', () => {
       // Syntax characters left once the sanitizer strips markup or decodes an entity.
       ['author of parentheses in markup', { author: '<b>( )</b>' }, ['author']],
       ['journal of quote entities', { journal: '&quot;&quot;' }, ['journal']],
+      // Look-alikes PubMed reads as the same syntax. (#376)
+      ['journal of curly quotes', { journal: '“”' }, ['journal']],
+      ['author of full-width parentheses', { author: '（ ）' }, ['author']],
       [
         'meshTerms element of a zero-width space in brackets',
         { meshTerms: ['Adult', '[​]'] },
@@ -4807,10 +4810,78 @@ describe('searchArticlesTool author and language operators (issue #363)', () => 
       },
     });
     const text = readCommonMark(contractText(result));
-    expect(text).toContain('PubMed holds no author under `Not Smith`');
-    expect(text).toContain('for the surname Not, give initials, such as `Not R`');
+    expect(text).toContain(
+      'PubMed did not read `Not Smith` as one name: it searched for the word "Not" and the rest of the name apart',
+    );
+    expect(text).toContain('For the surname Not, give initials, such as `Not R`');
+    // PubMed does hold organizations named so, in its other author field (`Not Without Hope`).
+    expect(text).toContain('for an organization, search `query` for `"name"[cn]`');
     expect(text).toContain('Recovery: Move the exclusion to `query`');
     expect(mockESearch).toHaveBeenCalledTimes(1);
+  });
+
+  // Every form is tabled at `authorReadAsExclusion`; these prove the wiring, with
+  // ESearch's answers of 2026-12-26. (#376)
+  it('rejects a split name PubMed writes back without its accent, naming the one split', async () => {
+    mockESearch.mockResolvedValue(
+      eSearchResultOf(
+        eSearchXml(
+          29_974,
+          'not, christelle[Author] OR not christelle[Author] OR ("Not"[All Fields] AND Muller[Author])',
+        ),
+      ),
+    );
+    const result = await runToolContract(searchArticlesTool, {
+      author: 'Not Christelle OR Not Müller',
+    });
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: { data: { reason: 'negated_filter', retryable: false, fields: ['author'] } },
+    });
+    expect(readCommonMark(contractText(result))).toContain(
+      'PubMed did not read `Not Müller` as one name',
+    );
+    expect(mockESearch).toHaveBeenCalledTimes(1);
+  });
+
+  it('searches on when PubMed dropped a name whole instead of splitting it', async () => {
+    mockESearch.mockResolvedValue(
+      eSearchResultOf(
+        eSearchXml(
+          10_002,
+          '"Not"[All Fields] AND smith j[Author]',
+          '<ErrorList><PhraseNotFound>Muller-Schmidt</PhraseNotFound></ErrorList>',
+        ),
+      ),
+    );
+    const result = await runToolContract(searchArticlesTool, {
+      query: '"not"',
+      author: 'Not Müller-Schmidt OR Smith J',
+      maxResults: 0,
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({
+      totalCount: 10_002,
+      notice: expect.stringContaining('PubMed matched nothing for `Muller-Schmidt`'),
+    });
+  });
+
+  it('keeps curly quotes and full-width brackets inside their own filter', async () => {
+    mockESearch.mockResolvedValue(eSearchResultOf(eSearchXml(0, 'x')));
+    const result = await runToolContract(searchArticlesTool, {
+      query: 'cancer “x”',
+      author: 'Liu DR） OR （Kim JS',
+      journal: 'Lancet” OR “BMJ',
+      language: 'english，french',
+      maxResults: 0,
+    });
+
+    const term =
+      'cancer “x” AND (Liu DR[Author] OR Kim JS[Author]) AND "Lancet OR BMJ"[Journal] AND (english[Language] OR french[Language])';
+    expect(mockESearch.mock.calls[0]?.[0]?.term).toBe(term);
+    expect(result.structuredContent).toMatchObject({ effectiveQuery: term });
   });
 
   it('gives an unmatched side of a language group the language advice, beside its hits', async () => {
@@ -4940,6 +5011,36 @@ describe('searchArticlesTool names PubMed maps to its own (issue #371)', () => {
       appliedFilters: { journal: 'n engl j med', meshTerms: ['Humans', 'myocardial infarction'] },
       notice: `${NEJM_NOTICE} \`heart attack\` was searched as \`"myocardial infarction"[MeSH Terms]\`, the one MeSH term PubMed maps that name to.`,
     });
+  });
+
+  // ESearch reports the value in its own spelling. Captured 2026-12-26. (#376)
+  it('maps a value PubMed reports with its accent and apostrophe respelled', async () => {
+    answers({
+      '("Behçet’s Disease"[MeSH Terms])': eSearchResultOf(
+        eSearchXml(
+          0,
+          '"Behcet\'s Disease"[MeSH Terms]',
+          quotedMiss('"Behcet\'s Disease"[MeSH Terms]'),
+        ),
+      ),
+      '(Behçet’s Disease[MeSH Terms])': eSearchResultOf(
+        eSearchXml(10_920, '"behcet syndrome"[MeSH Terms]'),
+      ),
+      '("behcet syndrome"[MeSH Terms])': eSearchResultOf(eSearchXml(10_920, 'x')),
+    });
+    const result = await runToolContract(searchArticlesTool, {
+      meshTerms: ['Behçet’s Disease'],
+      maxResults: 0,
+    });
+
+    const notice =
+      '`Behçet’s Disease` was searched as `"behcet syndrome"[MeSH Terms]`, the one MeSH term PubMed maps that name to.';
+    expect(result.structuredContent).toMatchObject({
+      totalCount: 10_920,
+      appliedFilters: { meshTerms: ['behcet syndrome'] },
+      notice,
+    });
+    expect(contractText(result)).toContain(notice);
   });
 
   it('gives the empty-result guidance after a substitution that still matches nothing', async () => {

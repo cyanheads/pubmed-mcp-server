@@ -2,8 +2,8 @@
  * @fileoverview Unit tests for the clause each `pubmed_search_articles` filter
  * value becomes (#363): how `author` and `language` operators are applied inside
  * one group, what is sent as written, how a `Not` that opens an author's name was
- * read, and the linear-time cases. The counts named
- * beside a form are ESearch's, 2026-12-22.
+ * read (#376), and the linear-time cases. The counts named beside a form are
+ * ESearch's, 2026-12-22.
  * @module tests/mcp-server/tools/definitions/_filter-clauses.test
  */
 
@@ -22,6 +22,13 @@ const clauseOf = (value: string, field: BooleanField) => {
   const filter = booleanFilterClause(value, field);
   return filter.kind === 'clause' ? filter.clause : filter.kind;
 };
+
+/** The author whose opening `Not` PubMed split off, given what ESearch reported of the search. */
+const misread = (names: string[], queryTranslation: string, PhraseNotFound?: string[]) =>
+  authorReadAsExclusion(names, {
+    queryTranslation,
+    ...(PhraseNotFound && { errorList: { PhraseNotFound } }),
+  });
 
 describe('booleanFilterClause — author (issue #363)', () => {
   it.each([
@@ -148,7 +155,153 @@ describe('authorReadAsExclusion (issue #363)', () => {
       undefined,
     ],
   ])('for %s', (_, names, translation, expected) => {
-    expect(authorReadAsExclusion(names, translation)).toBe(expected);
+    expect(misread(names, translation)).toBe(expected);
+  });
+
+  // PubMed writes the rest of the name in its own spelling and word order, and can
+  // expand, quote, or drop a word of it. Translations captured 2026-12-26. (#376)
+  it.each([
+    ['an accent', 'Not Müller', '"Not"[All Fields] AND Muller[Author]'],
+    ['an accent typed apart', 'Not Mu\u0308ller', '"Not"[All Fields] AND Muller[Author]'],
+    ['a letter with no accent', 'Not Straßer', '"Not"[All Fields] AND Strasser[Author]'],
+    ['a schwa', 'Not Əliyev', '"Not"[All Fields] AND Aliyev[Author]'],
+    ['a curly apostrophe', 'Not O’Brien', '"Not"[All Fields] AND O\'Brien[Author]'],
+    [
+      'two surnames',
+      'Not Garcia Lopez',
+      '"Not"[All Fields] AND ((lopez, garcia[Author] OR garcia, lopez[Author]) OR garcia lopez[Author])',
+    ],
+    [
+      'two accented surnames',
+      'Not García López',
+      '"Not"[All Fields] AND ((lopez, garcia[Author] OR garcia, lopez[Author]) OR garcia lopez[Author])',
+    ],
+    [
+      'particles',
+      'Not de la Cruz',
+      '"Not"[All Fields] AND (la cruz, de[Author] OR de la cruz[Author])',
+    ],
+    [
+      'a surname with a stop in it',
+      'Not St. John',
+      '"Not"[All Fields] AND ((st, john[Author] OR john, st[Author]) OR st john[Author])',
+    ],
+    ['a wildcard', 'Not Muller*', '"Not"[All Fields] AND "muller*"[Author]'],
+    ['quotes', 'Not "Muller"', '"Not"[All Fields] AND "Muller"[Author]'],
+    ['surname and forename', 'Not Muller, Karl', '"Not"[All Fields] AND muller, karl[Author]'],
+    ['a stop after Not', 'Not. Muller', '"not"[All Fields] AND Muller[Author]'],
+    ['a slash after Not', 'Not/Muller', '"Not"[All Fields] AND Muller[Author]'],
+    ['a capital NOT and a stop', 'NOT. Muller', '"not"[All Fields] AND Muller[Author]'],
+    [
+      'a word PubMed expands',
+      'Not Rose de la Cruz',
+      '("Not"[All Fields] AND ("rosa"[MeSH Terms] OR "rosa"[All Fields] OR "rose"[All Fields])) AND (la cruz, de[Author] OR de la cruz[Author])',
+    ],
+    ['a word in another script', 'Not 王 J', '"Not"[All Fields] AND J[Author]'],
+    ['a first-author field tag', 'Not Müller', '"Not"[All Fields] AND Muller[Author - First]'],
+  ])('finds the split of a name with %s', (_, name, translation) => {
+    expect(misread([name], translation)).toBe(name);
+  });
+
+  it('finds the split when PubMed matched one word of the name nowhere', () => {
+    expect(
+      misread(['Not Muller-Schmidt J'], '"Not"[All Fields] AND J[Author]', ['Muller-Schmidt']),
+    ).toBe('Not Muller-Schmidt J');
+    expect(
+      misread(
+        ['Not Qqqqx Garcia', 'Smith J'],
+        '("Not"[All Fields] AND Garcia[Author]) OR smith j[Author]',
+        ['Qqqqx'],
+      ),
+    ).toBe('Not Qqqqx Garcia');
+  });
+
+  it('names the one that was split, not one PubMed holds', () => {
+    expect(
+      misread(
+        ['Not Christelle', 'Not Müller'],
+        'not, christelle[Author] OR not christelle[Author] OR ("Not"[All Fields] AND Muller[Author])',
+      ),
+    ).toBe('Not Müller');
+    expect(
+      misread(
+        ['Liu DR', 'Not Müller'],
+        '(liu, dr[Author] OR liu dr[Author]) NOT ("Not"[All Fields] AND Muller[Author])',
+      ),
+    ).toBe('Not Müller');
+  });
+
+  // Each beside a query that searches the word "not".
+  it.each([
+    ['Not Christelle', '"not"[All Fields] AND (not, christelle[Author] OR not christelle[Author])'],
+    ['Not Chrístelle', '"not"[All Fields] AND (not, christelle[Author] OR not christelle[Author])'],
+    ['Not, Christelle', '"Not"[All Fields] AND not christelle[Author - First]'],
+    ['Not R*', '"Not"[All Fields] AND "not r*"[Author]'],
+    ['Not C.', '"not"[All Fields] AND not c[Author]'],
+    ['Not Müller-Schmidt', '"Not"[All Fields] AND Not Muller-Schmidt[Author]'],
+    ['Not 王', '"Not"[All Fields] AND Not[Author]'],
+  ])('leaves %j, which PubMed kept whole', (name, translation) => {
+    expect(misread([name], translation)).toBeUndefined();
+  });
+
+  // PubMed drops an author it holds nowhere from an OR, and reports it with or
+  // without its Not. Captured 2026-12-26.
+  it.each([
+    ['Not Müller-Schmidt', 'Muller-Schmidt'],
+    // Of several words, ESearch lists the last alone when it drops the name.
+    ['Not Garcia Qqqqx', 'Qqqqx'],
+    ['Not Qqqqx Wwwwz', 'Wwwwz'],
+    ['Not García Müller-Qqqqx', 'Muller-Qqqqx'],
+    ['Not/Müller-Schmidt', 'Muller-Schmidt'],
+    ['Not-Müller', 'Not-Muller'],
+  ])(
+    'leaves %j, which PubMed dropped whole, beside a query that searches the word "not"',
+    (name, reported) => {
+      expect(
+        misread([name, 'Smith J'], '"not"[All Fields] AND smith j[Author]', [reported]),
+      ).toBeUndefined();
+    },
+  );
+
+  it.each(['Notter J', 'Nothnagel M', 'Not', 'Not-Muller', 'Smith Not'])(
+    'reads no Not in %j',
+    (name) => {
+      expect(
+        misread([name], '"Not"[All Fields] AND Muller[Author] AND not muller[Author]'),
+      ).toBeUndefined();
+    },
+  );
+});
+
+/** Curly quotes and full-width brackets and separators, which PubMed reads as syntax. (#376) */
+describe('filter clauses — look-alikes of query syntax', () => {
+  it.each<[string, BooleanField, string]>([
+    ['Liu DR） OR （Kim JS', 'Author', '(Liu DR[Author] OR Kim JS[Author])'],
+    ['“Smith J” OR “Lee K”', 'Author', '("Smith J"[Author] OR "Lee K"[Author])'],
+    ['“Smith J”', 'Author', '"Smith J"[Author]'],
+    ['“Smith J', 'Author', 'Smith J[Author]'],
+    ['«Smith J» ［1au］', 'Author', '"Smith J" [1au]'],
+    ['english，french', 'Language', '(english[Language] OR french[Language])'],
+    [
+      'english； french／german',
+      'Language',
+      '(english[Language] OR french[Language] OR german[Language])',
+    ],
+    ['english＆french', 'Language', '(english[Language] AND french[Language])'],
+    ['english） OR （french', 'Language', '(english[Language] OR french[Language])'],
+    // Letters and apostrophes are sent as written.
+    ['O’Brien É', 'Author', 'O’Brien É[Author]'],
+  ])('sends %j under %s as %j', (value, field, clause) => {
+    expect(clauseOf(value, field)).toBe(clause);
+  });
+
+  it.each([
+    ['Lancet” OR “BMJ', 'Journal', '"Lancet OR BMJ"[Journal]'],
+    ['«NEJM»', 'Journal', '"NEJM"[Journal]'],
+    ['“Asthma”［mh］', 'MeSH Terms', '"Asthma"[mh]'],
+    ['Alzheimer’s Disease', 'MeSH Terms', '"Alzheimer’s Disease"[MeSH Terms]'],
+  ])('sends %j under %s as %j', (value, tag, clause) => {
+    expect(quotedFilterClause(withoutQuotes(value), tag)).toBe(clause);
   });
 });
 
@@ -253,6 +406,9 @@ describe('filter clauses — linear time (issue #363)', () => {
     ['punctuation after Not', (n) => `Not A${fill('.', n)}`],
     ['names that open with Not', (n) => `${fill('Not ab|', n)}b`],
     ['a Not searched as a word, many times', (n) => fill('"Not"[All Fields] AND (', n)],
+    ['accents after Not', (n) => `Not A${fill('\u0301', n)}`],
+    ['Greek letters after Not', (n) => `Not A${fill('α', n)}`],
+    ['curly quotes and full-width brackets', (n) => fill('“a（', n)],
     ['spaces after greek', (n) => `greek,${fill(' ', n)}x`],
     ['a long digit run', (n) => fill('1', n)],
     ['one long line ending in a break', (n) => `${fill('§1 x', n)}\ny`],
@@ -262,7 +418,11 @@ describe('filter clauses — linear time (issue #363)', () => {
     (_label, build) => {
       const run = (value: string) => {
         const author = booleanFilterClause(value, 'Author');
-        authorReadAsExclusion(author.kind === 'clause' ? author.names : ['Not x'], value);
+        misread(
+          author.kind === 'clause' ? [...author.names] : ['Not x'],
+          `"Not"[All Fields] ${value}`,
+          [value],
+        );
         booleanFilterClause(value, 'Language');
         quotedFilterClause(withoutQuotes(value), 'Journal');
       };

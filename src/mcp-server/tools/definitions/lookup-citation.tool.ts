@@ -26,6 +26,7 @@ import {
   EDAM_PUBMED_ID,
   SCHEMA_SCHOLARLY_ARTICLE,
 } from './_concepts.js';
+import { plainLetters } from './_letters.js';
 import { escapeMarkdownInline, escapeMarkdownInParagraph } from './_text.js';
 import { hasVisibleText } from './_visible-text.js';
 
@@ -35,19 +36,6 @@ const SURNAME_PARTICLES: ReadonlySet<string> = new Set(
     ' ',
   ),
 );
-
-/** Letters Unicode gives no decomposition, as a reference list writes them without diacritics. */
-const PLAIN_LETTERS: ReadonlyMap<string, string> = new Map([
-  ['ø', 'o'],
-  ['ł', 'l'],
-  ['đ', 'd'],
-  ['ð', 'd'],
-  ['ı', 'i'],
-  ['ß', 'ss'],
-  ['æ', 'ae'],
-  ['œ', 'oe'],
-  ['þ', 'th'],
-]);
 
 /** An apostrophe, or a mark typed or transliterated as one. */
 const APOSTROPHE = /['`\u00B4\u02B9-\u02BF\u2018-\u201B\u2032\uFF07]/g;
@@ -63,17 +51,10 @@ const GENERATION = /^(?:jr|sr|[2-9](?:nd|rd|th)|ii|iii|iv)$/i;
 
 /**
  * A name as lower-case words of plain letters and digits, hyphens kept inside
- * them. Marks are stripped before normalization as well as after it, which keeps
- * the fold linear in the length of the name.
+ * them. Linear in the length of the name.
  */
 function foldName(name: string): string {
-  return name
-    .replace(APOSTROPHE, '')
-    .toLowerCase()
-    .replace(/\p{M}/gu, '')
-    .normalize('NFKD')
-    .replace(/\p{M}/gu, '')
-    .replace(/[øłđðıßæœþ]/g, (letter) => PLAIN_LETTERS.get(letter) ?? letter)
+  return plainLetters(name.replace(APOSTROPHE, ''))
     .replace(/[\u2010-\u2015\u2212]/g, '-')
     .replace(/[^\p{L}\p{N}-]+/gu, ' ')
     .trim();

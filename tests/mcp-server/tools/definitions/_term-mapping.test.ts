@@ -59,6 +59,32 @@ describe('unmatchedTerms', () => {
     expect(unmatchedTerms(terms, result)).toEqual(terms);
   });
 
+  // ESearch reports each clause in its own spelling; captured 2026-12-26. (#376)
+  it.each([
+    ['a curly apostrophe', mesh('Alzheimer’s Disease'), '"Alzheimer\'s Disease"[MeSH Terms]'],
+    ['an accent', mesh('Behçet’s Disease'), '"Behcet\'s Disease"[MeSH Terms]'],
+    [
+      'an accent typed apart',
+      journal('Anne\u0301e Psychologique'),
+      '"Annee Psychologique"[Journal]',
+    ],
+    ['a Greek letter', mesh('TNF-α'), '"TNF-alpha"[MeSH Terms]'],
+    ['an en dash', mesh('non–small cell lung cancer'), '"non-small cell lung cancer"[MeSH Terms]'],
+  ])('matches a value with %s', (_, term, reported) => {
+    const result = answer('', { warningList: { QuotedPhraseNotFound: [reported] } });
+    expect(unmatchedTerms([term], result)).toEqual([term]);
+  });
+
+  it('keeps apart values that differ by a letter, an apostrophe, or their field', () => {
+    const result = answer('', {
+      warningList: { QuotedPhraseNotFound: ['"Graves\' Disease"[MeSH Terms]'] },
+    });
+    const others = [mesh('Graves Disease'), mesh('Grave’s Disease'), journal('Graves’ Disease')];
+    expect(unmatchedTerms([...others, mesh('Graves’ Disease')], result)).toEqual([
+      mesh('Graves’ Disease'),
+    ]);
+  });
+
   it('finds none when ESearch reports no quoted phrase', () => {
     expect(unmatchedTerms([journal('Lancet')], answer('"Lancet"[Journal]'))).toEqual([]);
   });
@@ -151,7 +177,7 @@ describe('mappedTerms', () => {
     expect(mappedTerms([term], answer(translation))).toEqual([{ ...term, mapped }]);
   });
 
-  it('scales linearly from 5k to 320k characters of translation and value', () => {
+  it('scales linearly from 5k to 320k characters of translation, report, and value', () => {
     const run = (n: number) => {
       const count = Math.floor(n / 28);
       const terms = Array.from({ length: count }, () => mesh('a as  '));
@@ -163,6 +189,10 @@ describe('mappedTerms', () => {
         mappingQuery(wide);
         mappedTerms(wide, answer('"open x"[Journal]'));
         mappedTerms([journal('a')], answer(`"${'1'.repeat(n)}`));
+        unmatchedTerms([journal('é’α'.repeat(n / 3))], {
+          ...result,
+          warningList: { QuotedPhraseNotFound: ['x\u0301'.repeat(n / 2)] },
+        });
       };
     };
     const base = run(5_000);
