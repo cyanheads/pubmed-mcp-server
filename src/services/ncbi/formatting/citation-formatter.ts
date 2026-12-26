@@ -15,6 +15,7 @@ import type {
   ParsedCommentsCorrection,
   ParsedJournalInfo,
 } from '../types.js';
+import { languageName } from './language-names.js';
 
 /** Supported citation output formats. */
 export type CitationStyle = 'apa' | 'mla' | 'bibtex' | 'ris' | 'vancouver';
@@ -1524,8 +1525,10 @@ const VANCOUVER_NOTE_LABELS: Partial<Record<CitationNoticeType, string>> = {
  * provisional volume, issue, pages, and `pii` locator and appends `Epub ahead of
  * print.` after `doi: <doi>.` (closing the DOI, before any `Retraction in:`/
  * `Erratum in:` note) or after `<Year>.` without a DOI. A retraction or erratum
- * follows as a note (`Retraction in: <RefSource>`). A Bookshelf record routes to
- * {@link formatVancouverBook}.
+ * follows as a note (`Retraction in: <RefSource>`). A record in any language but
+ * English names each of its languages, English included, before the DOI
+ * (`English, Spanish.`), as NLM's own citation does. (#373) A Bookshelf record
+ * routes to {@link formatVancouverBook}.
  */
 export function formatVancouver(article: ParsedArticle): string {
   if (isBookRecord(article)) return formatVancouverBook(article);
@@ -1571,6 +1574,11 @@ export function formatVancouver(article: ParsedArticle): string {
   if (locator) {
     const label = journal?.elocationIdType;
     segments.push(label ? `${label}: ${locator}.` : `${locator}.`);
+  }
+
+  const { languages } = article;
+  if (languages?.some((code) => code !== 'eng')) {
+    segments.push(`${languages.map(languageName).join(', ')}.`);
   }
 
   // NLM's `Epub ahead of print.` note (for unassigned ahead-of-print records)

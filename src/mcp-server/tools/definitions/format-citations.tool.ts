@@ -92,7 +92,7 @@ export const formatCitationsTool = tool('pubmed_format_citations', {
             citations: z
               .record(z.string(), z.string())
               .describe(
-                'Citations keyed by style. APA and MLA are Markdown — the journal, volume and book title in *italics*, every other character of the record escaped so it renders as written; BibTeX, RIS and Vancouver are plain text.',
+                'Citations keyed by style. APA and MLA are Markdown — the journal, volume and book title in *italics*, every other character of the record escaped so it renders as written; BibTeX, RIS and Vancouver are plain text. Vancouver names the languages of an article in any but English alone, before the DOI (`German.`, `English, Spanish.`); the other styles leave them out.',
               ),
             notices: z
               .array(NoticeLinkSchema)

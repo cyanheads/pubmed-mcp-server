@@ -481,6 +481,93 @@ describe('formatVancouver', () => {
     const { doi: _doi, ...article } = sampleArticle;
     expect(formatVancouver(article)).not.toContain('doi:');
   });
+
+  // Position, names, and order as in PubMed's own citation of each record, read 2026-12-26. (#373)
+  describe('the languages of the article', () => {
+    const cite = (changes: Partial<ParsedArticle>) =>
+      formatVancouver({ ...sampleArticle, authors: [], title: 'T', ...changes });
+    const journalInfo = {
+      isoAbbreviation: 'J',
+      publicationDate: { year: '2025' },
+      volume: '10',
+      issue: '2',
+      pages: 'Doc043',
+    };
+
+    it.each([
+      [['ger'], 'German.'],
+      [['eng', 'spa'], 'English, Spanish.'],
+      [['spa', 'eng'], 'Spanish, English.'],
+      [['fre', 'ger'], 'French, German.'],
+      [['gre'], 'Greek, Modern.'],
+      [['und'], 'Undetermined Language.'],
+      [['fre', 'ger', 'ita', 'mul'], 'French, German, Italian, Multiple languages.'],
+      [['pus'], 'Pushto.'],
+      [['gla'], 'Scottish Gaelic.'],
+      [['dut'], 'Dutch.'],
+      [['rum'], 'Romanian.'],
+      // A code PubMed has no name for here is printed as it is.
+      [['eng', 'zxx'], 'English, zxx.'],
+      [['constructor'], 'constructor.'],
+    ])('prints %j between the location and the DOI', (languages, printed) => {
+      expect(cite({ journalInfo, languages, doi: '10.1/x' })).toBe(
+        `T. J. 2025;10(2):Doc043. ${printed} doi: 10.1/x`,
+      );
+    });
+
+    it.each([[undefined], [[]], [['eng']]])('prints none for %j', (languages) => {
+      expect(cite({ journalInfo, doi: '10.1/x', ...(languages && { languages }) })).toBe(
+        'T. J. 2025;10(2):Doc043. doi: 10.1/x',
+      );
+    });
+
+    it('closes the reference when there is no DOI', () => {
+      const { doi: _doi, ...withoutDoi } = sampleArticle;
+      expect(
+        formatVancouver({
+          ...withoutDoi,
+          authors: [],
+          title: 'T',
+          journalInfo,
+          languages: ['alb'],
+        }),
+      ).toBe('T. J. 2025;10(2):Doc043. Albanian.');
+    });
+
+    it('follows a pii and precedes the DOI, the Epub note, and a retraction', () => {
+      const { pages: _pages, ...unpaged } = journalInfo;
+      expect(
+        cite({
+          journalInfo: { ...unpaged, elocationId: 'S1', elocationIdType: 'pii' },
+          languages: ['fre'],
+          doi: '10.1/x',
+        }),
+      ).toBe('T. J. 2025;10(2). pii: S1. French. doi: 10.1/x');
+      expect(
+        cite({
+          journalInfo: { isoAbbreviation: 'J', publicationDate: { year: '2025' } },
+          publicationStatus: 'aheadofprint',
+          languages: ['fre'],
+          doi: '10.1/x',
+          commentsCorrections: [{ refType: 'RetractionIn', refSource: 'J. 2026;1:1' }],
+        }),
+      ).toBe('T. J. 2025. French. doi: 10.1/x. Epub ahead of print. Retraction in: J. 2026;1:1.');
+    });
+
+    // PubMed prints none on a Bookshelf record.
+    it('is not on a Bookshelf record', () => {
+      const [chapter] = parseArticleSet(parseArticleSetXml(articleSetXml(GENEREVIEWS_CHAPTER_XML)));
+      if (!chapter) throw new Error('no record parsed');
+      expect(formatVancouver({ ...chapter, languages: ['fre'] })).toBe(formatVancouver(chapter));
+    });
+
+    it('is in no other style', () => {
+      const styles = ['apa', 'mla', 'bibtex', 'ris'] as const;
+      expect(formatCitations({ ...sampleArticle, languages: ['ger'] }, [...styles])).toEqual(
+        formatCitations(sampleArticle, [...styles]),
+      );
+    });
+  });
 });
 
 describe('electronic article locators', () => {
@@ -2807,7 +2894,7 @@ describe('an issue with no volume (#366)', () => {
       '12295847, a supplement',
       SUPPLEMENT_ISSUE_XML,
       'Bressani, R. (1992). [Nutrition and population of the third age]. *Diario de Centro America*, (Suppl), 9–11.',
-      'Bressani R. [Nutrition and population of the third age]. D Cent Am. 1992;(Suppl):9-11.',
+      'Bressani R. [Nutrition and population of the third age]. D Cent Am. 1992;(Suppl):9-11. Spanish.',
     ],
   ])('APA and Vancouver print it (PMID %s)', (_label, xml, apa, vancouver) => {
     const article = record(xml);

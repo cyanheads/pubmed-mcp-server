@@ -1236,6 +1236,17 @@ describe("formatCitationsTool on a record titled with NLM's placeholder (issue #
     expect(text).not.toContain('Not Available');
   });
 
+  it('names the language of a German article in Vancouver, on both surfaces (#373)', async () => {
+    const { entry, text } = await cite('41973606', NO_ENGLISH_TITLE_XML);
+    const reference =
+      'MAK Collect Occup Health Saf. 2025;10(2):Doc043. German. doi: 10.34865/bi116265d10_2or';
+    expect(entry.citations.vancouver?.endsWith(reference)).toBe(true);
+    expect(text).toContain(reference);
+    for (const style of ['apa', 'mla', 'bibtex', 'ris'] as const) {
+      expect(entry.citations[style], style).not.toContain('German');
+    }
+  });
+
   it('prints no title when the record has no original title either (PMID 40453171)', async () => {
     const { entry, text } = await cite('40453171', NO_TITLE_XML);
     expect(entry).not.toHaveProperty('title');
