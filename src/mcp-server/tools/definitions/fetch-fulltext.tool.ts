@@ -243,8 +243,8 @@ type Placed = Pick<ParsedPmcTable, 'enclosing'>;
  * Whether a table or asset sits in a section the filter selected, given the tree
  * the filter left: one of the sections around it is a section that matched,
  * which comes back with everything beneath it. Told by the section itself, never
- * its title, since papers repeat a title: Results often heads a subsection as
- * Methods does, and every unheaded `<notes>` is titled `Notes`. Breadcrumb
+ * its title, since papers repeat a title: a subsection of Results is often headed
+ * as one of Methods is, and every unheaded `<notes>` is titled `Notes`. Breadcrumb
  * ancestors are left out: their own text was cleared because the caller did not
  * ask for it, and a table sitting in one was not asked for either. Read off the
  * *pruned* tree, so a top-level section the `maxSections` slice removed

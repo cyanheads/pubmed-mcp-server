@@ -1403,20 +1403,6 @@ function secTitle(sec: JatsNode): string | undefined {
   return textContent(findOne(sec, 'title')) || loneTitledBlock(sec)?.title || fallbackTitle(sec);
 }
 
-/**
- * The subjects a section's type attributes declare, for one the deposit gives no
- * title, nor a {@link loneTitledBlock} to take one from. A titled section is known
- * by its title alone. A label does not count: the `sections` filter never reads
- * one, and ACS labels a note with its footnote symbol (`#`), so the type is all
- * that finds it. A headless `<app-group>` is no section (see
- * {@link isHeadlessAppGroup}). (#374)
- */
-function secSubjects(sec: JatsNode): string[] | undefined {
-  if (textContent(findOne(sec, 'title')) || loneTitledBlock(sec) || tagNameOf(sec) === 'app-group')
-    return;
-  return declaredSubjects(sec);
-}
-
 /** A block whose {@link ownBlockTitle} became its section's title, rendered without it. */
 function renderBlockWithoutTitle(node: JatsNode): string {
   switch (tagNameOf(node)) {
@@ -1450,7 +1436,9 @@ function renderBlockWithoutTitle(node: JatsNode): string {
  * `<body>` alike (see {@link sectionBlocks}). (#206, #229)
  *
  * A section with no title of its own also carries what its type declares it is
- * about (see {@link secSubjects}). (#374)
+ * about (see {@link declaredSubjects}). A label is no title: the `sections` filter
+ * never reads one, and ACS labels a note with its footnote symbol (`#`), so the
+ * type is all that finds it. An `<app-group>` carries none. (#374)
  */
 function extractSection(
   sec: JatsNode,
@@ -1485,6 +1473,7 @@ function extractSection(
     }
     textParts.push(...sectionBlocks(child));
   }
+  const subjects = title || tagNameOf(sec) === 'app-group' ? undefined : declaredSubjects(sec);
   title ??= fallbackTitle(sec);
 
   const text = textParts.join('\n\n');
@@ -1494,7 +1483,6 @@ function extractSection(
   // reach. A section that never carried prose still drops. (#111)
   if (!text && subsections.length === 0 && !hasLiftedBlockContent(sec)) return null;
 
-  const subjects = secSubjects(sec);
   return {
     ...(title && { title }),
     ...(label && { label }),
