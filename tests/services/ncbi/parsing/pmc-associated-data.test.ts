@@ -330,6 +330,7 @@ describe('what counts as a repeat (#360)', () => {
         assetType: 'supplementary-material',
         id: 'c1',
         caption: 'Survey form.',
+        enclosing: expect.any(Array),
         sectionTitle: 'Supplementary Materials',
         href: 'form.pdf',
       },

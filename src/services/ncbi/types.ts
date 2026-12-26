@@ -1222,6 +1222,12 @@ export interface ParsedPmcAsset {
    */
   descriptionMachineGenerated?: true;
   /**
+   * The sections around the asset, outermost first: the objects `sections` and
+   * `backSections` hold, for the `sections` filter to tell two of one title
+   * apart. Never returned to a caller. (#374)
+   */
+  enclosing?: ParsedPmcSection[];
+  /**
    * The `<graphic>`/`<media>` `@xlink:href`, verbatim. A deposit-relative
    * filename (`MOL2-20-1253-g001.jpg`), not a fetchable URL — no absolute form
    * of it resolves. Use `pmcUrl` for the rendered article.
@@ -1270,6 +1276,13 @@ export interface ParsedPmcJournal {
 /** Parsed PMC article section. */
 export interface ParsedPmcSection {
   label?: string;
+  /**
+   * What the section's type attributes, or those of a footnote directly in it,
+   * declare it is about, as the names of `declaredSubjects`. Set only on a
+   * section with no title in the deposit, for the `sections` filter to read, and
+   * never returned to a caller. (#374)
+   */
+  subjects?: string[];
   subsections?: ParsedPmcSection[];
   text: string;
   title?: string;
@@ -1314,6 +1327,12 @@ export type ParsedPmcTableUnextractableReason = 'cals-tgroup' | 'graphic-only' |
 export interface ParsedPmcTable {
   /** Caption text, without the label. */
   caption?: string;
+  /**
+   * The sections around the table, outermost first: the objects `sections` and
+   * `backSections` hold, for the `sections` filter to tell two of one title
+   * apart. Never returned to a caller. (#374)
+   */
+  enclosing?: ParsedPmcSection[];
   /** The wrap's `<table-wrap-foot>` text, one line per note, on its last entry only. */
   footnotes?: string;
   /** Leading rows of {@link rows} that came from `<thead>` or are all `<th>`. */

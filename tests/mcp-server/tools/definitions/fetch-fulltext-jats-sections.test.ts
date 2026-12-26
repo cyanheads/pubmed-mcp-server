@@ -162,6 +162,84 @@ const BODYLESS_NOTE_ARTICLE = `<article article-type="review-article"><front><ar
 <abstract><p>Background: an update.</p></abstract>
 </article-meta><notes notes-type="status-note"><p>New search for studies and content updated (no change to conclusions)</p></notes></front></article>`;
 
+/** PMC13810590's five back-matter statements by the type each declares, trimmed. */
+const ACS_NOTES: [type: string, text: string][] = [
+  ['data-availability', 'The data supporting this article are available on Zenodo.'],
+  ['si', 'The Supporting Information is available free of charge.'],
+  ['author-contributions', 'D.W. contributed to data curation and writing.'],
+  ['funding-statement', 'The research was supported by project NU23-08-00307.'],
+  ['conflict-of-interest', 'The authors declare no competing financial interest.'],
+];
+const [ACS_DATA, ACS_SI, ACS_AUTHORS, ACS_FUNDING, ACS_CONFLICT] = ACS_NOTES.map(
+  ([, text]) => text,
+);
+const file = (id: string) =>
+  `<supplementary-material id="${id}"><label>File ${id}</label><media xlink:href="${id}.pdf"/></supplementary-material>`;
+const table = (id: string) =>
+  `<table-wrap id="${id}"><label>Table ${id}</label><table><tbody><tr><td>Cell ${id}</td></tr></tbody></table></table-wrap>`;
+
+/**
+ * PMC13810590's shape: ACS heads none of its five closing statements, and names
+ * each one's subject in `notes-type` alone. PMC adds the headed body section
+ * that holds the supplementary file (#374).
+ */
+const ACS_ARTICLE = `<article article-type="research-article"><front><article-meta>
+<article-id pub-id-type="pmcid">PMC13810590</article-id>
+<title-group><article-title>Carbosilane dendrimers and vesicles</article-title></title-group>
+</article-meta></front><body>
+<sec><title>Introduction</title><p>Dendrimers carry nucleic acids.</p></sec>
+<sec><title>Materials and Methods</title><p>Dendrimers were synthesized.</p></sec>
+<sec sec-type="supplementary-material"><title>Supplementary Material</title>${file('sifile1')}</sec>
+</body><back><ack><p>We thank the core facility.</p></ack>
+${ACS_NOTES.map(([type, text]) => `<notes notes-type="${type}"><p>${text}</p></notes>`).join('\n')}
+</back></article>`;
+
+/**
+ * Unheaded statements that hold tables and files, beside headed ones of the same
+ * subjects: a typed note inside another, a footnote group that declares two
+ * subjects, a front note, and a note headed `Support` that is not found by its
+ * type (#374).
+ */
+const TYPED_ARTICLE = `<article article-type="research-article"><front><article-meta>
+<article-id pub-id-type="pmcid">PMC13810591</article-id>
+<title-group><article-title>Statements with files</article-title></title-group>
+</article-meta><notes notes-type="data-availability"><p>Data on request.</p>${file('D1')}</notes></front><body>
+<sec><title>Results</title><p>Result text.</p>${table('R1')}</sec>
+</body><back>
+<notes notes-type="si"><p>Two files.</p>${file('S1')}<sec><title>Movies</title><p>One movie.</p>${file('S2')}${table('S3')}</sec></notes>
+<notes notes-type="funding-statement"><title>Support</title><p>Grant 1.</p>${table('F1')}</notes>
+<fn-group><fn fn-type="COI-statement"><p>None declared.</p>${table('C1')}</fn><fn fn-type="supported-by"><p>Grant 2.</p></fn></fn-group>
+<fn-group><fn fn-type="other"><p>A plain note.</p></fn></fn-group>
+<sec><title>Declarations</title><notes notes-type="author-contributions"><p>All wrote.</p>${table('A1')}</notes>
+<notes notes-type="COI-statement"><p>No conflicts.</p>${table('C2')}</notes></sec>
+</back></article>`;
+
+/**
+ * Sections that share a title or a declared subject, each with a table and a file
+ * of its own: a subsection under Methods and again under Results, as PMC12631470
+ * heads both `Catalyst Characterization`, two appendices, and two unheaded notes.
+ */
+const REPEATED_ARTICLE = `<article article-type="research-article"><front><article-meta>
+<article-id pub-id-type="pmcid">PMC13810592</article-id>
+<title-group><article-title>One title, two sections</article-title></title-group>
+</article-meta></front><body>
+<sec><title>Materials and Methods</title><p>How.</p><sec><title>Characterization</title><p>Instruments.</p>${table('M1')}${file('M2')}</sec></sec>
+<sec><title>Results</title><p>What.</p><sec><title>Characterization</title><p>Spectra.</p>${table('R1')}${file('R2')}</sec></sec>
+</body><back>
+<app-group><app><title>Protocol</title><p>One.</p>${table('A1')}${file('A2')}</app><app><title>Protocol</title><p>Two.</p>${table('B1')}${file('B2')}</app></app-group>
+<notes notes-type="si"><p>First.</p>${table('S1')}${file('S2')}</notes>
+<notes notes-type="si"><p>Second.</p>${table('T1')}${file('T2')}</notes>
+</back></article>`;
+
+/** PMC12771414's author note: ACS gives it the symbol of a footnote as its label, and no title. (#374) */
+const LABELLED_NOTE_ARTICLE = `<article article-type="research-article"><front><article-meta>
+<article-id pub-id-type="pmcid">PMC12771414</article-id>
+<title-group><article-title>Circulating nucleic acids</article-title></title-group>
+</article-meta></front><body><sec><title>Introduction</title><p>Nucleic acids circulate.</p></sec></body><back>
+<notes notes-type="author-contributions"><label>§</label><p>Y.H. and C.J. contributed equally to this work.</p></notes>
+<notes notes-type="conflict-of-interest"><p>The authors declare no competing financial interest.</p></notes>
+</back></article>`;
+
 /** Saved PMC EFetch payloads by the id requested. */
 const ARTICLES: Record<string, string> = {
   '13546078': ARTICLE,
@@ -169,6 +247,10 @@ const ARTICLES: Record<string, string> = {
   '10727567': NESTED_ARTICLE,
   '13037964': PLOS_ARTICLE,
   '8963249': BODYLESS_NOTE_ARTICLE,
+  '13810590': ACS_ARTICLE,
+  '13810591': TYPED_ARTICLE,
+  '13810592': REPEATED_ARTICLE,
+  '12771414': LABELLED_NOTE_ARTICLE,
 };
 
 let fetchSpy: ReturnType<typeof vi.spyOn>;
@@ -518,5 +600,232 @@ describe('pubmed_fetch_fulltext front-matter notes as back matter (#340)', () =>
 
     expect(result.articles).toEqual([]);
     expect(result.unavailable?.[0]).toMatchObject({ reason: 'no-body' });
+  });
+});
+
+describe('pubmed_fetch_fulltext sections filter on a statement with no heading (#374)', () => {
+  const acs = (extra: Record<string, unknown> = {}) =>
+    fetchFulltext({ pmcids: ['PMC13810590'], ...extra });
+  const typed = (extra: Record<string, unknown> = {}) =>
+    fetchFulltext({ pmcids: ['PMC13810591'], includeTables: true, ...extra });
+  type Sections = Awaited<ReturnType<typeof acs>>['article']['sections'];
+  const outline = (sections: Sections) =>
+    sections.map((s) => [s.title, s.text, s.subsections?.map((sub) => [sub.title, sub.text])]);
+
+  it.each([
+    ['data availability', ACS_DATA],
+    ['Data Availability Statement', ACS_DATA],
+    ['availability', ACS_DATA],
+    ['supporting information', ACS_SI],
+    ['author contributions', ACS_AUTHORS],
+    ['Authors’ contributions', ACS_AUTHORS],
+    ['funding', ACS_FUNDING],
+    ['competing interests', ACS_CONFLICT],
+    ['conflict of interest', ACS_CONFLICT],
+    ['Conflicts of Interest', ACS_CONFLICT],
+    ['Declaration of Competing Interest', ACS_CONFLICT],
+  ])('returns the one statement %j names, on both surfaces', async (term, statement) => {
+    const { article, ctx, text } = await acs({ sections: [term] });
+
+    expect(article.sections).toEqual([{ title: 'Notes', text: statement }]);
+    expect(getEnrichment(ctx).notice).toBeUndefined();
+    expect(text).toContain(`#### Notes\n${statement}`);
+    for (const other of ACS_NOTES.map(([, note]) => note).filter((note) => note !== statement))
+      expect(text).not.toContain(other);
+  });
+
+  it('returns every declaration for `declarations`, and not the supplement note', async () => {
+    const { article } = await acs({ sections: ['Declarations'] });
+    expect(article.sections.map((s) => s.text)).toEqual([
+      ACS_DATA,
+      ACS_AUTHORS,
+      ACS_FUNDING,
+      ACS_CONFLICT,
+    ]);
+  });
+
+  it('returns what a heading matched before, the subject left out', async () => {
+    const notes = await acs({ sections: ['notes'] });
+    expect(notes.article.sections.map((s) => s.text)).toEqual(ACS_NOTES.map(([, text]) => text));
+
+    // The headed body section holds the file; the `si` note is not what the term asked for.
+    const supplement = await acs({ sections: ['supplementary material'] });
+    expect(supplement.article.sections.map((s) => s.title)).toEqual(['Supplementary Material']);
+    expect(supplement.article.assets?.map((a) => a.id)).toEqual(['sifile1']);
+  });
+
+  it('keeps document order and the files of each when headings and subjects are mixed', async () => {
+    const { article, ctx } = await acs({
+      sections: ['funding', 'Introduction', 'data availability', 'supplementary'],
+    });
+    expect(outline(article.sections)).toEqual([
+      ['Introduction', 'Dendrimers carry nucleic acids.', undefined],
+      ['Supplementary Material', '[Supplementary: File sifile1]', undefined],
+      ['Notes', ACS_DATA, undefined],
+      ['Notes', ACS_FUNDING, undefined],
+    ]);
+    expect(article.assets?.map((a) => a.id)).toEqual(['sifile1']);
+    expect(getEnrichment(ctx).notice).toBeUndefined();
+  });
+
+  it.each(['ethics', 'acknowledgement of support', 'financial interest', '—', '***'])(
+    'finds nothing for %j, which begins no subject',
+    async (term) => {
+      const { article, ctx } = await acs({ sections: [term] });
+
+      expect(article.sections).toEqual([]);
+      expect(getEnrichment(ctx).notice).toContain(
+        `matched the requested section filter (${term}) for article PMC13810590`,
+      );
+    },
+  );
+
+  it('does not read `materials` as a statement on data and materials', async () => {
+    const { article, ctx } = await typed({ sections: ['materials', 'results'] });
+
+    expect(article.sections.map((s) => s.title)).toEqual(['Results']);
+    expect(getEnrichment(ctx).notice).toContain(
+      'No section or subsection title in PMC13810591 matched the requested term (materials); the other term matched.',
+    );
+  });
+
+  it('names only the terms that matched neither a heading nor a subject', async () => {
+    const { article, ctx } = await acs({ sections: ['funding', 'ethics', 'Introduction'] });
+
+    expect(article.sections.map((s) => s.text)).toEqual([
+      'Dendrimers carry nucleic acids.',
+      ACS_FUNDING,
+    ]);
+    expect(getEnrichment(ctx).notice).toContain(
+      'No section or subsection title in PMC13810590 matched the requested term (ethics); the other terms matched.',
+    );
+  });
+
+  it('caps the statements a subject matched, and names the ones cut', async () => {
+    const { article, result } = await acs({
+      sections: ['funding', 'competing interests', 'data availability'],
+      maxSections: 2,
+    });
+
+    expect(article.sections.map((s) => s.text)).toEqual([ACS_DATA, ACS_FUNDING]);
+    expect(result.sectionCap?.articles).toEqual([
+      { id: 'PMC13810590', omittedSections: [{ title: 'Notes' }] },
+    ]);
+  });
+
+  it('spends a budget on the body first when a subject matched the back matter', async () => {
+    const intro = 'Dendrimers carry nucleic acids.';
+    const { article, result } = await acs({
+      sections: ['Introduction', 'funding'],
+      maxCharacters: intro.length,
+    });
+
+    expect(outline(article.sections)).toEqual([['Introduction', intro, undefined]]);
+    expect(result.truncation?.omittedSections).toBe(1);
+  });
+
+  it('returns a typed footnote’s whole untitled group, with its table', async () => {
+    const { article, text } = await typed({ sections: ['competing interests'] });
+
+    expect(outline(article.sections)).toEqual([
+      ['Footnotes', 'None declared.\n\nGrant 2.', undefined],
+      ['Declarations', '', [['Notes', 'No conflicts.']]],
+    ]);
+    expect(article.tables?.map((t) => t.id)).toEqual(['C1', 'C2']);
+    expect(article.assets).toBeUndefined();
+    expect(text).toContain('Cell C1');
+    expect(text).not.toContain('Cell A1');
+  });
+
+  it('keeps the files of the statement matched, and of no other section titled Notes', async () => {
+    const data = await typed({ sections: ['data availability'] });
+    expect(data.article.sections.map((s) => s.text)).toEqual([
+      'Data on request.\n\n[Supplementary: File D1]',
+    ]);
+    expect(data.article.assets?.map((a) => a.id)).toEqual(['D1']);
+    expect(data.article.tables).toBeUndefined();
+
+    // A headed subsection of an unheaded statement comes back with it, files included.
+    const si = await typed({ sections: ['supporting information'] });
+    expect(si.article.sections[0]?.subsections?.map((s) => s.title)).toEqual(['Movies']);
+    expect(si.article.assets?.map((a) => a.id)).toEqual(['S1', 'S2']);
+    expect(si.article.tables?.map((t) => t.id)).toEqual(['S3']);
+  });
+
+  it('drops the files of a statement the cap cut', async () => {
+    const { article } = await typed({
+      sections: ['supporting information', 'data availability'],
+      maxSections: 1,
+    });
+    expect(article.assets?.map((a) => a.id)).toEqual(['S1', 'S2']);
+  });
+
+  it('finds a statement whose only heading is a footnote symbol', async () => {
+    const { article, ctx, text } = await fetchFulltext({
+      pmcids: ['PMC12771414'],
+      sections: ['author contributions'],
+    });
+    const statement = 'Y.H. and C.J. contributed equally to this work.';
+    expect(article.sections).toEqual([{ label: '§', text: statement }]);
+    expect(getEnrichment(ctx).notice).toBeUndefined();
+    expect(text).toContain(statement);
+  });
+
+  it('finds a headed statement by its heading only', async () => {
+    const funding = await typed({ sections: ['funding'] });
+    expect(outline(funding.article.sections)).toEqual([
+      ['Footnotes', 'None declared.\n\nGrant 2.', undefined],
+    ]);
+    expect(funding.article.tables?.map((t) => t.id)).toEqual(['C1']);
+
+    const support = await typed({ sections: ['support'] });
+    expect(support.article.sections.map((s) => s.title)).toEqual(['Support']);
+    expect(support.article.tables?.map((t) => t.id)).toEqual(['F1']);
+  });
+
+  it.each([{}, { sections: ['funding'] }, { sections: ['notes'], includeAssets: false }])(
+    'adds no field to the output under %j',
+    async (extra) => {
+      for (const { result } of [await acs(extra), await typed(extra)]) {
+        const json = JSON.stringify(result);
+        expect(json).not.toMatch(/"(subjects|enclosing)":/);
+        expect(fetchFulltextTool.output.parse(result)).toEqual(result);
+      }
+    },
+  );
+});
+
+describe('pubmed_fetch_fulltext sections filter on tables and files under a repeated title', () => {
+  const kept = async (extra: Record<string, unknown>) => {
+    const { article, text } = await fetchFulltext({
+      pmcids: ['PMC13810592'],
+      includeTables: true,
+      ...extra,
+    });
+    const ids = [...(article.tables ?? []), ...(article.assets ?? [])].map((item) => item.id);
+    const all = ['M1', 'M2', 'R1', 'R2', 'A1', 'A2', 'B1', 'B2', 'S1', 'S2', 'T1', 'T2'];
+    expect(all.filter((id) => new RegExp(`(Cell|File) ${id}\\b`).test(text)).sort()).toEqual(
+      [...ids].sort(),
+    );
+    return ids;
+  };
+
+  it('keeps those of the section matched, not of one elsewhere with the same subsection title', async () => {
+    expect(await kept({ sections: ['Materials and Methods'] })).toEqual(['M1', 'M2']);
+    expect(await kept({ sections: ['results'] })).toEqual(['R1', 'R2']);
+  });
+
+  it('keeps those of every section the term matched', async () => {
+    expect(await kept({ sections: ['characterization'] })).toEqual(['M1', 'R1', 'M2', 'R2']);
+    expect(await kept({ sections: ['protocol'] })).toEqual(['A1', 'B1', 'A2', 'B2']);
+    expect(await kept({ sections: ['supporting information'] })).toEqual(['S1', 'T1', 'S2', 'T2']);
+  });
+
+  it.each([
+    ['a title', 'protocol', ['A1', 'A2']],
+    ['a declared subject', 'supporting information', ['S1', 'S2']],
+    ['a breadcrumb', 'characterization', ['M1', 'M2']],
+  ])('drops those of a section the cap cut when a kept one shares %s', async (_what, term, ids) => {
+    expect(await kept({ sections: [term], maxSections: 1 })).toEqual(ids);
   });
 });

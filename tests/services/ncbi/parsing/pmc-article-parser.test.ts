@@ -18,6 +18,7 @@ import {
   parsePmcArticle,
 } from '@/services/ncbi/parsing/pmc-article-parser.js';
 import type { JatsNode } from '@/services/ncbi/parsing/pmc-xml-helpers.js';
+import { subjectKey } from '@/services/ncbi/parsing/section-subjects.js';
 
 /** Build a text node. */
 const t = (text: string): JatsNode => ({ '#text': text });
@@ -4722,10 +4723,12 @@ describe('back matter as sections (#206)', () => {
     expect(parsed.backSections).toEqual([
       {
         title: 'Footnotes',
+        subjects: expect.arrayContaining(['abbreviation']),
         text: 'Abbreviations:\n- AEs — adverse events\n- CNS — central nervous system',
       },
       {
         title: 'Footnotes',
+        subjects: expect.arrayContaining(['equal contribution', 'supplementary material']),
         text:
           'HH and XZ contributed equally to this work.\n\n' +
           'Data sharing not applicable to this article.\n\n' +
@@ -4810,6 +4813,133 @@ describe('back matter as sections (#206)', () => {
   });
 });
 
+describe('the subject a section with no heading declares (#374)', () => {
+  const CONFLICT = 'competing interests statement';
+  const FUNDING = 'funding statement';
+  const table = (id: string) =>
+    `<table-wrap id="${id}"><table><tbody><tr><td>${id}</td></tr></tbody></table></table-wrap>`;
+  const file = (id: string) =>
+    `<supplementary-material id="${id}"><media xlink:href="${id}.pdf"/></supplementary-material>`;
+
+  const parseArticle = ({ front = '', body = '', back = '' }) =>
+    parsePmcArticle(
+      jatsArticle(
+        '<article xmlns:xlink="http://www.w3.org/1999/xlink"><front><article-meta><article-id pub-id-type="pmcid">PMC1</article-id></article-meta>' +
+          `${front}</front><body><sec><title>Results</title><p>Body.</p></sec>${body}</body><back>${back}</back></article>`,
+      ),
+    );
+  /** Whether a section declares the subject named, else its absence. */
+  const declares = (subjects: string[] | undefined, name: string) =>
+    subjects?.includes(subjectKey(name)) ?? false;
+
+  it('carries the subject of an untitled <notes> beside the title its element names', () => {
+    const { backSections } = parseArticle({
+      front: '<notes notes-type="data-availability"><p>On request.</p></notes>',
+      back:
+        '<notes notes-type="COI-statement"><p>None.</p></notes>' +
+        '<notes notes-type="funding-statement"><p>Grant.</p></notes>' +
+        '<notes><p>Untyped.</p></notes>',
+    });
+    expect(backSections?.map((s) => [s.title, s.text])).toEqual([
+      ['Notes', 'None.'],
+      ['Notes', 'Grant.'],
+      ['Notes', 'Untyped.'],
+      ['Notes', 'On request.'],
+    ]);
+    expect(backSections?.map((s) => declares(s.subjects, CONFLICT))).toEqual([
+      true,
+      false,
+      false,
+      false,
+    ]);
+    expect(backSections?.map((s) => declares(s.subjects, FUNDING))).toEqual([
+      false,
+      true,
+      false,
+      false,
+    ]);
+    expect(declares(backSections?.[3]?.subjects, 'data availability statement')).toBe(true);
+    expect(backSections?.[2]).not.toHaveProperty('subjects');
+  });
+
+  it('carries the subjects of the footnotes in an untitled group, and of an untitled body <sec>', () => {
+    const { sections, backSections } = parseArticle({
+      body: '<sec sec-type="supplementary-material"><p>Files.</p></sec>',
+      back: '<fn-group><fn fn-type="COI-statement"><p>None.</p></fn><fn fn-type="supported-by"><p>Grant.</p></fn></fn-group>',
+    });
+    expect(sections.map((s) => declares(s.subjects, 'supplementary material'))).toEqual([
+      false,
+      true,
+    ]);
+    expect(backSections?.[0]?.title).toBe('Footnotes');
+    expect(declares(backSections?.[0]?.subjects, CONFLICT)).toBe(true);
+    expect(declares(backSections?.[0]?.subjects, FUNDING)).toBe(true);
+  });
+
+  it.each([
+    ['a title', '<notes notes-type="COI-statement"><title>Notes</title><p>None.</p></notes>'],
+    [
+      'the title of the one list it holds',
+      '<sec sec-type="COI-statement"><list><title>Interests</title><list-item><p>None.</p></list-item></list></sec>',
+    ],
+  ])('carries no subject on a section headed by %s', (_heading, back) => {
+    const { backSections } = parseArticle({ back });
+    expect(backSections).toHaveLength(1);
+    expect(backSections?.[0]).not.toHaveProperty('subjects');
+  });
+
+  // The filter never reads a label, so the type is all that finds one of these. ACS
+  // marks a note with the symbol of its footnote (PMC12771414).
+  it.each(['#', '1', 'Supplementary Material'])(
+    'carries the subject of an untitled section labelled %j',
+    (label) => {
+      const { backSections } = parseArticle({
+        back: `<notes notes-type="COI-statement"><label>${label}</label><p>None.</p></notes>`,
+      });
+      expect(backSections).toEqual([{ label, subjects: expect.any(Array), text: 'None.' }]);
+      expect(declares(backSections?.[0]?.subjects, CONFLICT)).toBe(true);
+    },
+  );
+
+  it('names every section around a table or asset by the section itself, outermost first', () => {
+    const { sections, backSections, tables, assets } = parseArticle({
+      front: `<notes notes-type="data-availability"><p>Files:</p>${file('F1')}</notes>`,
+      body:
+        `<sec><title>Methods</title><sec><title>Assay</title>${table('T1')}</sec></sec>` +
+        `<sec><title>Findings</title><sec><title>Assay</title>${table('T2')}<sec><p>Untitled.</p>${file('F2')}</sec></sec></sec>` +
+        `<boxed-text><caption><title>Box</title></caption><p>Text.</p>${table('T3')}<sec><title>Inner</title>${file('F3')}</sec></boxed-text>` +
+        table('T4'),
+      back:
+        `<app-group><app><title>Appendix A</title>${table('T5')}</app></app-group>` +
+        `<notes notes-type="si"><p>Files:</p><sec><title>Movies</title>${file('F4')}</sec></notes>` +
+        `<notes notes-type="si"><p>More:</p>${file('F5')}</notes>`,
+    });
+    const [, methods, findings, box] = sections;
+    const [appendix, first, second, data] = backSections ?? [];
+    const placed = new Map([...(tables ?? []), ...(assets ?? [])].map((i) => [i.id, i.enclosing]));
+    const untitled = findings?.subsections?.[0]?.subsections?.[0];
+    expect(untitled?.text).toContain('Untitled.');
+    const expected = {
+      T1: [methods, methods?.subsections?.[0]],
+      T2: [findings, findings?.subsections?.[0]],
+      T3: [box],
+      T5: [appendix],
+      F1: [data],
+      F2: [findings, findings?.subsections?.[0], untitled],
+      F3: [box],
+      F4: [first, first?.subsections?.[0]],
+      F5: [second],
+    };
+    for (const [id, around] of Object.entries(expected)) {
+      expect(around, id).not.toContain(undefined);
+      expect(placed.get(id), id).toHaveLength(around.length);
+      for (const [i, section] of around.entries()) expect(placed.get(id)?.[i], id).toBe(section);
+    }
+    expect(placed.has('T4')).toBe(true);
+    expect(placed.get('T4')).toBeUndefined();
+  });
+});
+
 describe('front-matter notes read as back matter (#340)', () => {
   const XLINK = 'xmlns:xlink="http://www.w3.org/1999/xlink"';
   const BODY = '<sec><title>Results</title><p>Body text.</p></sec>';
@@ -4869,9 +4999,14 @@ describe('front-matter notes read as back matter (#340)', () => {
       body: BODY,
     });
     expect(parsed.backSections).toEqual([
-      { title: 'Notes', text: 'Editorial on the Research Topic Plant virus evolution' },
       {
         title: 'Notes',
+        subjects: ['frontier research topic'],
+        text: 'Editorial on the Research Topic Plant virus evolution',
+      },
+      {
+        title: 'Notes',
+        subjects: ['statu note'],
         text: 'New search for studies and content updated (no change to conclusions)',
       },
     ]);
@@ -4886,7 +5021,7 @@ describe('front-matter notes read as back matter (#340)', () => {
     });
     expect(parsed.backSections).toEqual([
       { title: 'Acknowledgments', text: 'We thank the lab.' },
-      { title: 'Notes', text: note },
+      { title: 'Notes', subjects: ['publisher note dup'], text: note },
       { title: 'PUBLISHER’S NOTE', text: note },
     ]);
   });
@@ -4936,7 +5071,9 @@ describe('front-matter notes read as back matter (#340)', () => {
       front: '<notes notes-type="status-note"><p>New search for studies.</p></notes>',
     });
     expect(parsed.sections).toEqual([]);
-    expect(parsed.backSections).toEqual([{ title: 'Notes', text: 'New search for studies.' }]);
+    expect(parsed.backSections).toEqual([
+      { title: 'Notes', subjects: ['statu note'], text: 'New search for studies.' },
+    ]);
   });
 
   it('reads a front note’s self-citation as the reference list reads it (pmc12806063)', () => {
@@ -5202,6 +5339,7 @@ describe('trailing delimiters on table and asset labels (#240)', () => {
         assetType: 'supplementary-material',
         id: 'S1',
         label: 'Supplementary file 1',
+        enclosing: [parsed.sections?.[0]],
         sectionTitle: 'S',
         href: 's1.pdf',
       },
@@ -6249,7 +6387,7 @@ describe('Europe PMC converted-copy keywords (#342)', () => {
       {
         title: 'Publisher Note',
         text: '',
-        subsections: [{ text: 'Keywords: not-a-keyword' }],
+        subsections: [{ subjects: ['kwd group'], text: 'Keywords: not-a-keyword' }],
       },
     ]);
 

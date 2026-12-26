@@ -46,6 +46,7 @@ import {
   textContentExcluding,
   textOf,
 } from './pmc-xml-helpers.js';
+import { declaredSubjects } from './section-subjects.js';
 
 /**
  * JATS block-level elements, which interrupt prose rather than reading inside
@@ -1115,6 +1116,12 @@ function renderDispFormula(formula: JatsNode): string {
 // ─── Body Sections ──────────────────────────────────────────────────────────
 
 /**
+ * The section each element was read into, filled as the sections are built and
+ * read by {@link collectSectioned} to name the sections around a table or asset.
+ */
+type SectionNodes = Map<JatsNode, ParsedPmcSection>;
+
+/**
  * Extract body sections from a `<body>` node, walking children in document order.
  * Consecutive bare `<p>` siblings — and any block element sitting directly under
  * `<body>` — are collected into an untitled section so articles with mixed
@@ -1135,8 +1142,11 @@ function renderDispFormula(formula: JatsNode): string {
  * from the abstract above it. Untitled blocks on either side of it are not its
  * content and stay in untitled sections of their own. (#148)
  */
-export function extractBodySections(body: JatsNode | undefined): ParsedPmcSection[] {
-  return body ? extractSections(childrenOf(body), false) : [];
+export function extractBodySections(
+  body: JatsNode | undefined,
+  nodes: SectionNodes = new Map(),
+): ParsedPmcSection[] {
+  return body ? extractSections(childrenOf(body), false, nodes) : [];
 }
 
 /**
@@ -1146,8 +1156,8 @@ export function extractBodySections(body: JatsNode | undefined): ParsedPmcSectio
  * {@link BACK_SECTION_TAGS}), taking the title its element names when it carries
  * neither a title nor a label (see {@link BACK_MATTER_TITLES}). (#206)
  */
-function extractBackSections(back: JatsNode | undefined): ParsedPmcSection[] {
-  return back ? extractSections(childrenOf(back), true) : [];
+function extractBackSections(back: JatsNode | undefined, nodes: SectionNodes): ParsedPmcSection[] {
+  return back ? extractSections(childrenOf(back), true, nodes) : [];
 }
 
 /**
@@ -1169,8 +1179,8 @@ function isPublisherFrontNote(node: JatsNode): boolean {
  * The parser returns them after the `<back>` sections, so every filter, slice and
  * budget downstream treats them as back matter. (#340)
  */
-function extractFrontNotes(front: JatsNode | undefined): ParsedPmcSection[] {
-  return front ? extractSections(childrenOf(front).filter(isPublisherFrontNote), true) : [];
+function extractFrontNotes(front: JatsNode | undefined, nodes: SectionNodes): ParsedPmcSection[] {
+  return front ? extractSections(childrenOf(front).filter(isPublisherFrontNote), true, nodes) : [];
 }
 
 /**
@@ -1178,7 +1188,11 @@ function extractFrontNotes(front: JatsNode | undefined): ParsedPmcSection[] {
  * in document order. {@link extractBodySections} states the rules; back matter
  * adds its own section elements and skips `<back>`'s label and title.
  */
-function extractSections(children: JatsNodeList, back: boolean): ParsedPmcSection[] {
+function extractSections(
+  children: JatsNodeList,
+  back: boolean,
+  nodes: SectionNodes,
+): ParsedPmcSection[] {
   const sections: ParsedPmcSection[] = [];
   let pendingBlocks: string[] = [];
 
@@ -1190,7 +1204,7 @@ function extractSections(children: JatsNodeList, back: boolean): ParsedPmcSectio
   };
 
   for (const child of children) {
-    const nested = nestedSections(child, back);
+    const nested = nestedSections(child, back, nodes);
     if (nested) {
       flushPending();
       sections.push(...nested);
@@ -1200,7 +1214,9 @@ function extractSections(children: JatsNodeList, back: boolean): ParsedPmcSectio
     const title = ownBlockTitle(child);
     if (title) {
       flushPending();
-      sections.push({ title, text: renderBlockWithoutTitle(child) });
+      const section = { title, text: renderBlockWithoutTitle(child) };
+      nodes.set(child, section);
+      sections.push(section);
       continue;
     }
     pendingBlocks.push(...sectionBlocks(child));
@@ -1268,12 +1284,18 @@ function isHeadlessAppGroup(node: JatsNode): boolean {
  * children (see {@link isHeadlessAppGroup}). Undefined for anything that is
  * section content instead. (#206)
  */
-function nestedSections(node: JatsNode, back: boolean): ParsedPmcSection[] | undefined {
+function nestedSections(
+  node: JatsNode,
+  back: boolean,
+  nodes: SectionNodes,
+): ParsedPmcSection[] | undefined {
   const tag = tagNameOf(node) ?? '';
   if (tag !== 'sec' && !(back && BACK_SECTION_TAGS.has(tag))) return;
-  if (isHeadlessAppGroup(node)) return extractSections(childrenOf(node), back);
-  const section = extractSection(node, back);
-  return section ? [section] : [];
+  if (isHeadlessAppGroup(node)) return extractSections(childrenOf(node), back, nodes);
+  const section = extractSection(node, back, nodes);
+  if (!section) return [];
+  nodes.set(node, section);
+  return [section];
 }
 
 /**
@@ -1381,6 +1403,20 @@ function secTitle(sec: JatsNode): string | undefined {
   return textContent(findOne(sec, 'title')) || loneTitledBlock(sec)?.title || fallbackTitle(sec);
 }
 
+/**
+ * The subjects a section's type attributes declare, for one the deposit gives no
+ * title, nor a {@link loneTitledBlock} to take one from. A titled section is known
+ * by its title alone. A label does not count: the `sections` filter never reads
+ * one, and ACS labels a note with its footnote symbol (`#`), so the type is all
+ * that finds it. A headless `<app-group>` is no section (see
+ * {@link isHeadlessAppGroup}). (#374)
+ */
+function secSubjects(sec: JatsNode): string[] | undefined {
+  if (textContent(findOne(sec, 'title')) || loneTitledBlock(sec) || tagNameOf(sec) === 'app-group')
+    return;
+  return declaredSubjects(sec);
+}
+
 /** A block whose {@link ownBlockTitle} became its section's title, rendered without it. */
 function renderBlockWithoutTitle(node: JatsNode): string {
   switch (tagNameOf(node)) {
@@ -1412,8 +1448,15 @@ function renderBlockWithoutTitle(node: JatsNode): string {
  * `<fn-group>` is a paragraph of its own, and each `<p>` inside one too — in
  * back matter and, for a `<fn-group>` that stays a body section's text, in
  * `<body>` alike (see {@link sectionBlocks}). (#206, #229)
+ *
+ * A section with no title of its own also carries what its type declares it is
+ * about (see {@link secSubjects}). (#374)
  */
-function extractSection(sec: JatsNode, back = false): ParsedPmcSection | null {
+function extractSection(
+  sec: JatsNode,
+  back: boolean,
+  nodes: SectionNodes,
+): ParsedPmcSection | null {
   const lone = loneTitledBlock(sec);
   if (lone) {
     const label = textContent(findOne(sec, 'label')) || undefined;
@@ -1435,7 +1478,7 @@ function extractSection(sec: JatsNode, back = false): ParsedPmcSection | null {
       label ??= textContent(child) || undefined;
       continue;
     }
-    const nested = nestedSections(child, back);
+    const nested = nestedSections(child, back, nodes);
     if (nested) {
       subsections.push(...nested);
       continue;
@@ -1451,9 +1494,11 @@ function extractSection(sec: JatsNode, back = false): ParsedPmcSection | null {
   // reach. A section that never carried prose still drops. (#111)
   if (!text && subsections.length === 0 && !hasLiftedBlockContent(sec)) return null;
 
+  const subjects = secSubjects(sec);
   return {
     ...(title && { title }),
     ...(label && { label }),
+    ...(subjects && { subjects }),
     text,
     ...(subsections.length > 0 && { subsections }),
   };
@@ -1481,14 +1526,20 @@ function extractSection(sec: JatsNode, back = false): ParsedPmcSection | null {
  * label and caption and a reason — rather than adding a second table model no
  * observed record needs. Revisit only if CALS shows up in the wild. (#111)
  */
-export function extractPmcTables(root: JatsNode | undefined): ParsedPmcTable[] {
+export function extractPmcTables(
+  root: JatsNode | undefined,
+  nodes: SectionNodes = new Map(),
+): ParsedPmcTable[] {
   if (!root) return [];
   const tables: ParsedPmcTable[] = [];
-  collectSectioned(root, undefined, tables, (child, tag, sectionTitle) =>
-    tag === 'table-wrap' ? parseTableWrap(child, sectionTitle) : [],
+  collectSectioned(root, {}, nodes, tables, (child, tag, placement) =>
+    tag === 'table-wrap' ? parseTableWrap(child, placement) : [],
   );
   return tables;
 }
+
+/** Where a table or asset sits: the title it names, and every section around it. */
+type SectionPlacement = Pick<ParsedPmcTable, 'enclosing' | 'sectionTitle'>;
 
 /**
  * Walk a subtree in document order, collecting what `take` reads from each
@@ -1512,14 +1563,19 @@ export function extractPmcTables(root: JatsNode | undefined): ParsedPmcTable[] {
  * flattens it into its text (see {@link renderBoxedText}), so what sits in it
  * names the section the box belongs to. (#169, #206, #340)
  *
+ * The sections themselves (see {@link SectionNodes}) go down with the title, but
+ * add up instead of the innermost replacing the rest: a section the filter
+ * selects is returned whole, with everything in the sections inside it. (#374)
+ *
  * Shared by the table and asset walks so the section-title rule has one
  * definition and cannot drift between them.
  */
 function collectSectioned<T>(
   node: JatsNode,
-  sectionTitle: string | undefined,
+  placement: SectionPlacement,
+  nodes: SectionNodes,
   out: T[],
-  take: (child: JatsNode, tag: string, sectionTitle: string | undefined) => T[],
+  take: (child: JatsNode, tag: string, placement: SectionPlacement) => T[],
   inBox = false,
   inBack = false,
 ): void {
@@ -1528,7 +1584,7 @@ function collectSectioned<T>(
   for (const child of childrenOf(node)) {
     const tag = tagNameOf(child);
     if (!tag) continue;
-    out.push(...take(child, tag, sectionTitle));
+    out.push(...take(child, tag, placement));
     const frontNote = parentTag === 'front' && isPublisherFrontNote(child);
     const own = inBox
       ? undefined
@@ -1537,9 +1593,15 @@ function collectSectioned<T>(
         : atTopLevel
           ? ownBlockTitle(child)
           : undefined;
+    const section = nodes.get(child);
     collectSectioned(
       child,
-      own || sectionTitle,
+      {
+        ...placement,
+        ...(own && { sectionTitle: own }),
+        ...(section && { enclosing: [...(placement.enclosing ?? []), section] }),
+      },
+      nodes,
       out,
       take,
       inBox || tag === 'boxed-text',
@@ -1564,7 +1626,7 @@ function collectSectioned<T>(
  * repeating on each. A `<table>` with no rows adds nothing beside one that has
  * some, and a wrap with no rows at all is one entry that says why. (#362)
  */
-function parseTableWrap(tableWrap: JatsNode, sectionTitle: string | undefined): ParsedPmcTable[] {
+function parseTableWrap(tableWrap: JatsNode, placement: SectionPlacement): ParsedPmcTable[] {
   const id = attrOf(tableWrap, 'id');
   const label = floatLabel(findOne(tableWrap, 'label'));
   const caption = renderCaption(findOne(tableWrap, 'caption'));
@@ -1572,7 +1634,7 @@ function parseTableWrap(tableWrap: JatsNode, sectionTitle: string | undefined): 
     ...(id && { id }),
     ...(label && { label }),
     ...(caption && { caption }),
-    ...(sectionTitle && { sectionTitle }),
+    ...placement,
   };
   // One line per footnote or paragraph: a footer is a list of statements, and a
   // marker run into the previous note (`…dose.*No patient…`) misattributes it. (#185)
@@ -1740,12 +1802,15 @@ function extractTableRows(table: JatsNode): { headerRowCount: number; rows: stri
  * keeps a positional cue; an asset inside no section at all carries no section
  * name. (#130, #206)
  */
-export function extractPmcAssets(root: JatsNode | undefined): ParsedPmcAsset[] {
+export function extractPmcAssets(
+  root: JatsNode | undefined,
+  nodes: SectionNodes = new Map(),
+): ParsedPmcAsset[] {
   if (!root) return [];
   const assets: ParsedPmcAsset[] = [];
-  collectSectioned(root, undefined, assets, (child, tag, sectionTitle) => {
+  collectSectioned(root, {}, nodes, assets, (child, tag, placement) => {
     const assetType = ASSET_TAG_TYPES[tag];
-    return assetType ? [parseAsset(child, assetType, sectionTitle)] : [];
+    return assetType ? [parseAsset(child, assetType, placement)] : [];
   });
   return assets;
 }
@@ -1759,7 +1824,7 @@ const ASSET_TAG_TYPES: Readonly<Record<string, ParsedPmcAssetType>> = {
 function parseAsset(
   node: JatsNode,
   assetType: ParsedPmcAssetType,
-  sectionTitle: string | undefined,
+  placement: SectionPlacement,
 ): ParsedPmcAsset {
   const id = attrOf(node, 'id');
   // Both `fig` and `supplementary-material` carry the pointer on a child
@@ -1786,7 +1851,7 @@ function parseAsset(
     ...(label && { label }),
     ...(caption && { caption }),
     ...(isFigure && figureDescriptions(node, pointer, [label, deposited ?? caption])),
-    ...(sectionTitle && { sectionTitle }),
+    ...placement,
     ...(href && { href }),
   };
 }
@@ -2379,11 +2444,12 @@ export function parsePmcArticle(articleNode: JatsNode): ParsedPmcArticle {
   const keywords = extractKeywords(articleMeta, front);
   const licenses = extractLicenses(articleMeta);
   const notices = extractNotices(articleMeta);
-  const sections = extractBodySections(body);
-  const backSections = [...extractBackSections(back), ...extractFrontNotes(front)];
+  const nodes: SectionNodes = new Map();
+  const sections = extractBodySections(body, nodes);
+  const backSections = [...extractBackSections(back, nodes), ...extractFrontNotes(front, nodes)];
   const references = extractReferences(article);
-  const tables = extractPmcTables(article);
-  const assets = extractPmcAssets(article);
+  const tables = extractPmcTables(article, nodes);
+  const assets = extractPmcAssets(article, nodes);
 
   const normalizedPmcId = !pmcId ? '' : pmcId.startsWith('PMC') ? pmcId : `PMC${pmcId}`;
   const articleType = attrOf(article, 'article-type');

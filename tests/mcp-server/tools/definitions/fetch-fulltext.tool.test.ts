@@ -38,6 +38,41 @@ interface DeepSection {
   title?: string;
 }
 
+/**
+ * A staged article with each table and asset naming its enclosing sections as the
+ * parser does: the staged section it is titled under, and those around that one.
+ * An item the real parser placed keeps its own.
+ */
+function placeStagedItems<T>(article: T): T {
+  if (typeof article !== 'object' || article === null) return article;
+  type Item = { enclosing?: DeepSection[]; sectionTitle?: string };
+  const staged = article as {
+    assets?: Item[];
+    backSections?: DeepSection[];
+    sections?: DeepSection[];
+    tables?: Item[];
+  };
+  const pathTo = (sections: DeepSection[], title: string): DeepSection[] | undefined => {
+    for (const section of sections) {
+      if (section.title === title) return [section];
+      const inner = pathTo(section.subsections ?? [], title);
+      if (inner) return [section, ...inner];
+    }
+    return;
+  };
+  const place = (item: Item): Item => {
+    if (item.enclosing || !item.sectionTitle) return item;
+    const tree = [...(staged.sections ?? []), ...(staged.backSections ?? [])];
+    const enclosing = pathTo(tree, item.sectionTitle);
+    return enclosing ? { ...item, enclosing } : item;
+  };
+  return {
+    ...article,
+    ...(staged.tables && { tables: staged.tables.map(place) }),
+    ...(staged.assets && { assets: staged.assets.map(place) }),
+  };
+}
+
 const mockEFetch = vi.fn();
 const mockIdConvert = vi.fn();
 const mockParsePmcArticle = vi.fn();
@@ -55,7 +90,7 @@ vi.mock('@/services/ncbi/ncbi-service.js', () => ({
   getNcbiService: () => ({ eFetch: mockEFetch, idConvert: mockIdConvert }),
 }));
 vi.mock('@/services/ncbi/parsing/pmc-article-parser.js', () => ({
-  parsePmcArticle: mockParsePmcArticle,
+  parsePmcArticle: (node: unknown) => placeStagedItems(mockParsePmcArticle(node)),
 }));
 vi.mock('@/services/unpaywall/unpaywall-service.js', () => ({
   getUnpaywallService: () => mockGetUnpaywallService(),
@@ -8354,6 +8389,52 @@ describe('fetchFulltextTool JATS assets (issue #130)', () => {
     });
     expect(readAssets(suppressed)).toBeUndefined();
     expect(rendered(suppressed)).not.toContain('[Figure');
+  });
+
+  it('filters by a declared subject on the Europe PMC stage too (#374)', async () => {
+    mockGetEpmcService.mockReturnValue({
+      search: mockEpmcSearch,
+      fullTextXml: mockEpmcFullTextXml,
+      parseFullTextXml: mockEpmcParseFullTextXml,
+    });
+    mockIdConvert.mockResolvedValue([{ 'requested-id': '42', pmid: '42' }]);
+    mockEpmcSearch.mockResolvedValue({
+      hits: [{ id: '42', source: 'MED', pmid: '42', pmcid: 'PMC42', ...OA_PMC42 }],
+      hitCount: 1,
+      cursorMark: '*',
+    });
+    mockEpmcFullTextXml.mockResolvedValue({
+      kind: 'found',
+      xml: '<article/>',
+      epmcId: 'PMC42',
+      source: 'MED',
+    });
+    mockEpmcParseFullTextXml.mockReturnValue(
+      pmcArticleNode(
+        '<article><front><article-meta><article-id pub-id-type="pmcid">PMC42</article-id></article-meta></front>' +
+          '<body><sec><title>Methods</title><p>Methods body.</p></sec></body><back>' +
+          '<notes notes-type="funding-statement"><p>Grant 1.</p></notes>' +
+          '<notes notes-type="COI-statement"><p>None.</p></notes></back></article>',
+      ),
+    );
+    mockParsePmcArticle.mockImplementation(realParsePmcArticle);
+
+    const call = await runToolContract(fetchFulltextTool, {
+      pmids: ['42'],
+      sections: ['Methods', 'funding', 'ethics'],
+    });
+    const result = fetchFulltextTool.output.parse(call.structuredContent);
+    const article = result.articles[0];
+    if (article?.source !== 'pmc') throw new Error('expected a pmc article');
+
+    expect(article.viaSource).toBe('europepmc');
+    expect(article.sections).toEqual([
+      { title: 'Methods', text: 'Methods body.' },
+      { title: 'Notes', text: 'Grant 1.' },
+    ]);
+    expect(call.structuredContent).toMatchObject({
+      notice: expect.stringContaining('matched the requested term (ethics)'),
+    });
   });
 
   it('skips an empty sections element on the Europe PMC stage too (#186)', async () => {

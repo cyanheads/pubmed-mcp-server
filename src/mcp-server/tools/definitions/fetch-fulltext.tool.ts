@@ -76,6 +76,7 @@ import { getNcbiService } from '@/services/ncbi/ncbi-service.js';
 import { extractDoi, extractPmid } from '@/services/ncbi/parsing/article-parser.js';
 import { parsePmcArticle } from '@/services/ncbi/parsing/pmc-article-parser.js';
 import { findAll, findOne, type JatsNodeList } from '@/services/ncbi/parsing/pmc-xml-helpers.js';
+import { matchedSubjects, subjectKey } from '@/services/ncbi/parsing/section-subjects.js';
 import { europePmcTitleText, toDisplayText } from '@/services/ncbi/parsing/text-helpers.js';
 import { ensureArray } from '@/services/ncbi/parsing/xml-helpers.js';
 import {
@@ -131,13 +132,58 @@ function sectionTitleMatcher(title: string): (lowerTerm: string) => boolean {
   return (lowerTerm) => lowered.includes(lowerTerm);
 }
 
-/** Case-insensitive substring match of one section heading against the filter. */
-function matchesSectionFilter(title: string | undefined, lowerFilter: string[]): boolean {
-  return title !== undefined && lowerFilter.some(sectionTitleMatcher(title));
+/**
+ * A `sections` filter as it applies to one article. Each term reads headings
+ * first: only one that matches no title anywhere in the article is tried against
+ * the subjects its unheaded sections declare, so a term with a heading to match
+ * selects by headings alone. (#374)
+ */
+interface SectionFilter {
+  /** Terms that begin the name of a declared subject, in {@link subjectKey} form. */
+  subjectTerms: string[];
+  /** Terms that match a title, lower-cased. */
+  titleTerms: string[];
+  /** Terms that match neither anywhere in the article, as given. */
+  unmatched: string[];
 }
 
-function lowerCase(s: string): string {
-  return s.toLowerCase();
+/**
+ * Sort the terms of a `sections` filter by what each matches in one article,
+ * read on the whole of it, back matter included, at every depth and before
+ * `maxSections` slices it: a term whose only match the cap cut counts as
+ * matched, and `sectionCap` names that cut. (#298, #374)
+ */
+function resolveSectionFilter(sections: ParsedSection[], terms: string[]): SectionFilter {
+  const titleMatchers: ((lowerTerm: string) => boolean)[] = [];
+  const subjects = new Set<string>();
+  const collect = (nodes: ParsedSection[]) => {
+    for (const section of nodes) {
+      if (section.title !== undefined) titleMatchers.push(sectionTitleMatcher(section.title));
+      for (const name of section.subjects ?? []) subjects.add(name);
+      collect(section.subsections ?? []);
+    }
+  };
+  collect(sections);
+
+  const subjectNames = [...subjects];
+  const filter: SectionFilter = { subjectTerms: [], titleTerms: [], unmatched: [] };
+  for (const term of terms) {
+    const lowerTerm = term.toLowerCase();
+    const subjectTerm = subjectKey(term);
+    if (titleMatchers.some((matches) => matches(lowerTerm))) filter.titleTerms.push(lowerTerm);
+    else if (matchedSubjects(subjectNames, [subjectTerm]).length > 0)
+      filter.subjectTerms.push(subjectTerm);
+    else filter.unmatched.push(term);
+  }
+  return filter;
+}
+
+/** Whether the filter selects a section by its own title or a subject it declares. */
+function matchesSection(section: ParsedSection, filter: SectionFilter): boolean {
+  return (
+    (section.title !== undefined && filter.titleTerms.some(sectionTitleMatcher(section.title))) ||
+    matchedSubjects(section.subjects, filter.subjectTerms).length > 0
+  );
 }
 
 /**
@@ -165,9 +211,10 @@ function splitSectionFilter(sections: string[] = []): { blank: string[]; terms: 
 
 /**
  * Prune a section tree to the branches a `sections` filter selects, matching
- * titles at every nesting depth rather than the top level alone. (#126)
+ * titles, and the subjects unheaded sections declare, at every nesting depth
+ * rather than the top level alone. (#126, #374)
  *
- * A section whose own title matches is returned whole — object identity
+ * A section that matches is returned whole — object identity
  * included, so an unfiltered subtree is never rebuilt. A section kept only
  * because a descendant matched becomes a breadcrumb: its `title` and `label`
  * survive so the match can be placed in the document, its own `text` is cleared
@@ -176,37 +223,51 @@ function splitSectionFilter(sections: string[] = []): { blank: string[]; terms: 
  * make `maxSections` — which caps genuine top-level sections — count nested
  * content as top-level.
  */
-function pruneSections(sections: ParsedSection[], lowerFilter: string[]): ParsedSection[] {
+function pruneSections(sections: ParsedSection[], filter: SectionFilter): ParsedSection[] {
   const kept: ParsedSection[] = [];
   for (const section of sections) {
-    if (matchesSectionFilter(section.title, lowerFilter)) {
+    if (matchesSection(section, filter)) {
       kept.push(section);
       continue;
     }
-    const subsections = pruneSections(section.subsections ?? [], lowerFilter);
+    const subsections = pruneSections(section.subsections ?? [], filter);
     if (subsections.length > 0) kept.push({ ...section, text: '', subsections });
   }
   return kept;
 }
 
+/** The part of a table or asset that places it: the sections around it. */
+type Placed = Pick<ParsedPmcTable, 'enclosing'>;
+
 /**
- * Titles of the sections a `sections` filter actually selected — a section that
- * matched directly plus everything beneath it. Breadcrumb ancestors are left
- * out: their own text was cleared because the caller did not ask for it, and a
- * table sitting in one was not asked for either. Walks the *pruned* tree, so a
- * top-level section the `maxSections` slice removed contributes nothing.
+ * Whether a table or asset sits in a section the filter selected, given the tree
+ * the filter left: one of the sections around it is a section that matched,
+ * which comes back with everything beneath it. Told by the section itself, never
+ * its title, since papers repeat a title: Results often heads a subsection as
+ * Methods does, and every unheaded `<notes>` is titled `Notes`. Breadcrumb
+ * ancestors are left out: their own text was cleared because the caller did not
+ * ask for it, and a table sitting in one was not asked for either. Read off the
+ * *pruned* tree, so a top-level section the `maxSections` slice removed
+ * contributes nothing. (#111, #374)
  */
-function matchedSectionTitles(sections: ParsedSection[], lowerFilter: string[]): Set<string> {
-  const titles = new Set<string>();
-  const walk = (nodes: ParsedSection[], inherited: boolean) => {
+function inSelectedSection(
+  sections: ParsedSection[],
+  filter: SectionFilter,
+): (item: Placed) => boolean {
+  const matched = new Set<ParsedSection>();
+  const walk = (nodes: ParsedSection[]) => {
     for (const section of nodes) {
-      const matched = inherited || matchesSectionFilter(section.title, lowerFilter);
-      if (matched && section.title) titles.add(section.title);
-      walk(section.subsections ?? [], matched);
+      if (matchesSection(section, filter)) matched.add(section);
+      else walk(section.subsections ?? []);
     }
   };
-  walk(sections, false);
-  return titles;
+  walk(sections);
+  return ({ enclosing = [] }) => enclosing.some((section) => matched.has(section));
+}
+
+/** A table or asset as it is returned, without the sections it was filtered by. (#374) */
+function withoutEnclosing<T extends Placed>({ enclosing: _, ...item }: T) {
+  return item;
 }
 
 interface PmcFilterOptions {
@@ -235,11 +296,11 @@ function flattenSectionText(section: ParsedSection): string[] {
  * Clamp a section tree to the depth the output schema declares. A section at the
  * deepest level absorbs its descendants into its own text instead of carrying
  * them as subsections the schema would strip on validation — silently, from both
- * `structuredContent` and `content[]`. Shallower trees pass through untouched.
- * (#112)
+ * `structuredContent` and `content[]`. Every section also loses its `subjects`,
+ * which only the filter reads. (#112, #374)
  */
 function clampSectionDepth(sections: ParsedSection[], depth = 1): ParsedSection[] {
-  return sections.map((section) => {
+  return sections.map(({ subjects: _, ...section }) => {
     const subsections = section.subsections;
     if (!subsections?.length) return section;
     if (depth < MAX_SECTION_DEPTH) {
@@ -268,22 +329,21 @@ function withTables<T extends WithTables>(article: T, tables: ParsedPmcTable[]):
 /**
  * Narrow the table list to what the request asked for. `includeTables: false`
  * is the wholesale off switch. An active `sections` filter narrows tables with
- * it: a table names the section it sat in — body, back matter or appendix
- * alike — so it survives when that section did, and a table that names no
+ * it, by `selected` (see {@link inSelectedSection}): a table survives when a
+ * section around it did — body, back matter or appendix alike — and one in no
  * section, such as a `<floats-group>` deposit, is dropped because the caller
- * asked for named headings and it belongs to none. With no `sections` filter
- * every table is returned. (#111)
+ * asked for named headings and it belongs to none.
+ * With no `sections` filter every table is returned. (#111)
  */
-function applyTableFilters(article: ParsedPmcArticle, filters: PmcFilterOptions): ParsedPmcArticle {
+function applyTableFilters(
+  article: ParsedPmcArticle,
+  includeTables: boolean,
+  selected: ((table: Placed) => boolean) | undefined,
+): ParsedPmcArticle {
   if (!article.tables?.length) return article;
-  if (!filters.includeTables) return withTables(article, []);
-  if (!filters.sections?.length) return article;
-
-  const surviving = matchedSectionTitles(article.sections, filters.sections.map(lowerCase));
-  return withTables(
-    article,
-    article.tables.filter((t) => t.sectionTitle !== undefined && surviving.has(t.sectionTitle)),
-  );
+  const tables = includeTables ? article.tables : [];
+  const kept = selected ? tables.filter(selected) : tables;
+  return withTables(article, kept.map(withoutEnclosing));
 }
 
 /** Anything carrying the optional asset list — the article, before or after filtering. */
@@ -345,9 +405,9 @@ function sectionWithoutMarkers(section: ParsedSection, markers: readonly string[
 /**
  * Narrow the asset list to what the request asked for, mirroring {@link
  * applyTableFilters}: `includeAssets: false` is the wholesale off switch, and an
- * active `sections` filter keeps an asset whose named section survived while
- * dropping one that names no section at all — a `<floats-group>` deposit — since
- * the caller asked for named headings and it belongs to none.
+ * active `sections` filter keeps an asset whose section survived while dropping
+ * one in no section at all — a `<floats-group>` deposit — since the caller asked
+ * for named headings and it belongs to none.
  *
  * Where it goes beyond the table counterpart: turning assets off also removes the
  * positional markers the parser left in the section text. The marker is the
@@ -355,24 +415,23 @@ function sectionWithoutMarkers(section: ParsedSection, markers: readonly string[
  * nothing. Prose-shaped blocks — lists, quotes, formulae — are section text
  * rather than assets and this switch never touches them. (#130)
  */
-function applyAssetFilters(article: ParsedPmcArticle, filters: PmcFilterOptions): ParsedPmcArticle {
+function applyAssetFilters(
+  article: ParsedPmcArticle,
+  includeAssets: boolean,
+  selected: ((asset: Placed) => boolean) | undefined,
+): ParsedPmcArticle {
   const assets = article.assets;
   if (!assets?.length) return article;
 
-  if (!filters.includeAssets) {
+  if (!includeAssets) {
     const markers = assets.map(assetMarkerText);
     return withAssets(
       { ...article, sections: article.sections.map((s) => sectionWithoutMarkers(s, markers)) },
       [],
     );
   }
-  if (!filters.sections?.length) return article;
-
-  const surviving = matchedSectionTitles(article.sections, filters.sections.map(lowerCase));
-  return withAssets(
-    article,
-    assets.filter((a) => a.sectionTitle !== undefined && surviving.has(a.sectionTitle)),
-  );
+  const kept = selected ? assets.filter(selected) : assets;
+  return withAssets(article, kept.map(withoutEnclosing));
 }
 
 /**
@@ -381,31 +440,17 @@ function applyAssetFilters(article: ParsedPmcArticle, filters: PmcFilterOptions)
  * cap, so a section the filter excluded is never among them. Both act on each
  * top-level section independently or cut a prefix, so applied to the body alone
  * `kept` is exactly the body prefix of what it is for body plus back matter —
- * which is how {@link bodySectionCount} finds where the back matter starts.
+ * which is how {@link applyPmcFilters} finds where the back matter starts.
  * (#268)
  */
 function selectSections(
   sections: ParsedSection[],
-  filters: PmcFilterOptions,
+  filter: SectionFilter | undefined,
+  maxSections: number | undefined,
 ): { kept: ParsedSection[]; pastCap: ParsedSection[] } {
-  const pruned = filters.sections?.length
-    ? pruneSections(sections, filters.sections.map(lowerCase))
-    : sections;
-  if (filters.maxSections === undefined) return { kept: pruned, pastCap: [] };
-  return {
-    kept: pruned.slice(0, filters.maxSections),
-    pastCap: pruned.slice(filters.maxSections),
-  };
-}
-
-/**
- * How many leading entries of the filtered `sections` are body sections, the
- * rest being back matter: the filter applied to the parsed body alone. The depth
- * clamp that follows the filter maps sections one to one, so the count holds for
- * the filtered article. (#206)
- */
-function bodySectionCount(parsed: ParsedPmcArticle, filters: PmcFilterOptions): number {
-  return selectSections(parsed.sections, filters).kept.length;
+  const pruned = filter ? pruneSections(sections, filter) : sections;
+  if (maxSections === undefined) return { kept: pruned, pastCap: [] };
+  return { kept: pruned.slice(0, maxSections), pastCap: pruned.slice(maxSections) };
 }
 
 /** A top-level section `maxSections` cut, named the way the truncation ledger names one. */
@@ -420,61 +465,6 @@ function cappedSections(pastCap: ParsedSection[]): CappedSection[] {
 }
 
 /**
- * Apply the requested section/reference/table/asset filters, then clamp the
- * section tree to the depth the output schema carries. All of it runs here so every path
- * producing a `pmc` article — PMC EFetch and the Europe PMC stage — shares one
- * shape, and the budget helpers downstream count the text that will actually
- * survive validation. (#112)
- *
- * Order is load-bearing. Tables and assets are matched against the section tree
- * *after* `filterSections` and the `maxSections` slice, so they narrow with
- * exactly what the response returns, and *before* `clampSectionDepth`, which
- * folds sections past {@link MAX_SECTION_DEPTH} into a parent's text — their
- * titles vanish from the output while a table or figure still names them, so a
- * title set built after the clamp would drop entries that should have survived.
- * Stripping the asset markers also has to precede the clamp, or a marker in a
- * folded-away section survives in the text it was folded into. (#111, #130)
- *
- * Also returns the top-level sections `maxSections` cut, named, so both stages
- * that produce a `pmc` article can disclose them in `sectionCap`. (#268)
- */
-function applyPmcFilters(
-  article: ParsedPmcArticle,
-  filters: PmcFilterOptions,
-): { article: ParsedPmcArticle; pastCap: CappedSection[] } {
-  const { kept, pastCap } = selectSections(article.sections, filters);
-  let out: ParsedPmcArticle = { ...article, sections: kept };
-  if (!filters.includeReferences) {
-    const { references: _, ...rest } = out;
-    out = rest as ParsedPmcArticle;
-  }
-  out = applyTableFilters(out, filters);
-  out = applyAssetFilters(out, filters);
-  return {
-    article: { ...out, sections: clampSectionDepth(out.sections) },
-    pastCap: cappedSections(pastCap),
-  };
-}
-
-/**
- * True when a `sections` filter removed every section, back matter included,
- * from an article that actually had sections upstream — the signal that the
- * requested headings matched nothing, as opposed to the article genuinely
- * shipping no body. Only the `sections` filter can zero a non-empty list:
- * `maxSections` carries a `.min(1)` floor, so it never reduces to zero. (#80,
- * #206)
- */
-function isSectionFilterMiss(
-  before: ParsedPmcArticle,
-  after: ParsedPmcArticle,
-  sectionFilter: string[] | undefined,
-): boolean {
-  return (
-    Boolean(sectionFilter?.length) && before.sections.length > 0 && after.sections.length === 0
-  );
-}
-
-/**
  * How a `sections` filter missed in one article: no term matched there, so the
  * filter emptied it (`all`), or some terms matched and these did not (`some`).
  * (#80, #298)
@@ -485,47 +475,82 @@ type SectionFilterMiss = { kind: 'all' } | { kind: 'some'; terms: string[] };
 type ArticleSectionFilterMiss = SectionFilterMiss & { id: string };
 
 /**
- * The `sections` terms that match no section, subsection, or back-matter title
- * at any depth, by the filter's own rule ({@link sectionTitleMatcher}). Read on
- * the tree before `maxSections` slices it, so a term whose only match the cap
- * cut counts as matched — `sectionCap` names that cut. (#298)
+ * How the `sections` filter missed in an article, or `undefined` when every term
+ * matched. A term that matched keeps at least one section, so only a filter with
+ * none leaves the article empty: `maxSections` carries a `.min(1)` floor. (#80,
+ * #206, #298)
  */
-function unmatchedSectionTerms(sections: ParsedSection[], terms: string[]): string[] {
-  const matchers: ((lowerTerm: string) => boolean)[] = [];
-  const collect = (nodes: ParsedSection[]) => {
-    for (const { title, subsections } of nodes) {
-      if (title !== undefined) matchers.push(sectionTitleMatcher(title));
-      collect(subsections ?? []);
-    }
-  };
-  collect(sections);
-  return terms.filter((term) => {
-    const lowerTerm = lowerCase(term);
-    return !matchers.some((matches) => matches(lowerTerm));
-  });
+function sectionFilterMiss({
+  subjectTerms,
+  titleTerms,
+  unmatched,
+}: SectionFilter): SectionFilterMiss | undefined {
+  if (unmatched.length === 0) return;
+  return subjectTerms.length + titleTerms.length === 0
+    ? { kind: 'all' }
+    : { kind: 'some', terms: unmatched };
+}
+
+/** One article as the request's filters leave it, and what they did to it. */
+interface FilteredPmcArticle {
+  article: ParsedPmcArticle;
+  /**
+   * How many leading entries of the filtered `sections` are body sections, the
+   * rest being back matter. The depth clamp maps sections one to one, so the
+   * count holds for the article returned. (#206)
+   */
+  bodySectionCount: number;
+  /** Set when a term of the `sections` filter matched nothing in the article. */
+  filterMiss: SectionFilterMiss | undefined;
+  /** The top-level sections `maxSections` cut, named for `sectionCap`. (#268) */
+  pastCap: CappedSection[];
 }
 
 /**
- * How the `sections` filter missed in an article, given the article before and
- * after {@link applyPmcFilters}, or `undefined` when there is no filter or every
- * term matched. Shared by the PMC and Europe PMC stages. (#80, #298)
+ * Append the back matter, apply the requested section/reference/table/asset
+ * filters, then clamp the section tree to the depth the output schema carries.
+ * All of it runs here so every path producing a `pmc` article — PMC EFetch and
+ * the Europe PMC stage — shares one shape, and the budget helpers downstream
+ * count the text that will actually survive validation. The `sections` filter is
+ * resolved once, on the whole article, so the sections, tables, assets, body
+ * count and miss all follow one reading of its terms. (#112, #374)
+ *
+ * Order is load-bearing. Tables and assets are matched against the section tree
+ * *after* the filter and the `maxSections` slice, so they narrow with exactly
+ * what the response returns, and *before* `clampSectionDepth`, which rebuilds
+ * every section and folds those past {@link MAX_SECTION_DEPTH} into a parent's
+ * text, leaving none for a table or figure to be matched by. Stripping
+ * the asset markers also has to precede the clamp, or a marker in a folded-away
+ * section survives in the text it was folded into. (#111, #130)
  */
-function findSectionFilterMiss(
-  before: ParsedPmcArticle,
-  after: ParsedPmcArticle,
-  sectionFilter: string[] | undefined,
-): SectionFilterMiss | undefined {
-  if (!sectionFilter?.length) return;
-  if (isSectionFilterMiss(before, after, sectionFilter)) return { kind: 'all' };
-  const terms = unmatchedSectionTerms(before.sections, sectionFilter);
-  return terms.length > 0 ? { kind: 'some', terms } : undefined;
+function applyPmcFilters(parsed: ParsedPmcArticle, filters: PmcFilterOptions): FilteredPmcArticle {
+  const whole = withBackMatter(parsed);
+  const filter = filters.sections?.length
+    ? resolveSectionFilter(whole.sections, filters.sections)
+    : undefined;
+  const { kept, pastCap } = selectSections(whole.sections, filter, filters.maxSections);
+  const selected = filter && inSelectedSection(kept, filter);
+
+  let out: ParsedPmcArticle = { ...whole, sections: kept };
+  if (!filters.includeReferences) {
+    const { references: _, ...rest } = out;
+    out = rest as ParsedPmcArticle;
+  }
+  out = applyTableFilters(out, filters.includeTables, selected);
+  out = applyAssetFilters(out, filters.includeAssets, selected);
+  return {
+    article: { ...out, sections: clampSectionDepth(out.sections) },
+    bodySectionCount: selectSections(parsed.sections, filter, filters.maxSections).kept.length,
+    filterMiss: filter && sectionFilterMiss(filter),
+    pastCap: cappedSections(pastCap),
+  };
 }
 
 /**
  * True when the upstream JATS carried no body sections at all — front matter and
  * abstract only. Publishers that block full-text XML download still return an
  * `<article>` with a populated `<front>`, so the parsed article looks like a hit
- * while carrying nothing to read. Distinct from {@link isSectionFilterMiss},
+ * while carrying nothing to read. Distinct from a {@link SectionFilterMiss},
  * which needs a non-empty pre-filter body: the two never overlap. Evaluated
  * against the *pre-filter* article so a `sections` filter can't be mistaken for
  * an upstream absence, and before {@link withBackMatter}, so acknowledgments and
@@ -577,7 +602,7 @@ function buildSectionFilterMissNotice(affectedIds: string[], sectionFilter: stri
 
 /**
  * Compose the notice for articles a `sections` filter matched only in part: one
- * sentence per article naming the terms that matched no title in it, in the
+ * sentence per article naming the terms that matched nothing in it, in the
  * order given, then the call that lists an article's headings. Without it a
  * term that missed reads as a section the article lacks — a results section
  * titled "Findings" looks absent to a filter on Results. Terms read as the
@@ -962,7 +987,7 @@ const PmcArticleSchema = z
     sections: z
       .array(SectionSchema)
       .describe(
-        'Article sections: the body, then the back matter, each in source order — acknowledgments, notes and declarations, footnotes, glossary, appendices, and last the notes a publisher places in the front matter, such as a data availability statement. A back-matter element with no heading of its own is titled by its kind, such as `Footnotes`, `Notes`, or `Appendix`.',
+        'Article sections: the body, then the back matter, each in source order — acknowledgments, notes and declarations, footnotes, glossary, appendices, and last the notes a publisher places in the front matter, such as a data availability statement. A back-matter element with no heading of its own is titled by its kind, such as `Footnotes`, `Notes`, or `Appendix`, whatever its subject, so a funding statement can read `Notes`.',
       ),
     tables: z
       .array(TableSchema)
@@ -2222,7 +2247,7 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
         .array(z.string())
         .optional()
         .describe(
-          'Filter to specific sections by title (e.g. ["Introduction", "Methods", "Results", "Discussion"]). A term matches a section or subsection title at any nesting depth, case-insensitively, as a substring — "resul" matches "Results". Back-matter sections match the same way: by their own titles, or by their kind when they carry neither a title nor a label — "appendix" matches a section titled "Appendix A", "footnotes" an untitled footnote group. A label is never matched, so an appendix labelled "Appendix A" under a title of its own matches only on that title. A section whose own title matches is returned whole; one kept only because a nested subsection matched keeps its heading as a breadcrumb, with its own text cleared and only the matching branch beneath it. Tables and assets narrow with the filter: one whose section did not survive, or that names no section, is dropped. Empty strings are skipped, so `[""]` applies no filter; an element of only whitespace or invisible characters, such as a zero-width space, is rejected. Applies to `source=pmc` results only.',
+          'Filter to specific sections by title (e.g. ["Introduction", "Methods", "Results", "Discussion"]). A term matches a section or subsection title at any nesting depth, case-insensitively, as a substring — "resul" matches "Results". Back-matter sections match the same way: by their own titles, or by their kind when they carry neither a title nor a label — "appendix" matches a section titled "Appendix A", "footnotes" an untitled footnote group. A label is never matched, so an appendix labelled "Appendix A" under a title of its own matches only on that title. A term that matches no title in an article also finds a section deposited without one, by the subject its markup declares, when it begins a usual heading for that subject: "data availability", "funding", "competing interests", "conflict of interest", "author contributions", and "supporting information" find such statements, which come back titled "Notes" or "Footnotes", or with no title. A section that matches is returned whole; one kept only because a nested subsection matched keeps its heading as a breadcrumb, with its own text cleared and only the matching branch beneath it. Tables and assets narrow with the filter: one whose section did not survive, or that sits in no section, is dropped. Empty strings are skipped, so `[""]` applies no filter; an element of only whitespace or invisible characters, such as a zero-width space, is rejected. Applies to `source=pmc` results only.',
         ),
       maxCharacters: z
         .number()
@@ -2310,7 +2335,7 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
       .string()
       .optional()
       .describe(
-        'Optional guidance for a partial or empty body. A `sections`-filter miss names the requested terms and affected article id(s) and suggests retrying without `sections` or using broader headings. A `sections` filter that matched in an article only in part names, per article, the terms that matched no title there and points at `overflowMode: "outline"` for its headings. Both name returned articles only. A metadata-only record names the id(s) the chain could retrieve as front matter only and points at `pubmed_fetch_articles` for the abstract. A table returned with no cell values names the affected table(s), the article each came from, and why the cells cannot be recovered. A budgeted response names the characters returned versus carried and points at `truncation`. A `maxSections` cap that dropped sections names, per article, how many it kept of how many and the titles it left out, and points at `sections` or a larger cap. A response-wide budget that deferred articles names the ids to re-request. Identifiers past the per-call limit are named with the field to resend each under. Absent when none of those applies.',
+        'Optional guidance for a partial or empty body. A `sections`-filter miss names the requested terms and affected article id(s) and suggests retrying without `sections` or using broader headings. A `sections` filter that matched in an article only in part names, per article, the terms that matched nothing there and points at `overflowMode: "outline"` for its headings. Both name returned articles only. A metadata-only record names the id(s) the chain could retrieve as front matter only and points at `pubmed_fetch_articles` for the abstract. A table returned with no cell values names the affected table(s), the article each came from, and why the cells cannot be recovered. A budgeted response names the characters returned versus carried and points at `truncation`. A `maxSections` cap that dropped sections names, per article, how many it kept of how many and the titles it left out, and points at `sections` or a larger cap. A response-wide budget that deferred articles names the ids to re-request. Identifiers past the per-call limit are named with the field to resend each under. Absent when none of those applies.',
       ),
     truncated: z
       .boolean()
@@ -2689,14 +2714,17 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
             if (parsedArticle.pmcId) bodylessPmcIds.add(parsedArticle.pmcId);
             continue;
           }
-          const before = withBackMatter(parsedArticle);
-          const { article: after, pastCap } = applyPmcFilters(before, filters);
-          const filterMiss = findSectionFilterMiss(before, after, filters.sections);
+          const {
+            article: after,
+            bodySectionCount,
+            filterMiss,
+            pastCap,
+          } = applyPmcFilters(parsedArticle, filters);
           if (filterMiss) sectionFilterMisses.push({ id: articleDisplayId(after), ...filterMiss });
           if (pastCap.length > 0) {
             sectionCapArticles.push({ id: articleDisplayId(after), omittedSections: pastCap });
           }
-          const budgeted = applyPmcBudget(after, budget, bodySectionCount(parsedArticle, filters));
+          const budgeted = applyPmcBudget(after, budget, bodySectionCount);
           omittedSections += budgeted.omittedSections;
           if (budgeted.truncation) {
             truncatedArticles.push({
@@ -3748,14 +3776,13 @@ async function fetchEpmcArticle(
       };
     }
 
-    const beforeFilter = withBackMatter(parsedArticle);
-    const { article: parsed, pastCap } = applyPmcFilters(beforeFilter, args.input);
-    const sectionFilterMiss = findSectionFilterMiss(beforeFilter, parsed, args.input.sections);
-    const budgeted = applyPmcBudget(
-      parsed,
-      args.budget,
-      bodySectionCount(parsedArticle, args.input),
-    );
+    const {
+      article: parsed,
+      bodySectionCount,
+      filterMiss,
+      pastCap,
+    } = applyPmcFilters(parsedArticle, args.input);
+    const budgeted = applyPmcBudget(parsed, args.budget, bodySectionCount);
 
     // `parsePmcArticle` always returns string fields (sometimes empty). Strip
     // empty `pmcId`/`pmcUrl` for EPMC-only records (preprints) so the schema's
@@ -3780,7 +3807,7 @@ async function fetchEpmcArticle(
 
     return {
       kind: 'article',
-      ...(sectionFilterMiss && { sectionFilterMiss }),
+      ...(filterMiss && { sectionFilterMiss: filterMiss }),
       article,
       omittedSections: budgeted.omittedSections,
       ...(budgeted.truncation && {
