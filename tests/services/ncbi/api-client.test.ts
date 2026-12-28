@@ -1064,8 +1064,9 @@ describe('NcbiApiClient records each request on http.client.request.duration (#2
  * Node's `fetch` resolves a cut-off gzip, deflate, or Brotli body short and has no switch
  * for it, so only the zstd case runs there.
  */
-describe('NcbiApiClient refuses a compressed reply that was cut off', () => {
-  type Reply = { body: Buffer; coding?: string; status?: number };
+describe('NcbiApiClient never reads a reply that was cut off as whole', () => {
+  /** `promised`: the length the reply declares; the connection closes after `body`, short of it. */
+  type Reply = { body: Buffer; coding?: string; promised?: number; status?: number };
 
   const EINFO = `<eInfoResult><DbList>${'<DbName>pubmed</DbName>'.repeat(400)}</DbList></eInfoResult>`;
   const ENCODERS = {
@@ -1098,10 +1099,11 @@ describe('NcbiApiClient refuses a compressed reply that was cut off', () => {
     server = createServer((_request, response) => {
       const reply = replies[Math.min(requests++, replies.length - 1)] as Reply;
       response.writeHead(reply.status ?? 200, {
-        'Content-Length': reply.body.length,
+        'Content-Length': reply.promised ?? reply.body.length,
         ...(reply.coding && { 'Content-Encoding': reply.coding }),
       });
-      response.end(reply.body);
+      if (reply.promised === undefined) response.end(reply.body);
+      else response.write(reply.body, () => response.destroy());
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const { port } = server.address() as AddressInfo;
@@ -1166,6 +1168,37 @@ describe('NcbiApiClient refuses a compressed reply that was cut off', () => {
       code: JsonRpcErrorCode.InvalidParams,
       data: { endpoint: 'efetch', status: 400, body: envelope },
     });
+  });
+
+  it('an HTTP 400 whose body was cut off is an outage to retry, not a rejected request', async () => {
+    // NCBI answers some backend failures with a 400 (#155, #314), and only the body tells
+    // one from a request it refused.
+    const opening = `<PubmedArticleSet>in-top:1em;${' line-height:1.5;'.repeat(60)}`;
+    replies = [
+      { body: Buffer.from(opening), promised: 9000, status: 400 },
+      { body: Buffer.from('<PubmedArticleSet></PubmedArticleSet>') },
+    ];
+    const client = new NcbiApiClient(baseConfig);
+
+    const error = await client
+      .makeRequest('efetch', { db: 'pubmed', id: '33301246' })
+      .catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      message: 'NCBI request failed: HTTP 400 with a body that could not be read',
+    });
+    expect((error as McpError).data).toEqual({ reason: 'ncbi_unreachable', endpoint: 'efetch' });
+
+    requests = 0;
+    const service = new NcbiService(
+      client,
+      createPacer({ name: 'ncbi-test' }),
+      new NcbiResponseHandler(),
+      1,
+      60_000,
+    );
+    await service.eFetch({ db: 'pubmed', id: '33301246' });
+    expect(requests).toBe(2);
   });
 
   it('a citation list cut off mid-reply fails instead of being read as an answer', async () => {

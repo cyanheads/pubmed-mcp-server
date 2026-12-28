@@ -40,6 +40,9 @@ const NON_2XX_STATUSES = Array.from({ length: 300 }, (_, index) => 300 + index);
  */
 const ERROR_BODY_CAPTURE_BYTES = 16_384;
 
+/** What `fetchWithTimeout` documents as `data.body` when a non-2xx body ended early or stalled. */
+const UNREADABLE_BODY = 'Could not read response body';
+
 /** Wraps what ended a request that got no usable answer as `ncbi_unreachable`. */
 function unreachable(cause: unknown, where: Record<string, unknown>): McpError {
   const msg = cause instanceof Error ? cause.message : String(cause);
@@ -55,6 +58,8 @@ function unreachable(cause: unknown, where: Record<string, unknown>): McpError {
  *
  * - A non-2xx is the framework's status-mapped error naming NCBI and `where`, with the
  *   first 500 bytes of the body on `data.body`, server-side only.
+ * - A 400 whose body could not be read is `ncbi_unreachable`. NCBI answers some backend
+ *   failures with a 400, and only the body tells one from a request it refused (#155, #314).
  * - An abort of `signal` is its reason: thrown as it is when it is an `McpError`,
  *   otherwise wrapped as `ncbi_unreachable`.
  * - The per-request timeout, a network failure, a body cut off or corrupt, and a redirect
@@ -70,6 +75,9 @@ function toClientError(
   const failure = error instanceof McpError ? error.data : undefined;
   if (typeof failure?.status === 'number') {
     const { status, statusText, body, retryAfter } = failure;
+    if (status === 400 && body === UNREADABLE_BODY) {
+      return unreachable(new Error('HTTP 400 with a body that could not be read'), where);
+    }
     const reply = new Response(status === 304 ? null : String(body), {
       status,
       statusText: String(statusText),
