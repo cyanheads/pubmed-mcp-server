@@ -1,13 +1,13 @@
 <div align="center">
   <h1>@cyanheads/pubmed-mcp-server</h1>
   <p><b>Search PubMed/Europe PMC, fetch articles and full text (PMC/EPMC/Unpaywall), citations, MeSH terms via MCP. STDIO or Streamable HTTP.</b>
-  <div>12 Tools • 1 Resource • 1 Prompt</div>
+  <div>13 Tools • 1 Resource • 1 Prompt</div>
   </p>
 </div>
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-2.12.10-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/pubmed-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/pubmed-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/pubmed-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-2.12.10-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/pubmed-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/pubmed-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/pubmed-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.5.0-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -36,8 +36,8 @@ Biomedical literature from PubMed, PubMed Central, and Europe PMC. Search it, fe
 | Tool | Description |
 |:---|:---|
 | `pubmed_search_articles` | Search PubMed with full query syntax, structured filters, date ranges, and optional summaries |
-| `pubmed_fetch_articles` | Fetch article metadata by PMID: abstract, other-language abstracts and plain-language summaries, authors, journal, language and original-language title, MEDLINE indexing and publication status, MeSH terms, supplementary concepts, and indexed substances, databank accessions such as trial registration IDs, the conflict-of-interest statement, grants, a collective author's investigators on request, linked retraction and correction notices |
-| `pubmed_fetch_fulltext` | Fetch full text by PMID, PMCID, or DOI, falling back from PMC to Europe PMC to Unpaywall |
+| `pubmed_fetch_articles` | Fetch article metadata by PMID: abstract, other-language abstracts and plain-language summaries, authors, journal, language and original-language title, MEDLINE indexing and publication status, MeSH terms, supplementary concepts, and indexed substances, databank accessions such as trial registration IDs, the conflict-of-interest statement, grants, a collective author's investigators and linked GEO series on request, linked retraction and correction notices |
+| `pubmed_fetch_fulltext` | Fetch full text of articles and NCBI Bookshelf chapters by PMID, PMCID, or DOI, falling back from PMC to Europe PMC to Unpaywall, with PMC download links to the PDF and files |
 | `pubmed_europepmc_search` | Search Europe PMC for preprints, patents, Agricola, and open-access records PubMed doesn't carry |
 | `pubmed_europepmc_fetch` | Fetch complete Europe PMC records, including the untruncated abstract, as `records: [{ source, epmcId }]` |
 | `pubmed_fetch_citation_metrics` | Fetch NIH iCite citation metrics by PMID: Relative Citation Ratio, NIH percentile, citation counts and rates |
@@ -47,6 +47,9 @@ Biomedical literature from PubMed, PubMed Central, and Europe PMC. Search it, fe
 | `pubmed_lookup_mesh` | Look up MeSH records (descriptors, supplementary concepts, qualifiers, pharmacological actions) with the PubMed clause that searches each, tree numbers, scope notes, and entry terms |
 | `pubmed_lookup_citation` | Resolve partial references, up to 25 at a time, to PMIDs via ECitMatch |
 | `pubmed_convert_ids` | Convert between DOI, PMID, and PMCID via the PMC ID Converter |
+| `pubmed_save_article` | Save one article's PDF from PMC into a folder on your machine and return its path |
+
+`pubmed_save_article` is offered only over stdio with `PUBMED_SAVE_DIR` set; the hosted endpoint and other HTTP deployments serve the other 12 tools.
 
 ### Resources
 
@@ -68,9 +71,10 @@ Biomedical literature from PubMed, PubMed Central, and Europe PMC. Search it, fe
 - `query` is optional: with an author, journal, MeSH, or publication-type filter, the filters alone make the search (a journal's output over a date range, for example)
 - `author` and `language` combine names with OR, AND, or NOT inside the filter (`Liu DR OR Kim JS`; `english, french and german`); a journal or MeSH term that matches nothing is searched under PubMed's own name for it when there is exactly one, with a notice
 - Up to 1,000 results per page and offsets up to 9,998, or `maxResults: 0` for the match count alone; `summaryCount` adds briefs for up to 500 hits. A larger `maxResults` is served at the cap with a notice naming where to continue; a page that reaches PubMed's 9,999-record window says how many matches no `offset` can reach and advises narrowing or splitting the query by `dateRange`
-- Reports `totalCount`, the `effectiveQuery` PubMed ran, and the `appliedFilters`
+- Reports `totalCount`, the `effectiveQuery` sent, the `queryTranslation` (the search PubMed ran, returned whole), and the `appliedFilters`
 - Each summary carries `languages` (NLM three-letter codes, e.g. `["ger"]`), so a result set can be screened by language without fetching the records; a record in another language usually has NLM's English translation as its `title`, and its original-language title when NLM has none
 - Rejects blank filter values, an `author` or `language` NOT with nothing before it, impossible dates, and reversed date ranges before PubMed is called
+- PubMed drops letters of any script but Latin and Greek: `notice` names the words in `query` that held them, a filter value with nothing left to search (`王伟`, `李 J`, or one in Greek letters alone) is rejected as `non_latin_filter`, and one that also holds a Latin name is searched for that name, with a notice
 - `notice` flags a field tag PubMed ignored, a clause that matched nothing (with advice by field), and a quoted phrase PubMed searched as separate words, including one it mapped to author terms (with the `[tiab:~0]` search that finds the words together); an empty result points to `pubmed_spell_check` first
 - A summary carries `notices` when NCBI links a retraction, erratum, expression of concern, or corrected or retracted-and-republished version to the article, and its text opens with a `**Retracted:**` or `**Notices:**` block under the title. Absent `notices` means NCBI links none, or that ESummary did not describe the record
 
@@ -80,9 +84,10 @@ Biomedical literature from PubMed, PubMed Central, and Europe PMC. Search it, fe
 
 - Up to 200 PMIDs per call; misses are listed in `unavailablePmids`. A PMC ID or DOI in `pmids` is rejected with the route to `pubmed_convert_ids` or `pubmed_fetch_fulltext`; `idType` is accepted only as `"pmid"`
 - Abstract, authors, journal (with the issue's date, a month range or season included), DOI, publication types, `languages`, linked retraction/erratum/comment notices, and links; a record in another language carries its original-language title as `vernacularTitle`, with `title` NLM's English translation, or that same title when NLM has none; MeSH terms, `supplementaryConcepts` (diseases, protocols, and organisms outside the MeSH headings), and `chemicals` (the record's indexed substances, each with its MeSH UI and, where NLM assigns one, its registry number) on by default via `includeMesh`, grants via `includeGrants`, and the members of a collective author (its `InvestigatorList`, thousands on some consortium trials) via `includeInvestigators`
+- `includeGeoSeries` (off by default) adds `geoSeries`, the GEO series NCBI links to each journal article: `[]` means none is linked, while an absent field means they could not be listed, and `notice` says why (one call describes up to 1,000 series, and past that lists none)
 - `otherAbstracts` holds the abstracts PubMed keeps apart from `abstractText` (another language, a plain-language summary, or another source), each with PubMed's `type` and `language`; it can be a record's only abstract. `coiStatement` is the authors' conflict-of-interest statement
 - A retracted, corrected, or questioned article opens with the same notice block as `pubmed_format_citations`, directly under its title
-- `dataBanks` lists the record's trial registrations and data deposits (ClinicalTrials.gov NCT IDs, GenBank and PDB accessions, Dryad DOIs) verbatim; search `pubmed_search_articles` for `<accession>[si]` to find other records citing one; search `"<name>"[nm]` to find other records listing a substance or a supplementary concept (a `C` UI is a supplementary concept, which no `[mh]` clause matches)
+- `dataBanks` lists the record's trial registrations and data deposits (ClinicalTrials.gov NCT IDs, GenBank and PDB accessions, Dryad DOIs) verbatim, though it misses most GEO deposits (use `includeGeoSeries`); search `pubmed_search_articles` for `<accession>[si]` to find other records citing one; search `"<name>"[nm]` to find other records listing a substance or a supplementary concept (a `C` UI is a supplementary concept, which no `[mh]` clause matches)
 - `recordType` separates journal articles from Bookshelf chapters and books; `indexingStatus` is NLM's `MedlineCitation/@Status` (`MEDLINE`, `PubMed-not-MEDLINE`, `Publisher`, `In-Process`, `In-Data-Review`; an open set), `indexingMethod` is `Manual`, `Curated`, or `Automated` and absent on a record NLM has not indexed, and `publicationStatus` is `ppublish`, `epublish`, or `aheadofprint`, read from `PubmedBookData` on Bookshelf records; all three render beside **Record Type** in `content[]`; opt-in `maxResponseCharacters` defers overflow to `deferred.ids`
 
 ---
@@ -90,14 +95,17 @@ Biomedical literature from PubMed, PubMed Central, and Europe PMC. Search it, fe
 ### `pubmed_fetch_fulltext` <sub>tool</sub>
 
 - `pmcids`, `pmids`, and `dois` in any mix, up to 50 distinct identifiers per call: the first 10 are fetched and the rest returned in `overLimit` for a follow-up call. A DOI may be sent bare, as a resolver link (`https://doi.org/…`), or with the `doi:` scheme; each is read as the bare DOI, which is what the response echoes. Each is tried against PMC, then Europe PMC, then Unpaywall (needs `UNPAYWALL_EMAIL`); an article several of them name is fetched and returned once, and `viaSource` names the tier that answered
-- `source: "pmc"` returns sections (the body, then back matter such as acknowledgments, declarations, and appendices, and last the notes a publisher places in the front matter, such as a data availability statement), tables, and figures with the alt text, long descriptions, and notes the publisher deposits; `source: "unpaywall"` returns a best-effort HTML or PDF text body; each read is held to 50 MiB, and an open-access copy over that is a `fetch-failed` miss (a PDF over it falls through to the publisher landing page)
-- Europe PMC full text is fetched for records Europe PMC marks open access, preprints included; articles carry the `licenses` their PMC JATS states
+- `source: "pmc"` returns sections (the body, then back matter such as acknowledgments, declarations, and appendices, and last the notes a publisher places in the front matter, such as a data availability statement or an abbreviations list, then the funding, competing-interest, author-contribution, data availability, and ethics statements only the article metadata holds), tables (including data deposited as a figure's table), and figures with the alt text, long descriptions, and notes the publisher deposits; `source: "unpaywall"` returns a best-effort HTML or PDF text body; each read is held to 50 MiB, and an open-access copy over that is a `fetch-failed` miss (a PDF over it falls through to the publisher landing page)
+- Europe PMC full text is fetched for records Europe PMC marks open access, preprints and NCBI Bookshelf chapters (StatPearls, GeneReviews, PDQ) included; articles carry the `licenses` their PMC JATS states
+- A Bookshelf chapter comes back as `source: "pmc"` with a `book` object; one whose text is over a year older than its Europe PMC record is named in `notice`, and a whole book, or a report Bookshelf keeps only the executive summary of, has no text to return
+- `pdfUrl` on an article and `url` on each asset are direct download links from PMC's open-data bucket, present when PMC lists the file; `notice` names the articles whose files could not be checked
 - An article carries `notices` for the `retraction-forward`, `correction-forward`, `expression-of-concern`, and `republication` links its own JATS deposit holds, under a banner at the top of its text, and flagged `references[]` entries carry their deposited `notices` (retractions and expressions of concern) as nested bullets under the reference. Absent `notices` on an article or cited reference does not prove it was never retracted outside PMC: `pubmed_fetch_articles` reads NCBI's links for a PMID
 - The tiers share the call's one deadline: a tier with a later one behind it gets half the time left, a tier the deadline cut names the provider's `*_deadline_exceeded` reason in its `detail`, and one it left no time for is `not-attempted`. The PMC ID Converter lookup that routes `pmids` and `dois` takes the same half share while a later tier can run; when it fails, its ids carry a `pmc` `service-error` naming the ID Converter and go on to Europe PMC and Unpaywall
 - An `UNPAYWALL_EMAIL` address Unpaywall refuses ends that tier in `service-error` for every DOI, with a `detail` naming the setting
+- No Unpaywall download connects to a private or reserved address, redirects included, so a server behind a proxy that answers names with such addresses gets no Unpaywall copy
 - Misses carry a typed `reason` and `triedTiers`; `sections`, `maxSections`, `maxCharacters`, `overflowMode`, and `maxResponseCharacters` bound the response, `truncation` reports what was cut, and `sectionCap` names the sections `maxSections` cut
-- `sections` terms match section and subsection titles. A term that matches no title in an article is tried against the subject its unheaded statements declare in their markup, so `data availability`, `funding`, `competing interests`, `author contributions`, or `supporting information` finds one deposited without a heading, returned titled `Notes` or `Footnotes`, or with no title. Tables, figures, and files come back with the matched section that holds them; one in no section, such as a figure deposited apart from the text, is left out
-- A `sections` filter that matches an article only in part adds a notice naming, per article, the terms that matched nothing there and pointing at `overflowMode: "outline"` to list its headings
+- `sections` terms match section and subsection titles. A term that matches no title in an article finds sections by subject: `competing interests` finds "Conflicts of Interest", `materials and methods` finds "Methods", and `funding` finds a statement deposited without a heading, returned titled `Notes` or `Footnotes`, or with no title. Tables, figures, and files come back with the matched section that holds them; one in no section, such as a figure deposited apart from the text, is left out
+- A `sections` filter that matches an article only in part adds a notice naming, per article, the terms that matched nothing there and pointing at `overflowMode: "outline"` to list its section and subsection headings
 
 ---
 
@@ -178,6 +186,16 @@ Biomedical literature from PubMed, PubMed Central, and Europe PMC. Search it, fe
 - Up to 50 ids per call, all of one declared `idType` (`doi`, `pmid`, `pmcid`); only PMC-indexed articles resolve. A DOI may be a resolver link or carry the `doi:` scheme; `requestedId` keeps the spelling sent
 - One success or error row per id, in order, so a partial batch never fails; a PMID or PMC ID may be zero-padded, and a PMC ID's prefix lower-case
 - An ID Converter answer with no records list is an error, not zero records
+- A row for an article PMC holds but has not released carries `releaseDate`, the day it will
+
+---
+
+### `pubmed_save_article` <sub>tool</sub>
+
+- Exactly one of `pmcid`, `pmid`, or `doi`; the article must be in PMC. Saves the PDF of its current PMC version into `PUBMED_SAVE_DIR` and returns `path`, `sizeBytes`, the `license` PMC gives, and `retracted` when PMC marks it so
+- Named by PMC ID and version unless `filename` is given (a name, not a path). An existing file is never replaced, the folder is never created, and the bytes are checked against PMC's checksum before the file takes its name
+- `no_pdf` when PMC lists no PDF, as for author manuscripts and articles outside its open-access subset; `embargoed` until PMC releases the article
+- Offered only over stdio with `PUBMED_SAVE_DIR` set
 
 ---
 
@@ -199,12 +217,12 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 
 PubMed-specific:
 
-- NCBI E-utilities (ESearch, EFetch, ESummary, ELink, ESpell, EInfo, ECitMatch) and the PMC ID Converter, with Europe PMC, OpenAlex, and Unpaywall filling the gaps
+- NCBI E-utilities (ESearch, EFetch, ESummary, ELink, ESpell, EInfo, ECitMatch) and the PMC ID Converter, with Europe PMC, OpenAlex, and Unpaywall filling the gaps, and PMC's open-data bucket serving article files
 - Shared NCBI request queue: paced request starts, capped concurrency, a cooldown that holds every caller after an NCBI 429, one deadline covering queue wait and retries, and fail-fast for an endpoint whose retries were just spent on an outage: once a call fails on every attempt, after all its retries or at least as many attempts as half of `NCBI_TOTAL_DEADLINE_MS` always fits (5 at defaults), later calls to it make one attempt each until one succeeds
-- Upstream bodies are checked where they enter: an ID Converter, Europe PMC, OpenAlex, or Unpaywall body missing the fields a call reads fails with that service's invalid-response error instead of reading as empty, and a schema-failing body is not retried
+- Upstream bodies are checked where they enter: an ID Converter, Europe PMC, OpenAlex, Unpaywall, or PMC open-data body missing the fields a call reads fails with that service's invalid-response error instead of reading as empty, and a schema-failing body is not retried
 - One deadline per tool call, 50 s: every upstream request a call makes runs under the smaller of its provider's own deadline and the time the call has left, so a tool that sends several requests or falls back between providers settles inside it, ahead of the 60 s at which MCP clients give up by default
 - XML parsing built for PubMed's inconsistent records: structured abstracts, missing fields, varying date formats
-- Forgiving identifiers: a zero-padded PMID resolves as the PMID it spells in every tool that takes one, and a zero-padded or lower-case PMC ID as the PMC ID it spells in `pubmed_convert_ids` and `pubmed_fetch_fulltext`; `pubmed_fetch_fulltext` also matches DOIs case-insensitively and PMC IDs with or without the `PMC` prefix; `pubmed_convert_ids` and `pubmed_fetch_fulltext` read a DOI link or `doi:` form as the bare DOI
+- Forgiving identifiers: a zero-padded PMID resolves as the PMID it spells in every tool that takes one, and a zero-padded or lower-case PMC ID as the PMC ID it spells in `pubmed_convert_ids` and `pubmed_fetch_fulltext`; `pubmed_fetch_fulltext` also matches DOIs case-insensitively and PMC IDs with or without the `PMC` prefix; `pubmed_convert_ids` and `pubmed_fetch_fulltext` read a DOI link or `doi:` form as the bare DOI; a blank `""` sent for an optional choice reads as unset
 - Hand-rolled citation formatters (APA, MLA, BibTeX, RIS, Vancouver) with no dependencies
 
 Agent-friendly output:
@@ -262,6 +280,7 @@ An [NCBI API key](https://www.ncbi.nlm.nih.gov/account/settings/) in `NCBI_API_K
 | `EUROPEPMC_TIMEOUT_MS` | Per-request timeout for Europe PMC, OpenAlex, and iCite calls, in ms. | `20000` |
 | `EUROPEPMC_TOTAL_DEADLINE_MS` | Deadline for one Europe PMC or OpenAlex call across queue wait, retries, and backoff, in ms. iCite calls keep a fixed 50 s deadline. | `45000` |
 | `OPENALEX_API_KEY` | Optional [OpenAlex](https://openalex.org/settings/api-key) API key for `pubmed_find_related`'s OpenAlex fallback; raises the daily budget from the shared $0.10/day IP pool to a dedicated $1/day budget and 30 req/s. | none |
+| `PUBMED_SAVE_DIR` | Folder `pubmed_save_article` saves PDFs into: an absolute path, or one starting with `~/`, that already exists. The tool is offered only when this is set and the transport is `stdio`. | none |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
 | `MCP_HTTP_PORT` | HTTP server port. | `3010` |
 | `MCP_SESSION_MODE` | HTTP session mode: `stateless`, `stateful`, or `auto`. | `stateless` |
@@ -284,7 +303,7 @@ When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/repor
 
 ### Local development
 
-Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
+Requires [Bun v1.5.0](https://bun.sh/) or higher (or Node.js v24+).
 
 - **Clone and install**:
 
@@ -320,15 +339,18 @@ docker run --rm -p 3010:3010 ghcr.io/cyanheads/pubmed-mcp-server:latest
 
 The image defaults to HTTP transport, stateless session mode, and logs to `/var/log/pubmed-mcp-server`. To run it over stdio from an MCP client, use `"command": "docker"` with `"args": ["run", "-i", "--rm", "-e", "MCP_TRANSPORT_TYPE=stdio", "ghcr.io/cyanheads/pubmed-mcp-server:latest"]`. To build locally, `docker build -t pubmed-mcp-server .`; OpenTelemetry peer dependencies are installed by default — build with `--build-arg OTEL_ENABLED=false` to omit them.
 
+To save articles from a stdio container, mount the folder at the same path inside and out and set `PUBMED_SAVE_DIR` to it, so the returned path works on the host.
+
 ## Project structure
 
 | Directory | Purpose |
 |:---|:---|
-| `src/mcp-server/tools` | Tool definitions (`*.tool.ts`). Twelve tools across PubMed, PMC, Europe PMC, and NIH iCite. |
+| `src/mcp-server/tools` | Tool definitions (`*.tool.ts`). Thirteen tools across PubMed, PMC, Europe PMC, and NIH iCite. |
 | `src/mcp-server/resources` | Resource definitions. Database info resource. |
 | `src/mcp-server/prompts` | Prompt definitions. Research plan prompt. |
 | `src/services/ncbi` | NCBI E-utilities service layer — API client, queue, parser, formatter. |
-| `src/services/europe-pmc` | Europe PMC service — search + `fullTextXML` JATS retrieval. Reuses the NCBI JATS parser. |
+| `src/services/europe-pmc` | Europe PMC service — search + `fullTextXML` JATS and `bookXML` Bookshelf retrieval. Reuses the NCBI JATS parser. |
+| `src/services/pmc-files` | PMC open-data bucket service — the files PMC lists for an article version, and the checked PDF download. |
 | `src/services/unpaywall` | Unpaywall service — DOI → OA location resolution and content fetch (HTML/PDF). HTML extraction runs off-thread: a worker thread per extraction, a 10 s deadline or the time the tool call has left when that is less, two at a time per process. Each content read is held to 50 MiB. |
 | `src/services/icite` | NIH iCite service — citation metrics for `pubmed_fetch_citation_metrics` and the citing list `pubmed_find_related` merges into `cited_by`. |
 | `src/services/openalex` | OpenAlex service — last-resort provider for `pubmed_find_related`. |
