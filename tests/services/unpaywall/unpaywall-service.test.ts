@@ -789,11 +789,6 @@ describe('UnpaywallService.fetchContent', () => {
 });
 
 /**
- * One content read holds at most 50 MiB of decoded body. Each stub body streams
- * lazily from one reused chunk and counts what was pulled from it, so no case
- * holds more than one body of the limit's size. (#311)
- */
-/**
  * An OA copy's URL comes from Unpaywall's index, so its address is checked, and every
  * redirect's, before anything is sent there. The real `fetchWithTimeout` runs over stubbed
  * name lookups and a stubbed `fetch`. (#312)
@@ -914,6 +909,11 @@ describe('UnpaywallService.fetchContent refuses private addresses (#312)', () =>
   });
 });
 
+/**
+ * One content read holds at most 50 MiB of decoded body. Each stub body streams
+ * lazily from one reused chunk and counts what was pulled from it, so no case
+ * holds more than one body of the limit's size. (#311)
+ */
 describe('UnpaywallService.fetchContent read limit (issue #311)', () => {
   const LIMIT_BYTES = 50 * 1024 * 1024;
   const CHUNK_BYTES = 256 * 1024;
