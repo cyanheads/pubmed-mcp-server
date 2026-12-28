@@ -418,8 +418,9 @@ describe('pubmed_convert_ids throttled by the ID Converter', () => {
    * error page still stays off the envelope.
    */
   it('reports ncbi_rate_limited with a hint that holds for this endpoint', async () => {
-    // A whole second, as an HTTP date holds no less, and not before the queue's last start.
-    const now = Math.ceil(Date.now() / 1000) * 1000;
+    // A whole second, as an HTTP date holds no less, and past the queue's start gap: a
+    // clock frozen inside the gap never ends it, and the request would never start.
+    const now = (Math.ceil(Date.now() / 1000) + 1) * 1000;
     const sentinel = 'idconv-throttle-page-sentinel';
     fetchSpy.mockImplementationOnce(() =>
       Promise.resolve(
