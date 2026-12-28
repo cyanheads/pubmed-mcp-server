@@ -12,6 +12,7 @@ import { startCallDeadline } from '@/services/call-deadline.js';
 import { normalizeDoi } from '@/services/doi.js';
 import { NCBI_ID_INPUT_ERRORS, NCBI_SERVICE_ERRORS } from '@/services/error-contracts.js';
 import { getNcbiService } from '@/services/ncbi/ncbi-service.js';
+import { NOT_IN_PMC_ERRMSG } from '@/services/ncbi/types.js';
 import { conceptMeta, EDAM_ACCESSION, EDAM_ID_MAPPING } from './_concepts.js';
 import {
   doiStringSchema,
@@ -24,11 +25,10 @@ import {
 import { escapeMarkdownTableCell } from './_text.js';
 
 /**
- * NCBI's PMC ID Converter returns this exact wording for any non-PMC ID — even
- * articles that exist in PubMed and have a recoverable DOI. Rewrite to point
- * the caller at the recovery path; the original is logged at debug.
+ * What {@link NOT_IN_PMC_ERRMSG} becomes. The PMC ID Converter gives that one wording
+ * for any non-PMC ID — even articles that exist in PubMed and have a recoverable DOI —
+ * so this points the caller at the recovery path; the original is logged at debug.
  */
-const PMC_NOT_FOUND_RE = /^identifier not found in pmc$/i;
 const PMC_NOT_FOUND_REWRITE =
   'Not in PMC ID Converter. Article may still exist in PubMed — try pubmed_fetch_articles (PMID → DOI) or pubmed_search_articles.';
 
@@ -128,7 +128,13 @@ export const convertIdsTool = tool('pubmed_convert_ids', {
               .string()
               .optional()
               .describe(
-                'PubMed Central ID ("PMC" plus digits); absent if the article has no PMC copy. A failed record (`errmsg` present) can carry the submitted PMC ID here, as sent to the converter in that form with leading zeros dropped — an echo of the input, not a PMC copy.',
+                'PubMed Central ID ("PMC" plus digits); absent if the article has no PMC copy. PMC assigns it before an embargoed article is out, and `releaseDate` then says when. A failed record (`errmsg` present) can carry the submitted PMC ID here, as sent to the converter in that form with leading zeros dropped — an echo of the input, not a PMC copy.',
+              ),
+            releaseDate: z
+              .string()
+              .optional()
+              .describe(
+                'The day PMC releases the article, `YYYY-MM-DD`. Present only while the article is embargoed: until then PMC serves no page, full text, or PDF for its `pmcid`.',
               ),
             doi: z
               .string()
@@ -184,12 +190,12 @@ export const convertIdsTool = tool('pubmed_convert_ids', {
 
     const conversions = new Map<
       string,
-      { pmid?: string; pmcid?: string; doi?: string; errmsg?: string }
+      { pmid?: string; pmcid?: string; releaseDate?: string; doi?: string; errmsg?: string }
     >();
     for (const r of raw) {
       const requested = r['requested-id'];
       let { errmsg } = r;
-      if (errmsg !== undefined && PMC_NOT_FOUND_RE.test(errmsg)) {
+      if (errmsg !== undefined && NOT_IN_PMC_ERRMSG.test(errmsg)) {
         ctx.log.debug('Rewriting PMC-not-found errmsg', {
           requestedId: requested,
           original: errmsg,
@@ -199,6 +205,7 @@ export const convertIdsTool = tool('pubmed_convert_ids', {
       conversions.set(matchKey(requested, input.idType), {
         ...(r.pmid !== undefined && { pmid: r.pmid }),
         ...(r.pmcid !== undefined && { pmcid: r.pmcid }),
+        ...(r.live === false && r['release-date'] && { releaseDate: r['release-date'] }),
         ...(r.doi !== undefined && { doi: r.doi }),
         ...(errmsg !== undefined && { errmsg }),
       });
@@ -223,19 +230,22 @@ export const convertIdsTool = tool('pubmed_convert_ids', {
   },
 
   format: (result) => {
+    // Few articles are embargoed, so the column is there only when one is.
+    const hasReleaseDates = result.records.some((r) => r.releaseDate);
     const lines = [
       `## ID Conversion Results`,
       `**Converted:** ${result.totalConverted}/${result.totalSubmitted}`,
       '',
-      '| Requested ID | PMID | PMCID | DOI | Error |',
-      '|:---|:---|:---|:---|:---|',
+      `| Requested ID | PMID | PMCID |${hasReleaseDates ? ' PMC release date |' : ''} DOI | Error |`,
+      `|:---|:---|:---|${hasReleaseDates ? ':---|' : ''}:---|:---|`,
     ];
     // The caller's spelling, the DOI and NCBI's error text are free text: a `|`
     // in one would end its cell and shift the rest of the row. (#255)
     const cell = (value: string | undefined) => (value ? escapeMarkdownTableCell(value) : '-');
     for (const r of result.records) {
+      const releaseDate = hasReleaseDates ? ` ${cell(r.releaseDate)} |` : '';
       lines.push(
-        `| ${cell(r.requestedId)} | ${r.pmid ?? '-'} | ${r.pmcid ?? '-'} | ${cell(r.doi)} | ${cell(r.errmsg)} |`,
+        `| ${cell(r.requestedId)} | ${r.pmid ?? '-'} | ${r.pmcid ?? '-'} |${releaseDate} ${cell(r.doi)} | ${cell(r.errmsg)} |`,
       );
     }
     return [{ type: 'text', text: lines.join('\n') }];

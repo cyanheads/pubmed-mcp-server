@@ -3,6 +3,8 @@
  * @module tests/config/server-config.test
  */
 
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // Reset module cache between tests so _config gets cleared
@@ -220,6 +222,47 @@ describe('getServerConfig', () => {
     },
   );
 
+  /** What a host forwards for a folder nobody chose, none of which names one. (#386) */
+  it.each([
+    ['unset', undefined],
+    ['empty', ''],
+    ['blank', '   '],
+    ['an unsubstituted placeholder', `\${${'user_config.save_dir'}}`],
+  ])('reads PUBMED_SAVE_DIR as no folder when %s', async (_case, value) => {
+    vi.stubEnv('PUBMED_SAVE_DIR', value);
+    expect((await loadModule())().saveDir).toBeUndefined();
+  });
+
+  it.each([
+    ['/srv/papers', '/srv/papers'],
+    [' /srv/papers/ ', '/srv/papers'],
+    ['/srv/a/../papers', '/srv/papers'],
+    ['/srv/My Papers', '/srv/My Papers'],
+    ['~', homedir()],
+    ['~/Papers', join(homedir(), 'Papers')],
+    ['~/Papers/', join(homedir(), 'Papers')],
+  ])('reads PUBMED_SAVE_DIR=%j as %s', async (value, folder) => {
+    vi.stubEnv('PUBMED_SAVE_DIR', value);
+    expect((await loadModule())().saveDir).toBe(folder);
+  });
+
+  it.each(['papers', './papers', '../papers', '~someone/papers', '~papers', '"/srv/papers"'])(
+    'rejects PUBMED_SAVE_DIR=%s, naming the variable and the forms it takes',
+    async (value) => {
+      vi.stubEnv('PUBMED_SAVE_DIR', value);
+      const getServerConfig = await loadModule();
+      expect(() => getServerConfig()).toThrow(
+        /PUBMED_SAVE_DIR.*must be an absolute path, or one starting with ~\//s,
+      );
+    },
+  );
+
+  /** A drive that is not plugged in must not take the other tools down with it. */
+  it('takes a folder that does not exist, which is checked when an article is saved', async () => {
+    vi.stubEnv('PUBMED_SAVE_DIR', '/no/such/folder');
+    expect((await loadModule())().saveDir).toBe('/no/such/folder');
+  });
+
   it('caches the config on repeated calls', async () => {
     delete process.env.NCBI_API_KEY;
     delete process.env.NCBI_TOOL_IDENTIFIER;
@@ -232,5 +275,35 @@ describe('getServerConfig', () => {
     const first = getServerConfig();
     const second = getServerConfig();
     expect(first).toBe(second);
+  });
+});
+
+/** It must agree with the framework's own reading of the variable, or the gate and the transport differ. (#386) */
+describe('startsOverStdio', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it.each([
+    ['unset', undefined, 'stdio'],
+    ['empty', '', 'stdio'],
+    ['an unsubstituted placeholder', `\${${'user_config.transport'}}`, 'stdio'],
+    ['stdio', 'stdio', 'stdio'],
+    ['http', 'http', 'http'],
+  ])('agrees with the framework when MCP_TRANSPORT_TYPE is %s', async (_case, value, transport) => {
+    vi.stubEnv('MCP_TRANSPORT_TYPE', value);
+    const { startsOverStdio } = await import('@/config/server-config.js');
+    const { parseConfig } = await import('@cyanheads/mcp-ts-core/config');
+    expect(parseConfig().mcpTransportType).toBe(transport);
+    expect(startsOverStdio()).toBe(transport === 'stdio');
+  });
+
+  it.each(['STDIO', 'sse'])('is false for %s, which the framework refuses', async (value) => {
+    vi.stubEnv('MCP_TRANSPORT_TYPE', value);
+    const { startsOverStdio } = await import('@/config/server-config.js');
+    const { parseConfig } = await import('@cyanheads/mcp-ts-core/config');
+    expect(() => parseConfig()).toThrow(/MCP_TRANSPORT_TYPE/);
+    expect(startsOverStdio()).toBe(false);
   });
 });

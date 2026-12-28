@@ -38,6 +38,12 @@
       "description": "Optional OpenAlex API key for a dedicated $1/day budget and higher rate limits (30 req/s vs 10 req/s) on pubmed_find_related fallbacks. Generate one at openalex.org/settings/api-key.",
       "sensitive": true,
       "default": ""
+    },
+    "save_dir": {
+      "type": "directory",
+      "title": "Folder for saved articles",
+      "description": "Optional. Folder pubmed_save_article saves article PDFs into. Left empty, that tool is not offered. Existing files are never replaced.",
+      "default": ""
     }
   },
   "mcpServers": {
@@ -49,7 +55,8 @@
         "NCBI_API_KEY": "${user_config.ncbi_api_key}",
         "NCBI_ADMIN_EMAIL": "${user_config.ncbi_admin_email}",
         "UNPAYWALL_EMAIL": "${user_config.unpaywall_email}",
-        "OPENALEX_API_KEY": "${user_config.openalex_api_key}"
+        "OPENALEX_API_KEY": "${user_config.openalex_api_key}",
+        "PUBMED_SAVE_DIR": "${user_config.save_dir}"
       }
     }
   }

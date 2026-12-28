@@ -8,10 +8,12 @@
  * @module tests/mcp-server/tools/definitions/security.test
  */
 
+import { mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import type { ContentBlock } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, McpError, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getServerConfig } from '@/config/server-config.js';
 import type { IciteCitedBy, IciteRecord } from '@/services/icite/types.js';
@@ -21,8 +23,23 @@ import { readCommonMark, textBlocks } from '../../../_helpers.js';
 import {
   articleSetXml,
   GENEREVIEWS_CHAPTER_XML,
+  JOURNAL_ARTICLE_XML,
   parseArticleSetXml,
 } from '../../../services/ncbi/parsing/_book-fixtures.js';
+import { refuseNetwork, stubPmcFileLookup } from '../../../services/pmc-files/_lookup-stub.js';
+import { stubDns } from '../../../services/unpaywall/_dns-stub.js';
+
+/**
+ * The parent of `pubmed_save_article`'s folder, so a write that got out of it shows. Set
+ * before any import: the config is read once, as the first definition loads.
+ */
+const saveRoot = await vi.hoisted(async () => {
+  const { mkdtempSync, realpathSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const root = realpathSync(mkdtempSync(`${tmpdir()}/pubmed-save-security-`));
+  process.env.PUBMED_SAVE_DIR = `${root}/papers`;
+  return root;
+});
 
 // ─── Mocks ────────────────────────────────────────────────────────────────────
 
@@ -41,7 +58,9 @@ const mockExtractBriefSummaries = vi.fn((): Promise<ParsedBriefSummary[]> => Pro
  */
 const mockGetUnpaywallService = vi.fn((): unknown => undefined);
 const mockGetEpmcService = vi.fn((): unknown => undefined);
+const mockGeoSeries = vi.fn();
 const mockNcbiService = {
+  geoSeries: mockGeoSeries,
   eSearch: mockESearch,
   eSummary: mockESummary,
   eFetch: mockEFetch,
@@ -102,6 +121,10 @@ const { findRelatedTool } = await import('@/mcp-server/tools/definitions/find-re
 const { fetchCitationMetricsTool } = await import(
   '@/mcp-server/tools/definitions/fetch-citation-metrics.tool.js'
 );
+const { saveArticleTool } = await import('@/mcp-server/tools/definitions/save-article.tool.js');
+
+refuseNetwork();
+const pmcFileLookup = stubPmcFileLookup();
 
 beforeEach(() => {
   mockESearch.mockReset();
@@ -407,6 +430,83 @@ describe('find-related input validation', () => {
   });
 });
 
+// ─── save-article: writes only new files, only in its folder ─────────────────
+
+describe('save-article stays inside its folder', () => {
+  const papers = join(saveRoot, 'papers');
+
+  beforeEach(() => {
+    mkdirSync(papers);
+  });
+
+  afterEach(() => {
+    rmSync(papers, { recursive: true });
+  });
+
+  afterAll(() => {
+    rmSync(saveRoot, { recursive: true });
+  });
+
+  it.each([
+    '../escaped',
+    '..\\escaped',
+    '/etc/escaped',
+    'C:\\Windows\\escaped',
+    'sub/escaped',
+    '..',
+    '~/escaped',
+    'file:escaped',
+    'escaped\0.pdf',
+    '%2e%2e/escaped',
+    `${'../'.repeat(40)}etc/passwd`,
+  ])('refuses %j before anything is asked for or written', async (filename) => {
+    const result = await runToolContract(saveArticleTool, { pmcid: 'PMC11711298', filename });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: { data: { reason: 'invalid_filename' } },
+    });
+    expect(mockIdConvert).not.toHaveBeenCalled();
+    expect(readdirSync(papers)).toEqual([]);
+    expect(readdirSync(saveRoot)).toEqual(['papers']);
+  });
+
+  it.each([
+    { pmcid: '../PMC11711298' },
+    { pmcid: 'PMC11711298/../PMC1' },
+    { pmid: '39780036?ids=1' },
+    { pmid: '1,2' },
+    { doi: '10.1002/a,10.1002/b' },
+    { doi: 'https://evil.test/10.1002/tpg2.20549' },
+  ])('refuses the identifier in %j', (args) => {
+    expect(saveArticleTool.input.safeParse(args).success).toBe(false);
+  });
+
+  it('is the one tool that declares a write', async () => {
+    const others = await Promise.all([
+      import('@/mcp-server/tools/definitions/format-citations.tool.js'),
+      import('@/mcp-server/tools/definitions/lookup-citation.tool.js'),
+      import('@/mcp-server/tools/definitions/pubmed-europepmc-fetch.tool.js'),
+      import('@/mcp-server/tools/definitions/pubmed-europepmc-search.tool.js'),
+    ]);
+    const tools = [
+      saveArticleTool,
+      searchArticlesTool,
+      fetchArticlesTool,
+      spellCheckTool,
+      fetchFulltextTool,
+      lookupMeshTool,
+      convertIdsTool,
+      findRelatedTool,
+      fetchCitationMetricsTool,
+      ...others.flatMap((module) => Object.values(module)),
+    ].filter((value) => typeof value === 'object' && 'annotations' in value);
+    expect(tools).toHaveLength(13);
+    expect(
+      tools.filter((tool) => tool.annotations?.readOnlyHint !== true).map((tool) => tool.name),
+    ).toEqual(['pubmed_save_article']);
+  });
+});
+
 // ─── No secret/env value leaks in outputs ────────────────────────────────────
 
 describe('no secret leaks in tool outputs', () => {
@@ -464,6 +564,29 @@ describe('no secret leaks in tool outputs', () => {
     expect(result.articles.map((a) => a.recordType)).toEqual(['journal-article', 'book-chapter']);
     expect(JSON.stringify(result)).not.toContain(SECRET_KEY);
     expect(textBlocks(fetchArticlesTool.format!(result))[0]?.text).not.toContain(SECRET_KEY);
+  });
+
+  it('a failed GEO lookup gives its reason, never the upstream error text (#384)', async () => {
+    mockEFetch.mockResolvedValue({
+      PubmedArticleSet: parseArticleSetXml(articleSetXml(JOURNAL_ARTICLE_XML)),
+    });
+    mockGeoSeries.mockRejectedValueOnce(
+      serviceUnavailable(`NCBI request failed: elink.fcgi?api_key=${SECRET_KEY}`, {
+        reason: 'ncbi_unreachable',
+        ncbiErrors: [`api_key=${SECRET_KEY}`],
+      }),
+    );
+
+    const result = await runToolContract(fetchArticlesTool, {
+      pmids: ['42474064'],
+      includeGeoSeries: true,
+    });
+
+    expect(result.isError).toBeFalsy();
+    const { notice } = result.structuredContent as { notice?: string };
+    expect(notice).toContain('(`ncbi_unreachable`)');
+    expect(JSON.stringify(result)).not.toContain(SECRET_KEY);
+    expect(JSON.stringify(result)).not.toContain('elink.fcgi');
   });
 
   it('find-related all-providers-failed error does not contain the NCBI API key', async () => {
@@ -536,6 +659,54 @@ describe('no secret leaks in tool outputs', () => {
     const result = await spellCheckTool.handler(input, ctx);
     const serialized = JSON.stringify(result);
     expect(serialized).not.toContain(SECRET_KEY);
+  });
+});
+
+// ─── fetch-fulltext file links: upstream text stays inside the bucket's folder ─
+
+describe('fetch-fulltext file links are built from checked upstream values (#381)', () => {
+  /** PMC EFetch answers with one article whose XML names `versionId` and one file, `href`. */
+  function serveArticle(versionId: string, href: string): void {
+    const articleId = (type: string, id: string) => ({
+      'article-id': [{ '#text': id }],
+      ':@': { '@_pub-id-type': type },
+    });
+    const articleMeta = [articleId('pmcid', 'PMC42'), articleId('pmcid-ver', versionId)];
+    const graphic = { graphic: [], ':@': { '@_xlink:href': href } };
+    const sec = [{ p: [{ '#text': 'Text.' }] }, { fig: [graphic] }];
+    const article = [{ front: [{ 'article-meta': articleMeta }] }, { body: [{ sec }] }];
+    mockEFetch.mockResolvedValue([{ 'pmc-articleset': [{ article }] }]);
+  }
+  const call = async () => {
+    const ctx = createMockContext({ errors: fetchFulltextTool.errors });
+    const input = fetchFulltextTool.input.parse({ pmcids: ['PMC42'] });
+    return { result: await fetchFulltextTool.handler(input, ctx), ctx };
+  };
+
+  it.each(['PMC42.1/../../other', 'PMC42.1?x=1', '//evil.example/PMC42.1', 'PMC42'])(
+    'never looks up %j, which is not a version ID',
+    async (versionId) => {
+      serveArticle(versionId, 'a.jpg');
+      const { result, ctx } = await call();
+      expect(pmcFileLookup).not.toHaveBeenCalled();
+      expect(result.totalReturned).toBe(1);
+      expect(getEnrichment(ctx).notice).toContain('were not looked up for PMC42');
+      expect(JSON.stringify(result)).not.toContain('evil.example');
+    },
+  );
+
+  it('links a file only from the listing, never from the text of `href`', async () => {
+    const href = 'https://evil.example/a.jpg';
+    serveArticle('PMC42.1', href);
+    pmcFileLookup.mockResolvedValue({
+      versionId: 'PMC42.1',
+      isRetracted: false,
+      media: new Map(),
+    });
+    const { result } = await call();
+    expect(pmcFileLookup).toHaveBeenCalledOnce();
+    expect(result.articles[0]).toMatchObject({ assets: [{ href }] });
+    expect(JSON.stringify(result)).not.toContain('"url"');
   });
 });
 
@@ -725,6 +896,7 @@ describe('fetch-fulltext tier details carry no credential on either surface (#31
           requested.push(url.href);
           return upstream(url, mode);
         });
+      const dns = stubDns();
       vi.useFakeTimers();
       try {
         // The request pacers read the clock, so the services are built on the faked one.
@@ -777,6 +949,7 @@ describe('fetch-fulltext tier details carry no credential on either surface (#31
           expect(lines).toContain(`chain: ${chain}`);
         }
       } finally {
+        dns.restore();
         vi.useRealTimers();
         fetchSpy.mockRestore();
       }
@@ -844,6 +1017,30 @@ describe('format() output sanitization', () => {
     expect(text.split('\n').filter((line) => line.startsWith('#'))).toEqual([
       '## PubMed Articles',
       '### # Injected \\[Click me\\](https://evil.test) \\<img src=x>',
+    ]);
+  });
+
+  it('fetch-articles format() neutralizes Markdown markup in a GEO series (#384)', () => {
+    const hostile = '# x\n- [Click me](https://evil.test) <img src=x>';
+    const text =
+      textBlocks(
+        fetchArticlesTool.format!({
+          articles: [
+            {
+              recordType: 'journal-article' as const,
+              pmid: '12345',
+              title: 'Test',
+              geoSeries: [
+                { accession: 'GSE1', title: hostile, types: [hostile], organisms: [hostile] },
+              ],
+            },
+          ],
+          totalReturned: 1,
+        }),
+      )[0]?.text ?? '';
+    const escaped = '# x - \\[Click me\\](https://evil.test) \\<img src=x>';
+    expect(text.split('\n').filter((line) => line.startsWith('- '))).toEqual([
+      `- GSE1 — ${escaped} — Types: ${escaped} — Organisms: ${escaped}`,
     ]);
   });
 

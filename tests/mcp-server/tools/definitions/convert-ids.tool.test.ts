@@ -474,6 +474,88 @@ describe('convertIdsTool', () => {
   });
 });
 
+/**
+ * PMC gives an article its ID when it accepts it, which for an embargoed one is
+ * months before anyone can open it. The converter says so, and the tool passed the
+ * ID on without a word. (#386)
+ */
+describe('an article PMC has not released yet', () => {
+  /** Live converter records: PMID 43236606, embargoed, and PMID 40397026, released. */
+  const EMBARGOED = {
+    doi: '10.1039/d6md00961a',
+    live: false,
+    pmcid: 'PMC13897885',
+    pmid: '43236606',
+    'release-date': '2027-12-15',
+    'requested-id': '43236606',
+  };
+  const RELEASED = {
+    doi: '10.1177/22143602251339569',
+    pmcid: 'PMC13142837',
+    pmid: '40397026',
+    'requested-id': '40397026',
+  };
+
+  async function convert(records: object[], ids: string[]) {
+    mockIdConvert.mockResolvedValue(records);
+    const result = await runToolContract(convertIdsTool, { ids, idType: 'pmid' });
+    expect(result.isError).toBeFalsy();
+    return {
+      ...(result.structuredContent as { records: object[]; totalConverted: number }),
+      text: textBlocks(result.content as ContentBlock[])
+        .map((block) => block.text)
+        .join('\n'),
+    };
+  }
+
+  it('carries its release date on both surfaces, beside a released article without one', async () => {
+    const { records, totalConverted, text } = await convert(
+      [EMBARGOED, RELEASED],
+      ['43236606', '40397026'],
+    );
+
+    expect(records).toEqual([
+      {
+        requestedId: '43236606',
+        pmid: '43236606',
+        pmcid: 'PMC13897885',
+        doi: '10.1039/d6md00961a',
+        releaseDate: '2027-12-15',
+      },
+      {
+        requestedId: '40397026',
+        pmid: '40397026',
+        pmcid: 'PMC13142837',
+        doi: '10.1177/22143602251339569',
+      },
+    ]);
+    // The ID is real, so the conversion counts as one.
+    expect(totalConverted).toBe(2);
+    expect(text).toContain('| Requested ID | PMID | PMCID | PMC release date | DOI | Error |');
+    expect(text).toContain(
+      '| 43236606 | 43236606 | PMC13897885 | 2027-12-15 | 10.1039/d6md00961a | - |',
+    );
+    expect(text).toContain(
+      '| 40397026 | 40397026 | PMC13142837 | - | 10.1177/22143602251339569 | - |',
+    );
+  });
+
+  it('leaves the table as it was when every article is out', async () => {
+    const { records, text } = await convert([RELEASED], ['40397026']);
+    expect(records[0]).not.toHaveProperty('releaseDate');
+    expect(text).toContain('| Requested ID | PMID | PMCID | DOI | Error |');
+    expect(text).not.toContain('release date');
+  });
+
+  it('reports no date for an article PMC says is live', async () => {
+    const { records } = await convert(
+      [{ ...RELEASED, live: true, 'release-date': '2026-01-01' }],
+      ['40397026'],
+    );
+    expect(records[0]).not.toHaveProperty('releaseDate');
+  });
+});
+
 describe('convertIdsTool call deadline (issue #310)', () => {
   const STARTED_AT = Date.UTC(2026, 0, 1);
 

@@ -1,5 +1,5 @@
 /**
- * @fileoverview Property-based fuzz coverage for 10 PubMed tools. Generates
+ * @fileoverview Property-based fuzz coverage for 11 PubMed tools. Generates
  * valid inputs from each tool's Zod schema plus adversarial-shape inputs, then
  * asserts the standard `FuzzReport` invariants — no crashes or hangs on any
  * input the schema accepts, no stack-trace / path leaks in what a client sees of
@@ -19,16 +19,34 @@
  * @module tests/mcp-server/tools/definitions/tools.fuzz.test
  */
 
+import { createHash } from 'node:crypto';
+import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { hasVisibleText } from '@/mcp-server/tools/definitions/_visible-text.js';
 import type { IciteRecord } from '@/services/icite/types.js';
+import { getPmcFilesService } from '@/services/pmc-files/pmc-files-service.js';
+import { objectResponse, stubBucketFetch } from '../../../services/pmc-files/_bucket-fixtures.js';
+import { refuseNetwork, stubPmcFileLookup } from '../../../services/pmc-files/_lookup-stub.js';
 import {
   createMockNcbiService,
   FUZZ_OPTIONS,
   fuzzToolStrict,
   type MockNcbiService,
 } from './_fuzz-helpers.js';
+
+/**
+ * The parent of `pubmed_save_article`'s folder, so a write that got out of it shows. Set
+ * before any import: the config is read once, as the first definition loads.
+ */
+const saveRoot = await vi.hoisted(async () => {
+  const { mkdtempSync, realpathSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const root = realpathSync(mkdtempSync(`${tmpdir()}/pubmed-save-fuzz-`));
+  process.env.PUBMED_SAVE_DIR = `${root}/papers`;
+  return root;
+});
 
 let mockNcbi: MockNcbiService = createMockNcbiService();
 
@@ -74,7 +92,11 @@ const { lookupMeshTool } = await import('@/mcp-server/tools/definitions/lookup-m
 const { searchArticlesTool } = await import(
   '@/mcp-server/tools/definitions/search-articles.tool.js'
 );
+const { saveArticleTool } = await import('@/mcp-server/tools/definitions/save-article.tool.js');
 const { spellCheckTool } = await import('@/mcp-server/tools/definitions/spell-check.tool.js');
+
+refuseNetwork();
+stubPmcFileLookup();
 
 beforeEach(() => {
   // Refresh mock between tools so any per-tool implementation overrides reset.
@@ -183,6 +205,8 @@ describe('Tool fuzz coverage', () => {
     expect(result.articles.map((a) => a.recordType)).toContain('book-chapter');
     // Same check for the linked-notice branch of `format()`. (#178)
     expect(result.articles.some((a) => a.commentsCorrections?.length)).toBe(true);
+    // And for the GEO branch: a drawn `includeGeoSeries` reached the lookup. (#384)
+    expect(mockNcbi.geoSeries).toHaveBeenCalled();
   });
 
   it('pubmed_fetch_fulltext survives fuzz', async () => {
@@ -262,5 +286,57 @@ describe('Tool fuzz coverage', () => {
     // A run whose every input is rejected pre-flight says nothing about the
     // handler. Reaching the service is what makes the phase non-vacuous.
     expect(mockNcbi.idConvert).toHaveBeenCalled();
+  });
+
+  /**
+   * The one tool that writes. Whatever name a caller sends, each call saves one whole PDF
+   * under a visible name in its folder or saves nothing: no part file, nothing outside.
+   */
+  it('pubmed_save_article survives fuzz, and only whole files in its folder come of it', async () => {
+    // The lookup this file stubs for every other tool runs here, against the bucket below.
+    vi.mocked(getPmcFilesService().lookup).mockRestore();
+    const papers = join(saveRoot, 'papers');
+    mkdirSync(papers);
+    mockNcbi.idConvert.mockResolvedValue([
+      {
+        'requested-id': '39780036',
+        pmid: '39780036',
+        pmcid: 'PMC11711298',
+        versions: [{ pmcid: 'PMC11711298.2', current: true }],
+      },
+    ]);
+    const body = '%PDF-1.7\nfuzz';
+    const md5 = createHash('md5').update(body).digest('hex');
+    stubBucketFetch(({ pathname }) =>
+      objectResponse(
+        pathname.endsWith('.json')
+          ? JSON.stringify({
+              pdf_url: `s3://pmc-oa-opendata${pathname.replace('.json', '.pdf')}?md5=${md5}`,
+            })
+          : body,
+      ),
+    );
+    try {
+      const report = await fuzzToolStrict(saveArticleTool, {
+        ...FUZZ_OPTIONS,
+        // One identifier, which the arbitrary meets by chance only; the name stays as drawn.
+        mapInput: (raw) => {
+          const { filename } = (raw ?? {}) as { filename?: unknown };
+          return { pmid: '39780036', ...(filename !== undefined && { filename }) };
+        },
+      });
+      assertClean(report);
+
+      const saved = readdirSync(papers);
+      expect(saved.length).toBeGreaterThan(5);
+      for (const name of saved) {
+        expect(name).toMatch(/^[^.].*\.pdf$/is);
+        expect(readFileSync(join(papers, name), 'utf8')).toBe(body);
+      }
+      expect(readdirSync(saveRoot)).toEqual(['papers']);
+    } finally {
+      vi.unstubAllGlobals();
+      rmSync(saveRoot, { recursive: true });
+    }
   });
 });

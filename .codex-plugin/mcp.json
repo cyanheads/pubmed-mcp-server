@@ -5,6 +5,12 @@
     "env": {
       "MCP_TRANSPORT_TYPE": "stdio"
     },
-    "env_vars": ["NCBI_API_KEY", "NCBI_ADMIN_EMAIL", "UNPAYWALL_EMAIL", "OPENALEX_API_KEY"]
+    "env_vars": [
+      "NCBI_API_KEY",
+      "NCBI_ADMIN_EMAIL",
+      "UNPAYWALL_EMAIL",
+      "OPENALEX_API_KEY",
+      "PUBMED_SAVE_DIR"
+    ]
   }
 }

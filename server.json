@@ -52,6 +52,12 @@
           "format": "string",
           "isRequired": false,
           "isSecret": true
+        },
+        {
+          "name": "PUBMED_SAVE_DIR",
+          "description": "Folder on this machine to save article PDFs into: an absolute path, or one starting with ~/. It must already exist. Unset, pubmed_save_article is not offered.",
+          "format": "string",
+          "isRequired": false
         }
       ],
       "transport": {

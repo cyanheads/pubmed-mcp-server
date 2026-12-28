@@ -11,7 +11,15 @@ const initUnpaywallService = vi.fn();
 const initEuropePmcService = vi.fn();
 const initOpenAlexService = vi.fn();
 const initIciteService = vi.fn();
-const getServerConfig = vi.fn(() => ({ europepmcEnabled: true }));
+const getServerConfig = vi.fn((): { europepmcEnabled: boolean; saveDir?: string } => ({
+  europepmcEnabled: true,
+}));
+const startsOverStdio = vi.fn(() => true);
+/** Stands in for the framework's wrapper, whose marker is internal: the tool with its card. */
+const disabledTool = vi.fn((definition: object, card: { reason: string; hint?: string }) => ({
+  ...definition,
+  card,
+}));
 
 const searchArticlesTool = { id: 'search-articles-tool' };
 const fetchArticlesTool = { id: 'fetch-articles-tool' };
@@ -25,6 +33,15 @@ const convertIdsTool = { id: 'convert-ids-tool' };
 const fetchCitationMetricsTool = { id: 'fetch-citation-metrics-tool' };
 const pubmedEuropepmcSearchTool = { id: 'pubmed-europepmc-search-tool' };
 const pubmedEuropepmcFetchTool = { id: 'pubmed-europepmc-fetch-tool' };
+const saveArticleTool = { id: 'save-article-tool' };
+const disabledSaveArticleTool = {
+  ...saveArticleTool,
+  card: {
+    reason:
+      'Saves a file on the machine the server runs on, so it is offered only over stdio with a save folder set. Over HTTP, use the pdfUrl from pubmed_fetch_fulltext.',
+    hint: 'PUBMED_SAVE_DIR=/absolute/path/to/folder',
+  },
+};
 const databaseInfoResource = { id: 'database-info-resource' };
 const researchPlanPrompt = { id: 'research-plan-prompt' };
 
@@ -33,11 +50,13 @@ vi.mock('@cyanheads/mcp-ts-core', async (importOriginal) => {
   return {
     ...actual,
     createApp,
+    disabledTool,
   };
 });
 
 vi.mock('@/config/server-config.js', () => ({
   getServerConfig,
+  startsOverStdio,
 }));
 
 vi.mock('@/services/ncbi/ncbi-service.js', () => ({
@@ -116,6 +135,10 @@ vi.mock('@/mcp-server/tools/definitions/pubmed-europepmc-fetch.tool.js', () => (
   pubmedEuropepmcFetchTool,
 }));
 
+vi.mock('@/mcp-server/tools/definitions/save-article.tool.js', () => ({
+  saveArticleTool,
+}));
+
 async function loadModule() {
   await import('@/index.js');
 }
@@ -123,6 +146,7 @@ async function loadModule() {
 describe('server entry point', () => {
   beforeEach(() => {
     getServerConfig.mockReturnValue({ europepmcEnabled: true });
+    startsOverStdio.mockReturnValue(true);
   });
 
   afterEach(() => {
@@ -161,6 +185,7 @@ describe('server entry point', () => {
       fetchCitationMetricsTool,
       pubmedEuropepmcSearchTool,
       pubmedEuropepmcFetchTool,
+      disabledSaveArticleTool,
     ]);
     expect(appConfig.resources).toEqual([databaseInfoResource]);
     expect(appConfig.prompts).toEqual([researchPlanPrompt]);
@@ -174,7 +199,31 @@ describe('server entry point', () => {
     expect(appConfig.tools).not.toContain(pubmedEuropepmcSearchTool);
     expect(appConfig.tools).not.toContain(pubmedEuropepmcFetchTool);
     expect(appConfig.tools).toContain(fetchCitationMetricsTool);
-    expect(appConfig.tools).toHaveLength(10);
+    // The ten that are always listed, and the disabled `pubmed_save_article`.
+    expect(appConfig.tools).toHaveLength(11);
+  });
+
+  /**
+   * `pubmed_save_article` writes to the machine the server runs on, so it needs a folder
+   * and a transport whose caller is on that machine. The instructions follow the same
+   * gate: they never name a tool the client cannot call. (#386)
+   */
+  it.each([
+    ['stdio with a folder', '/srv/papers', true, true],
+    ['stdio with no folder', undefined, true, false],
+    ['HTTP with a folder', '/srv/papers', false, false],
+    ['HTTP with no folder', undefined, false, false],
+  ])('gates the save tool on %s', async (_state, saveDir, overStdio, offered) => {
+    getServerConfig.mockReturnValue({ europepmcEnabled: true, ...(saveDir && { saveDir }) });
+    startsOverStdio.mockReturnValue(overStdio);
+    await loadModule();
+
+    const appConfig = createApp.mock.calls[0]?.[0] as { tools: unknown[]; instructions: string };
+    expect(appConfig.tools).toHaveLength(13);
+    expect(appConfig.tools.at(-1)).toEqual(offered ? saveArticleTool : disabledSaveArticleTool);
+    expect(appConfig.instructions.includes('pubmed_save_article')).toBe(offered);
+    expect(appConfig.instructions).toMatch(/^Use the pubmed_\* tools to search PubMed/);
+    expect(appConfig.instructions).toContain('citation counts, and full-text availability.');
   });
 
   it('names the citation-metrics tool and credits NIH iCite in its instructions', async () => {

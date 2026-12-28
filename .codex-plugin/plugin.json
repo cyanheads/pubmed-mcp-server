@@ -18,7 +18,7 @@
     "longDescription": "Search PubMed/Europe PMC, fetch articles and full text (PMC/EPMC/Unpaywall), citations, MeSH terms via MCP. STDIO or Streamable HTTP.",
     "developerName": "cyanheads",
     "category": "research",
-    "capabilities": ["Read"],
+    "capabilities": ["Read", "Write"],
     "websiteURL": "https://github.com/cyanheads/pubmed-mcp-server",
     "defaultPrompt": []
   }

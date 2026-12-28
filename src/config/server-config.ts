@@ -1,9 +1,12 @@
 /**
  * @fileoverview Server-specific configuration for NCBI E-utilities, Unpaywall,
- * Europe PMC, and OpenAlex. Lazy-parsed from environment variables. Framework config (transport, logging, etc.)
- * is handled by @cyanheads/mcp-ts-core.
+ * Europe PMC, OpenAlex, and the folder articles are saved to. Lazy-parsed from environment
+ * variables. Framework config (transport, logging, etc.) is handled by @cyanheads/mcp-ts-core.
  * @module src/config/server-config
  */
+
+import { homedir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { parseEnvConfig } from '@cyanheads/mcp-ts-core/config';
@@ -93,12 +96,39 @@ const ServerConfigSchema = z.object({
     .string()
     .optional()
     .describe('Optional OpenAlex API key for higher daily budget and rate limits'),
+  saveDir: z
+    .string()
+    .trim()
+    .transform((path) =>
+      path === '~' || path.startsWith('~/') ? join(homedir(), path.slice(1)) : path,
+    )
+    .refine(isAbsolute, 'must be an absolute path, or one starting with ~/')
+    .transform((path) => resolve(path))
+    .optional()
+    .describe(
+      'Folder pubmed_save_article saves PDFs into; unset, or over HTTP, the tool is not offered. Checked when an article is saved, not at startup, so a missing folder stops no other tool.',
+    ),
 });
 
 /** The parsed config, with an unset `requestDelayMs` resolved to its keyed or keyless default. */
 export type ServerConfig = Omit<z.infer<typeof ServerConfigSchema>, 'requestDelayMs'> & {
   requestDelayMs: number;
 };
+
+const TransportSchema = z.object({
+  transport: z.enum(['stdio', 'http']).default('stdio').catch('http'),
+});
+
+/**
+ * Whether the server is starting over stdio, which decides whether a tool that writes to
+ * the caller's own machine is offered. The framework hands a definition no transport
+ * when it is registered, so its variable is read here, by the framework's own rules for
+ * a blank one. A value the framework refuses reads as HTTP, and the framework then stops
+ * startup on it under its own message.
+ */
+export function startsOverStdio(): boolean {
+  return parseEnvConfig(TransportSchema, { transport: 'MCP_TRANSPORT_TYPE' }).transport === 'stdio';
+}
 
 let _config: ServerConfig | undefined;
 
@@ -122,6 +152,7 @@ export function getServerConfig(): ServerConfig {
       europepmcTimeoutMs: 'EUROPEPMC_TIMEOUT_MS',
       europepmcTotalDeadlineMs: 'EUROPEPMC_TOTAL_DEADLINE_MS',
       openalexApiKey: 'OPENALEX_API_KEY',
+      saveDir: 'PUBMED_SAVE_DIR',
     });
     /**
      * An API key raises NCBI's rate ceiling from ~3 req/s to ~10 req/s, so an
