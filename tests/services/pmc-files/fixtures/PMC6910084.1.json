@@ -1,0 +1,16 @@
+{
+  "pmcid": "PMC6910084",
+  "version": 1,
+  "pmid": 26298666,
+  "doi": "10.1007/s12035-015-9395-8",
+  "mid": "NIHMS1061556",
+  "title": "LSD1-Mediated Demethylation of H3K4me2 Is Required for the Transition from Late Progenitor to Differentiated Mouse Rod Photoreceptor",
+  "citation": "Mol Neurobiol. Author manuscript; Available in PMC 2019 Dec 13.",
+  "is_pmc_openaccess": false,
+  "is_manuscript": true,
+  "is_historical_ocr": false,
+  "is_retracted": false,
+  "license_code": "TDM",
+  "xml_url": "s3://pmc-oa-opendata/PMC6910084.1/PMC6910084.1.xml?md5=556a4c13d1df8724914abd1ff2254813",
+  "text_url": "s3://pmc-oa-opendata/PMC6910084.1/PMC6910084.1.txt?md5=fa098cf064255f1c2dc3cfa492e0cf02"
+}

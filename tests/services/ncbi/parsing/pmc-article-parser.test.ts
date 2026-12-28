@@ -9,16 +9,51 @@ import { XMLParser } from 'fast-xml-parser';
 import { describe, expect, it } from 'vitest';
 import { ORDERED_XML_PARSER_OPTIONS } from '@/services/ncbi/parsing/ordered-xml-parser-options.js';
 import {
-  extractBodySections,
   extractJatsAuthors,
   extractPmcAssets,
   extractPmcTables,
   extractReferences,
   MAX_TABLE_COLUMNS,
-  parsePmcArticle,
+  extractBodySections as readBodySections,
+  parsePmcArticle as readPmcArticle,
 } from '@/services/ncbi/parsing/pmc-article-parser.js';
 import type { JatsNode } from '@/services/ncbi/parsing/pmc-xml-helpers.js';
 import { subjectKey } from '@/services/ncbi/parsing/section-subjects.js';
+import type { ParsedPmcSection } from '@/services/ncbi/types.js';
+
+/** The titles a back-matter element goes by when it carries none of its own. */
+const ELEMENT_TITLES = [
+  'Acknowledgments',
+  'Appendix',
+  'Biography',
+  'Footnotes',
+  'Glossary',
+  'Notes',
+];
+
+/**
+ * Leave out what a section is about where a heading of its own is there to say it,
+ * in place, so a section stays the object a table or asset names. The tests below
+ * read a headed section by its title, label and text; `the subject a heading names
+ * (#379)` covers the rest on the parser's own output.
+ */
+function withoutHeadingSubjects(sections: ParsedPmcSection[] = []): ParsedPmcSection[] {
+  for (const section of sections) {
+    if (section.title && !ELEMENT_TITLES.includes(section.title)) delete section.subjects;
+    withoutHeadingSubjects(section.subsections);
+  }
+  return sections;
+}
+
+const extractBodySections = (...args: Parameters<typeof readBodySections>) =>
+  withoutHeadingSubjects(readBodySections(...args));
+
+const parsePmcArticle = (node: JatsNode) => {
+  const article = readPmcArticle(node);
+  withoutHeadingSubjects(article.sections);
+  withoutHeadingSubjects(article.backSections);
+  return article;
+};
 
 /** Build a text node. */
 const t = (text: string): JatsNode => ({ '#text': text });
@@ -1205,6 +1240,30 @@ describe('a table deposited in several parts (#362)', () => {
     ['Outcome', 'n', 'p'],
     ['Response', '136', '0.01'],
   ];
+
+  it('returns the data table a figure offers beside its image, under the figure’s name (PMID 29281227)', () => {
+    const figure = (content: string) =>
+      inResults(
+        `<fig id="f1"><label>Figure 1</label><caption><p>Response by arm.</p></caption>${content}</fig>`,
+      );
+    const named = {
+      id: 'f1',
+      label: 'Figure 1',
+      caption: 'Response by arm.',
+      sectionTitle: 'Results',
+    };
+    const beside = figure(`<alternatives>${GRAPHIC}${A}${B}</alternatives>`);
+    expect(extractPmcTables(beside)).toEqual([
+      { ...named, headerRowCount: 1, rows: ROWS_A },
+      { ...named, headerRowCount: 1, rows: ROWS_B },
+    ]);
+    expect(extractPmcAssets(beside)).toEqual([{ ...named, assetType: 'figure', href: 't1.webp' }]);
+    // An image alone, or beside a table with no rows, is a figure and no table.
+    expect(extractPmcTables(figure(GRAPHIC))).toEqual([]);
+    expect(
+      extractPmcTables(figure(`<alternatives>${GRAPHIC}<table><tbody/></table></alternatives>`)),
+    ).toEqual([]);
+  });
 
   it('returns one entry per <table>, each with its own header rows (PMC13815429 Table 3)', () => {
     const article = inResults(
@@ -2823,6 +2882,24 @@ describe('parsePmcArticle', () => {
     ]);
     const result = parsePmcArticle(article);
     expect(result.pmcId).toBe('PMC1234567');
+  });
+
+  it('reads the article version its XML names, and sets none when it names none (#381)', () => {
+    // The ids of PMC10609652's own `<article-meta>`, as EFetch and Europe PMC both send them.
+    const ids = [
+      el('article-id', [t('PMC10609652')], { '@_pub-id-type': 'pmcid' }),
+      el('article-id', [t('10609652')], { '@_pub-id-type': 'pmcaid' }),
+      el('article-id', [t('12721622')], { '@_pub-id-type': 'pmcaiid' }),
+    ];
+    const version = el('article-id', [t('PMC10609652.2')], { '@_pub-id-type': 'pmcid-ver' });
+    const read = (articleIds: JatsNode[]) =>
+      parsePmcArticle(el('article', [el('front', [el('article-meta', articleIds)])]));
+
+    expect(read([...ids, version])).toMatchObject({
+      pmcId: 'PMC10609652',
+      pmcVersionId: 'PMC10609652.2',
+    });
+    expect(read(ids)).not.toHaveProperty('pmcVersionId');
   });
 
   it('keeps mixed-content abstracts readable (regression for issue #19)', () => {
@@ -4876,18 +4953,6 @@ describe('the subject a section with no heading declares (#374)', () => {
     expect(declares(backSections?.[0]?.subjects, FUNDING)).toBe(true);
   });
 
-  it.each([
-    ['a title', '<notes notes-type="COI-statement"><title>Notes</title><p>None.</p></notes>'],
-    [
-      'the title of the one list it holds',
-      '<sec sec-type="COI-statement"><list><title>Interests</title><list-item><p>None.</p></list-item></list></sec>',
-    ],
-  ])('carries no subject on a section headed by %s', (_heading, back) => {
-    const { backSections } = parseArticle({ back });
-    expect(backSections).toHaveLength(1);
-    expect(backSections?.[0]).not.toHaveProperty('subjects');
-  });
-
   // The filter never reads a label, so the type is all that finds one of these. ACS
   // marks a note with the symbol of its footnote (PMC12771414).
   it.each(['#', '1', 'Supplementary Material'])(
@@ -4937,6 +5002,168 @@ describe('the subject a section with no heading declares (#374)', () => {
     }
     expect(placed.has('T4')).toBe(true);
     expect(placed.get('T4')).toBeUndefined();
+  });
+});
+
+describe('the subject a heading names (#379)', () => {
+  const SUBJECTS = {
+    conflict: 'competing interests statement',
+    contributions: 'author contributions statement',
+    data: 'data availability statement',
+    declarations: 'declarations',
+    ethics: 'ethics statement',
+    funding: 'funding statement',
+    methods: 'materials and methods',
+    results: 'results',
+    supplement: 'supplementary material',
+  };
+  /** Each section under its title path, with the subjects of the table above it carries. */
+  const outline = (
+    sections: ParsedPmcSection[] = [],
+    path: string[] = [],
+  ): [string, ...string[]][] =>
+    sections.flatMap((section) => {
+      const at = [...path, section.title ?? '-'];
+      const about = Object.entries(SUBJECTS)
+        .filter(([, name]) => section.subjects?.includes(subjectKey(name)))
+        .map(([key]) => key);
+      return [[at.join(' > '), ...about], ...outline(section.subsections, at)];
+    });
+  const read = ({ front = '', body = '', back = '' }) => {
+    const { sections, backSections } = readPmcArticle(
+      jatsArticle(
+        '<article><front><article-meta><article-id pub-id-type="pmcid">PMC1</article-id></article-meta>' +
+          `${front}</front><body>${body}</body><back>${back}</back></article>`,
+      ),
+    );
+    return { back: outline(backSections), body: outline(sections) };
+  };
+
+  it('reads the deposited heading before the type, in the body, the back and the front notes', () => {
+    // PMC6935945's wrong types, PLOS's `Discussion` typed `conclusions` (PMC4319725).
+    const { back, body } = read({
+      front:
+        '<notes notes-type="COI-statement"><title>Data Availability</title><p>Deposited.</p></notes>',
+      body:
+        '<sec sec-type="materials|methods"><title>Experimental Section</title><p>Text.</p></sec>' +
+        '<sec sec-type="conclusions"><title>Results and Discussion</title><p>Text.</p></sec>',
+      back:
+        '<sec sec-type="competing-interests"><title>CONSENT FOR PUBLICATION</title><p>Waived.</p></sec>' +
+        '<sec sec-type="financial-disclosure"><title>AVAILABILITY OF DATA AND MATERIALS</title><p>On request.</p></sec>' +
+        '<fn-group><title>Conflicts of interest</title><fn fn-type="supported-by"><p>None.</p></fn></fn-group>',
+    });
+    expect(body).toEqual([
+      ['Experimental Section', 'methods'],
+      ['Results and Discussion', 'results'],
+    ]);
+    expect(back).toEqual([
+      ['CONSENT FOR PUBLICATION', 'declarations', 'ethics'],
+      ['AVAILABILITY OF DATA AND MATERIALS', 'data', 'declarations'],
+      ['Conflicts of interest', 'conflict', 'declarations'],
+      ['Data Availability', 'data', 'declarations'],
+    ]);
+  });
+
+  it('reads the type under a heading that names nothing listed (PMC11341230)', () => {
+    const { back } = read({
+      back:
+        '<sec sec-type="funding-statement"><title>基金资助</title><p>Grant.</p></sec>' +
+        '<notes notes-type="COI-statement"><title>Notes</title><p>None.</p></notes>' +
+        '<notes><title>Notes</title><p>Untyped.</p></notes>',
+    });
+    expect(back).toEqual([
+      ['基金资助', 'declarations', 'funding'],
+      ['Notes', 'conflict', 'declarations'],
+      ['Notes'],
+    ]);
+  });
+
+  it('reads the title a lone or body-level block lifts to its section', () => {
+    const list = (title: string) =>
+      `<list><title>${title}</title><list-item><p>One.</p></list-item></list>`;
+    const { back, body } = read({
+      body: `${list('Competing interests')}<sec><p>Text.</p></sec><sec>${list('Supplementary files')}</sec>`,
+      back:
+        `<sec sec-type="COI-statement">${list('Interests')}</sec>${list('Funding')}` +
+        '<app-group content-type="funding"><title>Supplementary data</title><app><title>A</title><p>Text.</p></app></app-group>' +
+        '<app-group content-type="funding"><title>Appendices</title><app><title>B</title><p>Text.</p></app></app-group>',
+    });
+    expect(body).toEqual([
+      ['Competing interests', 'conflict', 'declarations'],
+      ['-'],
+      ['Supplementary files', 'supplement'],
+    ]);
+    expect(back).toEqual([
+      ['Interests', 'conflict', 'declarations'],
+      ['Funding', 'declarations', 'funding'],
+      ['Supplementary data', 'supplement'],
+      ['Supplementary data > A'],
+      ['Appendices'],
+      ['Appendices > B'],
+    ]);
+  });
+
+  it('takes no subject from the title an element is given', () => {
+    const { back } = read({
+      back: '<ack><p>Thanks.</p></ack><notes><p>Note.</p></notes><app><p>Appendix.</p></app>',
+    });
+    expect(back).toEqual([['Acknowledgments'], ['Notes'], ['Appendix']]);
+  });
+
+  it('takes a topic of the paper for no statement, at any depth of a body section', () => {
+    // PMC types a heading by its words (PMC13884491).
+    const theme = (title: string, inner = '') =>
+      `<sec sec-type="COI-statement"><title>${title}</title><p>Participants spoke.</p>${inner}</sec>`;
+    const { body } = read({
+      body:
+        `<sec><title>Results</title>${theme('Disclosure')}<sec><p>Untitled.</p>${theme('HIV status disclosure')}</sec>` +
+        `<sec><title>Theme 2</title><p>Text.</p>${theme('Support', theme('Conflicts of interest'))}</sec></sec>` +
+        // Circulation's end matter, deposited in the <body> (PMC12908634).
+        `<sec><title>ARTICLE INFORMATION</title>${theme('Disclosures')}<sec><title>Sources of Funding</title><p>Grant.</p></sec></sec>` +
+        theme('Disclosure'),
+    });
+    expect(body).toEqual([
+      ['Results', 'results'],
+      ['Results > Disclosure'],
+      ['Results > -'],
+      ['Results > - > HIV status disclosure'],
+      ['Results > Theme 2'],
+      ['Results > Theme 2 > Support'],
+      ['Results > Theme 2 > Support > Conflicts of interest', 'conflict', 'declarations'],
+      ['ARTICLE INFORMATION'],
+      ['ARTICLE INFORMATION > Disclosures', 'conflict', 'declarations'],
+      ['ARTICLE INFORMATION > Sources of Funding', 'declarations', 'funding'],
+      ['Disclosure', 'conflict', 'declarations'],
+    ]);
+  });
+
+  it('reads the same heading as a statement at any depth of the back matter (PMC6923788)', () => {
+    const { back } = read({
+      back: '<ack><title>Acknowledgements</title><p>Thanks.</p><sec><title>Disclosure</title><p>None.</p></sec></ack>',
+    });
+    expect(back).toEqual([
+      ['Acknowledgements'],
+      ['Acknowledgements > Disclosure', 'conflict', 'declarations'],
+    ]);
+  });
+
+  it('gives a section that only gathers statements the name of none of them', () => {
+    const { back } = read({
+      back:
+        // PMC5580284, then PMC5318321, then one with text of its own (PMC6095001).
+        '<notes notes-type="COI-statement"><sec><title>Ethics approval</title><p>Approved.</p></sec><sec><title>Competing interests</title><p>None.</p></sec></notes>' +
+        '<notes><title>Compliance with Ethical Standards</title><notes><title>Funding</title><p>Grant.</p></notes></notes>' +
+        '<notes><title>Author contributions</title><p>All wrote.</p><sec><title>Conflict of interest statement</title><p>None.</p></sec></notes>',
+    });
+    expect(back).toEqual([
+      ['Notes', 'declarations'],
+      ['Notes > Ethics approval', 'declarations', 'ethics'],
+      ['Notes > Competing interests', 'conflict', 'declarations'],
+      ['Compliance with Ethical Standards', 'declarations'],
+      ['Compliance with Ethical Standards > Funding', 'declarations', 'funding'],
+      ['Author contributions', 'contributions', 'declarations'],
+      ['Author contributions > Conflict of interest statement', 'conflict', 'declarations'],
+    ]);
   });
 });
 
@@ -5023,6 +5250,24 @@ describe('front-matter notes read as back matter (#340)', () => {
       { title: 'Acknowledgments', text: 'We thank the lab.' },
       { title: 'Notes', subjects: ['publisher note dup'], text: note },
       { title: 'PUBLISHER’S NOTE', text: note },
+    ]);
+  });
+
+  it('returns a titled abbreviations list deposited in <front> after every <back> section (PMC10774765)', () => {
+    const item = (term: string, meaning: string) =>
+      `<def-item><term>${term}</term><def><p>${meaning}</p></def></def-item>`;
+    const parsed = parseArticle({
+      front: `<def-list><title>Abbreviations and Acronyms</title>${item('CCS', 'childhood cancer survivor(s)')}${item('csH', 'cause-specific hazard')}</def-list>`,
+      body: BODY,
+      back: ACK + REFS,
+    });
+    expect(parsed.sections).toEqual([{ title: 'Results', text: 'Body text.' }]);
+    expect(parsed.backSections).toEqual([
+      { title: 'Acknowledgments', text: 'We thank the lab.' },
+      {
+        title: 'Abbreviations and Acronyms',
+        text: '- CCS — childhood cancer survivor(s)\n- csH — cause-specific hazard',
+      },
     ]);
   });
 

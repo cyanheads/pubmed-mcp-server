@@ -8,6 +8,7 @@ import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import type { RequestContext } from '@cyanheads/mcp-ts-core/utils';
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
 import type { UnpaywallContent } from '@/services/unpaywall/types.js';
+import { STALLED, stubDns } from './_dns-stub.js';
 
 const mockFetchWithTimeout = vi.fn();
 
@@ -792,6 +793,127 @@ describe('UnpaywallService.fetchContent', () => {
  * lazily from one reused chunk and counts what was pulled from it, so no case
  * holds more than one body of the limit's size. (#311)
  */
+/**
+ * An OA copy's URL comes from Unpaywall's index, so its address is checked, and every
+ * redirect's, before anything is sent there. The real `fetchWithTimeout` runs over stubbed
+ * name lookups and a stubbed `fetch`. (#312)
+ */
+describe('UnpaywallService.fetchContent refuses private addresses (#312)', () => {
+  const PDF_URL = 'https://cdn.example.org/paper.pdf';
+  const PAPER_URL = 'https://example.org/paper';
+  const REFUSED =
+    'The open-access copy was not downloaded: its address, or one it redirects to, is on a private or reserved network.';
+  const fetchStub = vi.fn<typeof fetch>();
+  let dns: ReturnType<typeof stubDns> | undefined;
+
+  const service = () => new UnpaywallService('oa@example.com', 20000);
+  const requested = () => fetchStub.mock.calls.map(([input]) => String(input));
+  const page = (html: string) =>
+    new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
+  const redirectTo = (location: string) =>
+    new Response(null, { status: 302, headers: { location } });
+  const refusalOf = async (call: Promise<unknown>) => {
+    const error = await call.catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(McpError);
+    return error as McpError;
+  };
+
+  beforeEach(() => {
+    fetchStub.mockReset();
+    fetchStub.mockImplementation(async () => page('<html><body>landing</body></html>'));
+    mockFetchWithTimeout.mockReset();
+    mockFetchWithTimeout.mockImplementation(realFetchWithTimeout);
+    vi.stubGlobal('fetch', fetchStub);
+  });
+
+  afterEach(() => {
+    dns?.restore();
+    dns = undefined;
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ['a private IPv4', '10.20.30.40'],
+    ['another private IPv4', '192.168.7.9'],
+    ['loopback', '127.0.0.2'],
+    ['link-local', '169.254.169.254'],
+    ['CGNAT', '100.64.3.2'],
+    ['a unique local IPv6', 'fd12:3456::7'],
+  ])(
+    'sends nothing to a host that resolves to %s, and never names the address',
+    async (_label, ip) => {
+      dns = stubDns({ 'example.org': ip });
+
+      const error = await refusalOf(service().fetchContent({ url: PAPER_URL }));
+
+      expect(error.message).toBe(REFUSED);
+      expect(error.data).toEqual({ reason: 'unpaywall_address_refused', host: 'example.org' });
+      expect(`${error.message} ${JSON.stringify(error.data)}`).not.toContain(ip);
+      expect(fetchStub).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['http://127.0.0.1:8080/x', 'http://[::1]/x', 'http://localhost/x', 'http://10.0.0.5/x'])(
+    'sends nothing to %s, named outright',
+    async (url) => {
+      dns = stubDns();
+
+      const error = await refusalOf(service().fetchContent({ url }));
+
+      expect(error.message).toBe(REFUSED);
+      expect(fetchStub).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['by name', 'https://intranet.example.net/x'],
+    ['by address', 'http://169.254.169.254/latest/meta-data/'],
+  ])('stops at a redirect to a private address given %s', async (_label, location) => {
+    dns = stubDns({ 'intranet.example.net': '10.9.8.7' });
+    fetchStub.mockImplementationOnce(async () => redirectTo('https://mirror.example.com/x'));
+    fetchStub.mockImplementationOnce(async () => redirectTo(location));
+
+    const error = await refusalOf(service().fetchContent({ url: PAPER_URL }));
+
+    expect(error.message).toBe(REFUSED);
+    expect(requested()).toEqual([PAPER_URL, 'https://mirror.example.com/x']);
+  });
+
+  it('reads the public landing page after refusing the PDF address', async () => {
+    dns = stubDns({ 'cdn.example.org': '10.20.30.40' });
+
+    const content = await service().fetchContent({ url: PAPER_URL, url_for_pdf: PDF_URL });
+
+    expect(content).toMatchObject({ kind: 'html', fetchedUrl: PAPER_URL });
+    expect(content.body).toContain('landing');
+    expect(requested()).toEqual([PAPER_URL]);
+  });
+
+  it('follows ten public redirects, checking each host, and reports the last address', async () => {
+    dns = stubDns();
+    const hop = (n: number) => `https://hop${n}.example.com/x`;
+    for (let n = 1; n <= 10; n++) {
+      fetchStub.mockImplementationOnce(async () => redirectTo(hop(n)));
+    }
+
+    const content = await service().fetchContent({ url: PAPER_URL });
+
+    expect(content).toMatchObject({ kind: 'html', fetchedUrl: hop(10) });
+    expect(dns.asked).toEqual([
+      'example.org',
+      ...Array.from({ length: 10 }, (_, i) => `hop${i + 1}.example.com`),
+    ]);
+  });
+
+  it('leaves the metadata lookup unchecked', async () => {
+    dns = stubDns({ 'api.unpaywall.org': '10.20.30.40' });
+    fetchStub.mockImplementation(async () => jsonResponse({ is_oa: false }));
+
+    await expect(service().resolve('10.1000/x')).resolves.toMatchObject({ kind: 'no-oa' });
+    expect(dns.asked).toEqual([]);
+  });
+});
+
 describe('UnpaywallService.fetchContent read limit (issue #311)', () => {
   const LIMIT_BYTES = 50 * 1024 * 1024;
   const CHUNK_BYTES = 256 * 1024;
@@ -1043,13 +1165,17 @@ describe('UnpaywallService.fetchContent read limit (issue #311)', () => {
       return firstChunkSent.promise;
     }
 
+    let dns: ReturnType<typeof stubDns>;
+
     beforeEach(() => {
+      dns = stubDns();
       fetchStub.mockReset();
       mockFetchWithTimeout.mockImplementation(realFetchWithTimeout);
       vi.stubGlobal('fetch', fetchStub);
     });
 
     afterEach(() => {
+      dns.restore();
       vi.useRealTimers();
       vi.unstubAllGlobals();
     });
@@ -1163,7 +1289,10 @@ describe('UnpaywallService under a tool call deadline (#310)', () => {
   const requestedUrls = () =>
     fetchStub.mock.calls.map(([input]) => (input instanceof Request ? input.url : String(input)));
 
+  let dns: ReturnType<typeof stubDns>;
+
   beforeEach(() => {
+    dns = stubDns({ 'stalled.example.org': STALLED });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     fetchStub.mockReset();
     mockFetchWithTimeout.mockReset();
@@ -1172,6 +1301,7 @@ describe('UnpaywallService under a tool call deadline (#310)', () => {
   });
 
   afterEach(() => {
+    dns.restore();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
@@ -1263,6 +1393,26 @@ describe('UnpaywallService under a tool call deadline (#310)', () => {
       });
       expect(settledAfterMs).toBe(5_000);
     });
+
+    it.each([
+      ['UNPAYWALL_TIMEOUT_MS', 60_000, TIMEOUT_MS, 'unpaywall_unreachable'],
+      ['the deadline', 3_000, 3_000, 'unpaywall_deadline_exceeded'],
+    ])(
+      'ends an address check that never answers on %s, and sends nothing (#312)',
+      async (_label, leftMs, settledAt, reason) => {
+        const { error, settledAfterMs } = await settleTimed(
+          service().fetchContent(
+            { url: 'https://stalled.example.org/paper' },
+            undefined,
+            deadlineWith(leftMs, 60_000),
+          ),
+        );
+
+        expect(error).toMatchObject({ data: { reason } });
+        expect(settledAfterMs).toBe(settledAt);
+        expect(fetchStub).not.toHaveBeenCalled();
+      },
+    );
 
     it('ends a content body the deadline cuts mid-read as unpaywall_deadline_exceeded', async () => {
       fetchStub.mockImplementation(async (_input, init) => stalledBody(init, 'application/pdf'));

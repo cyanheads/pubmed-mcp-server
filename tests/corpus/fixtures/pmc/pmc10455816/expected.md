@@ -240,6 +240,9 @@ The authors declare no conflict of interest.
 - FN — false negative
 - CI — confidence interval
 
+#### Funding Statement
+This work was supported by the Deanship of Scientific Research, Vice Presidency for Graduate Studies and Scientific Research, King Faisal University, Saudi Arabia [Project No. Grant 2654].
+
 #### Tables (5)
 
 ##### Table 1 — Demographic and clinical features of patients with suspected COVID-19 infection (184 patients).

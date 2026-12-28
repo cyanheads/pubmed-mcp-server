@@ -16,6 +16,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ORDERED_XML_PARSER_OPTIONS } from '@/services/ncbi/parsing/ordered-xml-parser-options.js';
 
 import { bunMarkdown, renderedHtml, renderedText } from '../../../_helpers.js';
+import { stubPmcFileLookup } from '../../../services/pmc-files/_lookup-stub.js';
 
 const mockEFetch = vi.fn();
 const mockIdConvert = vi.fn();
@@ -31,6 +32,8 @@ vi.mock('@/services/unpaywall/unpaywall-service.js', () => ({
 }));
 
 const { fetchFulltextTool } = await import('@/mcp-server/tools/definitions/fetch-fulltext.tool.js');
+
+stubPmcFileLookup();
 
 /**
  * PMC10164684, PMC11176230 and PMC13581315 reduced to one EFetch body: the

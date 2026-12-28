@@ -1,8 +1,9 @@
 /**
- * @fileoverview Tests for the subject a JATS section declares in its type
- * attributes, and for the terms that name it. Type values are the ones 900 PMC
+ * @fileoverview Tests for the subject of a JATS section, by its heading or the type
+ * it declares, and for the terms that name it. Type values are the ones 900 PMC
  * articles deposit and the ones the JATS 1.4 tag library lists; subject terms are
- * headings publishers print over the same statements. (#374)
+ * headings publishers print over the same statements, and headings the ones 792 PMC
+ * articles print. (#374, #379)
  * @module tests/services/ncbi/parsing/section-subjects.test
  */
 
@@ -10,8 +11,12 @@ import { describe, expect, it } from 'vitest';
 import type { JatsNode } from '@/services/ncbi/parsing/pmc-xml-helpers.js';
 import {
   declaredSubjects,
+  headingSubjects,
+  headsEndMatter,
   matchedSubjects,
+  sectionSubjects,
   subjectKey,
+  subjectsAround,
 } from '@/services/ncbi/parsing/section-subjects.js';
 import { cpuMsPerCall } from '../../../_helpers.js';
 
@@ -255,13 +260,354 @@ describe('declaredSubjects and the terms that name them (#374)', () => {
   });
 });
 
+/** True when `term` names a subject of a section under the heading given. */
+const headed = (heading: string, term: string, inBodySection = false) =>
+  matchedSubjects(headingSubjects(heading, inBodySection), [subjectKey(term)]).length > 0;
+
+describe('the subject a printed heading names (#379)', () => {
+  it.each([
+    [
+      'competing interests',
+      [
+        'Conflicts of Interest',
+        'CONFLICT OF INTEREST STATEMENT',
+        'Conflict of interest declaration',
+        'Conflict of Interest Disclosures',
+        'Declaration of Competing Interest',
+        'Declaration of interests',
+        'Disclosure',
+        'Disclosures',
+        'Disclosure statement',
+        'Author Disclosure Statement',
+        'Disclosure of potential conflicts of interest',
+        'Duality of Interest',
+        'Conflicts of interest/Competing interests',
+      ],
+    ],
+    [
+      'funding',
+      [
+        'Sources of Funding',
+        'Funding Information',
+        'Funding.',
+        'Financial support and sponsorship',
+        'Support',
+        'Role of the Funder/Sponsor',
+        'Funding/Support',
+        'Funding and additional information',
+      ],
+    ],
+    [
+      'author contributions',
+      [
+        'Authors’ contributions',
+        "Authors' Contribution",
+        'CRediT authorship contribution statement',
+        'CRediT Author Statement',
+        'Authorship Contributions',
+        'Contributors',
+        'Contributorship statement',
+        'Authorship',
+      ],
+    ],
+    [
+      'data availability',
+      [
+        'Availability of data and materials',
+        'Availability of supporting data',
+        'Data Sharing Statement',
+        'Data accessibility',
+        'Data access',
+        'Data, Materials, and Software Availability',
+        'Data and Code Availability Statement',
+        'Code availability',
+      ],
+    ],
+    [
+      'supporting information',
+      [
+        'Supplementary Material',
+        'Supplemental information',
+        'Supplementary',
+        'Electronic supplementary material',
+        'Additional files:',
+        'Source data',
+        'SUPPLEMENTARY MATERIAL, FIGURES AND TABLES',
+      ],
+    ],
+    [
+      'ethics',
+      [
+        'Institutional Review Board Statement',
+        'Informed Consent Statement',
+        'Ethical approval',
+        'Statement of Ethics',
+        'Ethics Committee Approval',
+        'Study approval.',
+        'Consent for publication',
+        'Declaration of patient consent',
+        'Compliance with Ethical Standards',
+        'Ethics approval statement and patient consent statement',
+        'Human and Animal Rights',
+      ],
+    ],
+    ['introduction', ['Background', 'BACKGROUND', 'Introduction and background']],
+    [
+      'methods',
+      [
+        'Method',
+        'Experimental Section',
+        'Experimental',
+        'Experimental procedures',
+        'Methodology',
+        'STAR★Methods',
+        'Materials & Methods',
+        'Patients and methods',
+        'Experimental design, materials and methods',
+      ],
+    ],
+    ['results', ['Result', 'Findings', 'Results and Discussion', 'Structural commentary']],
+    ['conclusions', ['Conclusion', 'Concluding remarks', 'Discussion and conclusion']],
+    ['discussion', ['Discussion', 'Technique Description/Results/Discussion']],
+    ['abbreviations', ['ABBREVIATION', 'List of abbreviations']],
+  ])('is %j under every heading publishers print over it', (term, headings) => {
+    expect(headings.filter((heading) => !headed(heading, term))).toEqual([]);
+    const typed = [term.toUpperCase(), `${term}:`, ` ${term.replaceAll(' ', '-')} `];
+    expect(typed.filter((form) => !headings.every((heading) => headed(heading, form)))).toEqual([]);
+  });
+
+  it('is named by the usual headings of the same subject, whichever one the article prints', () => {
+    expect(headed('Methods', 'Materials and Methods')).toBe(true);
+    expect(headed('Methods', 'methodology')).toBe(true);
+    expect(headed('Methods', 'Patients and Methods')).toBe(true);
+    expect(headed('Materials and Methods', 'experimental procedures')).toBe(true);
+    expect(headed('Introduction', 'background')).toBe(true);
+    expect(headed('Results', 'findings')).toBe(true);
+    expect(headed('Conclusion', 'concluding remarks')).toBe(true);
+  });
+
+  it.each([
+    ['1. Introduction', 'background'],
+    ['2.4. Ethical Approval', 'ethics'],
+    ['IV. Results', 'findings'],
+    ['2 Method', 'methods'],
+    ['3. Results and 4. Discussion', 'discussion'],
+  ])('reads past the number of %j', (heading, term) => {
+    expect(headed(heading, term)).toBe(true);
+  });
+
+  it('reads a heading that names two subjects as both', () => {
+    for (const heading of [
+      'Conflict of interest and funding',
+      'Funding Support and Author Disclosures',
+      'Disclosures; Funding',
+    ]) {
+      expect(headed(heading, 'competing interests'), heading).toBe(true);
+      expect(headed(heading, 'funding'), heading).toBe(true);
+      expect(headed(heading, 'author contributions'), heading).toBe(false);
+    }
+    // JATS's own shared name: a financial disclosure is read as either.
+    expect(headed('Financial disclosures', 'funding')).toBe(true);
+    expect(headed('Financial disclosures', 'competing interests')).toBe(true);
+  });
+
+  it.each([
+    'B cell germinal center lifespan is likely supported by innate immunity',
+    'Innovation and Contribution',
+    'Contributions',
+    'Conflict',
+    'Experimental and computational workflow of isoCirc',
+    'Data',
+    'Data analysis',
+    'Materials',
+    'Author information',
+    'Statistical results',
+    'General discussion',
+    'Case presentation',
+    '',
+    '—',
+    '2.1',
+    '基金资助',
+  ])('is not named by %j', (heading) => {
+    expect(headingSubjects(heading)).toBeUndefined();
+  });
+
+  it.each([
+    ['Ethics approval and consent to participate', 'competing interests'],
+    ['Data availability', 'materials'],
+    ['Availability of data and materials', 'methods'],
+    ['Supporting Information', 'support'],
+    ['Discussion', 'conclusions'],
+    ['Results', 'conclusions'],
+    ['Methods', 'data availability'],
+  ])('is not one %j leaves to %j', (heading, term) => {
+    expect(headingSubjects(heading)).toBeDefined();
+    expect(headed(heading, term)).toBe(false);
+  });
+
+  it('lets `Declarations` name itself alone, and find each statement it heads', () => {
+    for (const heading of ['Declarations', 'Statements and Declarations'])
+      expect(headingSubjects(heading)).toEqual(['declaration']);
+    for (const heading of ['Funding', 'Conflict of interest and funding', 'Ethics statement'])
+      expect(headed(heading, 'declarations'), heading).toBe(true);
+    for (const heading of ['Supporting Information', 'Methods'])
+      expect(headed(heading, 'declarations'), heading).toBe(false);
+  });
+
+  it.each(['potential', 'sources', 'additional', 'electronic', 'list', 'current', 'present'])(
+    'is not named by %j, which opens a listed name and says nothing of its subject',
+    (term) => {
+      const all = declaredSubjects(
+        footnotes('COI-statement', 'funding', 'si', 'abbr', 'present-address', 'ethics'),
+      );
+      expect(matchedSubjects(all, [subjectKey(term)])).toEqual([]);
+      expect(headed('Conflicts of Interest', term)).toBe(false);
+      expect(headed('Funding', term)).toBe(false);
+    },
+  );
+
+  it('is not named by a word that only begins one of those, and is by the whole name', () => {
+    for (const [heading, term] of [
+      ['Electronic supplementary material', 'electron'],
+      ['Methods', 'experiments'],
+      ['Methods', 'experimental'],
+      ['Methods', 'patients'],
+      ['Methods', 'subjects'],
+      ['Institutional Review Board Statement', 'institutions'],
+    ] as const)
+      expect(headed(heading, term), term).toBe(false);
+    for (const [heading, term] of [
+      ['Conflicts of Interest', 'potential conflicts of interest'],
+      ['Funding', 'sources of funding'],
+      ['Supplementary data', 'additional files'],
+      ['Ethics statement', 'institutional review board'],
+    ] as const)
+      expect(headed(heading, term), term).toBe(true);
+    // A type of the publisher's own is still found by itself.
+    expect(names(notes('current'), 'current')).toBe(true);
+  });
+});
+
+describe('a heading beside the type of its section (#379)', () => {
+  const typed = (type: string) => element('sec', { 'sec-type': type });
+  const about = (node: JatsNode, title: string | undefined, term: string, inBodySection = false) =>
+    matchedSubjects(sectionSubjects(node, title, inBodySection), [subjectKey(term)]).length > 0;
+
+  it('reads the heading, and not a type that says otherwise', () => {
+    // PMC6935945, PMC10827899 and PMC4319725.
+    const ethics = typed('competing-interests');
+    expect(about(ethics, 'CONSENT FOR PUBLICATION', 'competing interests')).toBe(false);
+    expect(about(ethics, 'CONSENT FOR PUBLICATION', 'ethics')).toBe(true);
+    expect(about(typed('funding'), 'Conflicts of interest', 'funding')).toBe(false);
+    expect(about(typed('conclusions'), 'Discussion', 'conclusions')).toBe(false);
+    // Acta Crystallographica E types its account of the structure so (PMC11974333).
+    expect(about(typed('conclusions'), 'Structural commentary', 'conclusions')).toBe(false);
+  });
+
+  it('reads the type under a heading that names nothing listed, and under none', () => {
+    expect(about(typed('funding-statement'), '基金资助', 'funding')).toBe(true);
+    expect(about(typed('COI-statement'), 'Competing of interests', 'competing interests')).toBe(
+      true,
+    );
+    expect(about(typed('COI-statement'), undefined, 'competing interests')).toBe(true);
+    expect(about(typed('COI-statement'), '', 'competing interests')).toBe(true);
+    expect(sectionSubjects(typed('other'), 'Case presentation')).toBeUndefined();
+    expect(sectionSubjects(element('sec', {}), 'Case presentation')).toBeUndefined();
+  });
+
+  it('reads a topic of the paper as no statement, whatever PMC types it', () => {
+    // PMC13836142 and PMC13884491, studies of living with HIV.
+    const node = typed('COI-statement');
+    for (const title of ['Disclosure', 'Relational contexts of HIV status disclosure']) {
+      expect(about(node, title, 'competing interests', true), title).toBe(false);
+      expect(about(node, title, 'competing interests'), title).toBe(true);
+    }
+    for (const title of ['Support', 'Authorship', 'Contributors', 'Stigma and disclosure'])
+      expect(sectionSubjects(element('sec', {}), title, true), title).toBeUndefined();
+    // The short types too, which no listed heading spells the same.
+    for (const [type, term] of [
+      ['data-availability', 'data availability'],
+      ['author-contributions', 'author contributions'],
+      ['funding', 'funding'],
+    ] as const) {
+      expect(about(typed(type), 'Care in rural clinics', term, true), type).toBe(false);
+      expect(about(typed(type), 'Care in rural clinics', term), type).toBe(true);
+    }
+    // A heading with one reading, a type this file does not list, and no heading.
+    expect(about(node, 'Conflicts of interest', 'competing interests', true)).toBe(true);
+    expect(about(node, 'Disclosure Statement', 'competing interests', true)).toBe(true);
+    expect(about(typed('subjects'), 'Participants', 'subjects', true)).toBe(true);
+    expect(about(node, undefined, 'competing interests', true)).toBe(true);
+  });
+
+  it('takes a section inside a part of the paper for no other part, whatever its type', () => {
+    // Under Results in PMC6225908 and PMC6225919, under Methods in PMC5924481.
+    for (const [type, title, term] of [
+      ['methods', 'Study population', 'materials and methods'],
+      ['intro', 'Characteristics of the eligible trials', 'background'],
+      ['results', 'Calculations', 'findings'],
+    ] as const) {
+      expect(about(typed(type), title, term, true), title).toBe(false);
+      expect(about(typed(type), title, term), title).toBe(true);
+    }
+    expect(about(typed('results'), 'Methods', 'methodology', true)).toBe(true);
+    expect(about(typed('methods'), undefined, 'methodology', true)).toBe(true);
+  });
+
+  it.each(['ARTICLE INFORMATION', 'Acknowledgements', 'Declarations', 'Author Contributions'])(
+    'takes %j as heading the end matter',
+    (title) => expect(headsEndMatter(title)).toBe(true),
+  );
+
+  it.each(['Results', 'Discussion', '4. Conclusions', 'Living with HIV', 'Supporting Information'])(
+    'takes %j as a section of the paper',
+    (title) => expect(headsEndMatter(title)).toBe(false),
+  );
+});
+
+describe('a section that only gathers statements (#379)', () => {
+  const of = (...headings: string[]) => headings.map((heading) => headingSubjects(heading));
+  const ETHICS = headingSubjects('Compliance with Ethical Standards') ?? [];
+  const CONFLICT = declaredSubjects(notes('COI-statement')) ?? [];
+
+  it('goes by `Declarations` when a statement inside is on something else', () => {
+    // PMC5318321 and PMC8732870.
+    expect(subjectsAround(ETHICS, of('Funding', 'Conflict of interest'), true)).toEqual([
+      'declaration',
+    ]);
+    expect(subjectsAround(ETHICS, of('Conflict of interest', 'Ethical Approval'), true)).toEqual([
+      'declaration',
+    ]);
+    // PMC5580284, an unheaded note typed for the last of the three.
+    const inside = of('Ethics approval', 'Consent for publication', 'Competing interests');
+    expect(subjectsAround(CONFLICT, inside, false)).toEqual(['declaration']);
+  });
+
+  it('keeps its own subject when what is inside is on it, or on nothing listed', () => {
+    for (const inside of [
+      of('Patient consent for publication'),
+      of('Informed consent', 'Studies in humans'),
+      of('Human brain samples'),
+      of('Supplementary data'),
+      [],
+    ])
+      expect(subjectsAround(ETHICS, inside, true)).toBe(ETHICS);
+    // Its type is all that says what an unheaded section holds, so it is not given up.
+    expect(subjectsAround(CONFLICT, of('Ethics approval', 'Interessenkonflikt'), false)).toBe(
+      CONFLICT,
+    );
+    const methods = headingSubjects('Methods') ?? [];
+    expect(subjectsAround(methods, of('Ethics statement'), true)).toBe(methods);
+  });
+});
+
 describe('subjectKey and matchedSubjects — linear time', () => {
   const subjects = declaredSubjects(footnotes('si', 'COI-statement', 'data-availability'));
   const match = (term: string) => matchedSubjects(subjects, [subjectKey(term)]);
 
   const fill = (text: string, n: number) => text.repeat(Math.floor(n / text.length));
 
-  it.each<[string, (n: number) => string]>([
+  const INPUTS: [string, (n: number) => string][] = [
     ['one long word', (n) => fill('s', n)],
     ['short plural words', (n) => fill('data s ', n)],
     ['a run of separators', (n) => `a${fill('-_ ', n)}b`],
@@ -272,20 +618,41 @@ describe('subjectKey and matchedSubjects — linear time', () => {
     ['line breaks throughout', (n) => fill('  \r\n', n)],
     ['a listed term repeated', (n) => fill('support ', n)],
     ['a whole name and a tail', (n) => `supporting information available ${fill('now ', n)}`],
-  ])(
+  ];
+
+  const HEADINGS: [string, (n: number) => string][] = [
+    ...INPUTS,
+    ['a run of section numbers', (n) => `${fill('1.2.', n)} x`],
+    ['one long number', (n) => `${fill('1', n)} x`],
+    ['a run of roman numerals', (n) => `${fill('iv ', n)}x`],
+    ['one long roman numeral', (n) => `${fill('ivx', n)} y`],
+    ['listed headings joined by `and`', (n) => fill('funding and ', n)],
+    ['listed headings joined by commas', (n) => fill('Disclosures,', n)],
+    ['the word `statement` repeated', (n) => fill('statement ', n)],
+  ];
+
+  const scalesLinearly = (build: (n: number) => string, run: (value: string) => unknown) => {
+    const base = build(5_000);
+    const baselines: number[] = [];
+    let largest = 0;
+    for (let n = 5_000; n <= 320_000; n *= 2) {
+      const value = build(n);
+      baselines.push(cpuMsPerCall(5_000, () => run(base)));
+      largest = cpuMsPerCall(n, () => run(value));
+      expect(largest).toBeLessThan(1_000);
+    }
+    expect(largest / Math.max(...baselines, 0.0005)).toBeLessThan(256);
+  };
+
+  it.each(INPUTS)(
     'scales linearly from 5k to 320k characters: %s',
-    (_label, build) => {
-      const base = build(5_000);
-      const baselines: number[] = [];
-      let largest = 0;
-      for (let n = 5_000; n <= 320_000; n *= 2) {
-        const value = build(n);
-        baselines.push(cpuMsPerCall(5_000, () => match(base)));
-        largest = cpuMsPerCall(n, () => match(value));
-        expect(largest).toBeLessThan(1_000);
-      }
-      expect(largest / Math.max(...baselines, 0.0005)).toBeLessThan(256);
-    },
+    (_label, build) => scalesLinearly(build, match),
+    0,
+  );
+
+  it.each(HEADINGS)(
+    'reads a heading in linear time from 5k to 320k characters: %s',
+    (_label, build) => scalesLinearly(build, (title) => headingSubjects(title)),
     0,
   );
 });

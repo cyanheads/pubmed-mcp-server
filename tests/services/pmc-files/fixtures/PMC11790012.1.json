@@ -1,0 +1,25 @@
+{
+  "pmcid": "PMC11790012",
+  "version": 1,
+  "pmid": 38423523,
+  "doi": "10.1093/jtm/taae033",
+  "mid": null,
+  "title": "The immune status of migrant populations in Europe and implications for vaccine-preventable disease control: a systematic review and meta-analysis",
+  "citation": "J Travel Med. 2024 Feb 29;31(6):taae033. doi: 10.1093/jtm/taae033",
+  "is_pmc_openaccess": true,
+  "is_manuscript": false,
+  "is_historical_ocr": false,
+  "is_retracted": false,
+  "license_code": "CC BY",
+  "text_url": "s3://pmc-oa-opendata/PMC11790012.1/PMC11790012.1.txt?md5=e071fabe4c3d0681efb73ea69cbcfc70",
+  "pdf_url": "s3://pmc-oa-opendata/PMC11790012.1/PMC11790012.1.pdf?md5=4d59cac0e696e3020efbb3da4ff200f5",
+  "xml_url": "s3://pmc-oa-opendata/PMC11790012.1/PMC11790012.1.xml?md5=97084d402d40c55aace449a16d63e616",
+  "media_urls": [
+    "s3://pmc-oa-opendata/PMC11790012.1/newsupplementaryfilecleanjtravmed2023_taae033(1).docx?md5=bbcc175657fbf4da5faab10f6f82aab4",
+    "s3://pmc-oa-opendata/PMC11790012.1/taae033f1.jpg?md5=dbb3bdd2eb77d06cd59696b776971f63",
+    "s3://pmc-oa-opendata/PMC11790012.1/taae033f2.jpg?md5=a78d7b0ccb5ab843ffa66000a06d239b",
+    "s3://pmc-oa-opendata/PMC11790012.1/taae033f3.jpg?md5=f1d3e7c56b3b7262a1b288e64a8528b7",
+    "s3://pmc-oa-opendata/PMC11790012.1/taae033f4.jpg?md5=9d114ad4037e2fcab5a7651da15d508a",
+    "s3://pmc-oa-opendata/PMC11790012.1/taae033f5.jpg?md5=0b471ca0a7e94e2aee3a9b57692e5a00"
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "pmcid": "PMC4818075",
+  "version": 1,
+  "pmid": 27054052,
+  "doi": "10.7759/cureus.517",
+  "mid": null,
+  "title": "Simultaneous Transventricular-Orbitocranial Resection of Large Suprasellar Craniopharyngioma as Inspired by Jackson's Maneuver from 1863",
+  "citation": "Cureus. 2016 Mar 3;8(3):e517. doi: 10.7759/cureus.517",
+  "is_pmc_openaccess": true,
+  "is_manuscript": false,
+  "is_historical_ocr": false,
+  "is_retracted": false,
+  "license_code": "CC BY",
+  "pdf_url": "s3://pmc-oa-opendata/PMC4818075.1/PMC4818075.1.pdf?md5=978b6e6ede6d6b73ccbc32dc196339c5",
+  "xml_url": "s3://pmc-oa-opendata/PMC4818075.1/PMC4818075.1.xml?md5=78d533a778b5416a24c196f5900d9c05",
+  "text_url": "s3://pmc-oa-opendata/PMC4818075.1/PMC4818075.1.txt?md5=25f18322c2d6207ce0afde943db37548",
+  "media_urls": [
+    "s3://pmc-oa-opendata/PMC4818075.1/cureus-0008-000000000517-i01-pmcvs_normal.mp4?md5=af9673154592088da606de8fef2a169b",
+    "s3://pmc-oa-opendata/PMC4818075.1/cureus-0008-000000000517-i01.jpg?md5=6618ea2a4be4eb5098520fd778bbc3ad",
+    "s3://pmc-oa-opendata/PMC4818075.1/cureus-0008-000000000517-i01.mp4?md5=d77e2dd197a159f44320aae1b4bb2e1f",
+    "s3://pmc-oa-opendata/PMC4818075.1/cureus-0008-000000000517-i02.jpg?md5=02320c8960961b5f60b5a131457afdd7",
+    "s3://pmc-oa-opendata/PMC4818075.1/cureus-0008-000000000517-i03.jpg?md5=dbd4af609e9ba8e17ef387dee5d81d17",
+    "s3://pmc-oa-opendata/PMC4818075.1/cureus-0008-000000000517-i04.jpg?md5=0f0af824416aba3a8e4b380e530e0f8b",
+    "s3://pmc-oa-opendata/PMC4818075.1/cureus-0008-000000000517-i05.jpg?md5=59cff226d535fc975128fa9132999968",
+    "s3://pmc-oa-opendata/PMC4818075.1/cureus-0008-000000000517-i06.jpg?md5=67f4e5d2e7aa9142760eea991588ec0c",
+    "s3://pmc-oa-opendata/PMC4818075.1/cureus-0008-000000000517-i07.jpg?md5=b798aac5a294c76de35270dd7cb33790",
+    "s3://pmc-oa-opendata/PMC4818075.1/cureus-0008-000000000517-i08.jpg?md5=c8b1df1c800c5e8451ab22ac017021ea",
+    "s3://pmc-oa-opendata/PMC4818075.1/cureus-0008-000000000517-i09.jpg?md5=57af9ba879fa21b8f4e2757a325a6c1c"
+  ]
+}

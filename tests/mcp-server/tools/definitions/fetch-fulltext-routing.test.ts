@@ -39,6 +39,8 @@ import {
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { textBlocks } from '../../../_helpers.js';
+import { stubPmcFileLookup } from '../../../services/pmc-files/_lookup-stub.js';
+import { stubDns } from '../../../services/unpaywall/_dns-stub.js';
 
 vi.mock('@cyanheads/mcp-ts-core/utils', async () => {
   const actual = await vi.importActual<typeof import('@cyanheads/mcp-ts-core/utils')>(
@@ -64,6 +66,8 @@ const { initNcbiService } = await import('@/services/ncbi/ncbi-service.js');
 const { initEuropePmcService } = await import('@/services/europe-pmc/europe-pmc-service.js');
 const { initUnpaywallService } = await import('@/services/unpaywall/unpaywall-service.js');
 const { fetchFulltextTool } = await import('@/mcp-server/tools/definitions/fetch-fulltext.tool.js');
+
+stubPmcFileLookup();
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
 
@@ -340,8 +344,12 @@ function upstream(url: URL): Response {
 }
 
 let fetchSpy: ReturnType<typeof vi.spyOn>;
+/** Addresses the OA hosts resolve to, by host; any other is public. */
+const privateHosts: Record<string, string> = {};
+let dns: ReturnType<typeof stubDns>;
 
 beforeAll(() => {
+  dns = stubDns(privateHosts);
   fetchSpy = vi
     .spyOn(globalThis, 'fetch')
     .mockImplementation(async (input) => upstream(new URL(String(input))));
@@ -352,6 +360,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   fetchSpy.mockClear();
+  for (const host of Object.keys(privateHosts)) delete privateHosts[host];
   pmcAnswersReversed = false;
   for (const table of [
     converter,
@@ -369,6 +378,7 @@ beforeEach(() => {
 });
 
 afterAll(() => {
+  dns.restore();
   fetchSpy.mockRestore();
   vi.unstubAllEnvs();
 });
@@ -1481,6 +1491,41 @@ describe('the per-call fetch limit (#222)', () => {
     );
     expect(enrichment.truncated).toBe(true);
     expect(enrichment.notice).toContain('40 more were not fetched');
+  });
+});
+
+// ─── #312: an OA copy whose address is private ───────────────────────────────
+
+describe('an open-access copy at a private address (#312)', () => {
+  const REFUSED =
+    'The open-access copy was not downloaded: its address, or one it redirects to, is on a private or reserved network.';
+
+  it('ends the tier as fetch-failed, says why on both surfaces, and never names the address', async () => {
+    servePreprint({ content: 'html' });
+    privateHosts[new URL(PREPRINT_LANDING_URL).hostname] = '10.20.30.40';
+
+    const { result, text } = await fetchFulltext({ dois: [PREPRINT_DOI] });
+
+    expect(result.unavailable).toMatchObject([
+      {
+        id: PREPRINT_DOI,
+        reason: 'fetch-failed',
+        triedTiers: expect.arrayContaining([
+          { tier: 'unpaywall', outcome: 'fetch-failed', detail: REFUSED },
+        ]),
+      },
+    ]);
+    expect(text).toContain(REFUSED);
+    expect(`${text}${JSON.stringify(result)}`).not.toContain('10.20.30.40');
+    expect(requests().map((u) => u.href)).not.toContain(PREPRINT_LANDING_URL);
+  });
+
+  it('serves a public copy as before', async () => {
+    servePreprint({ content: 'html' });
+
+    const { result } = await fetchFulltext({ dois: [PREPRINT_DOI] });
+
+    expect(unpaywallArticle(result)).toMatchObject({ sourceUrl: PREPRINT_LANDING_URL });
   });
 });
 

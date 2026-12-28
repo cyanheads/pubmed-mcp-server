@@ -11,6 +11,7 @@ import { createMockContext, getEnrichment } from '@cyanheads/mcp-ts-core/testing
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { textBlocks } from '../../../_helpers.js';
+import { stubPmcFileLookup } from '../../../services/pmc-files/_lookup-stub.js';
 
 vi.mock('@cyanheads/mcp-ts-core/utils', async () => {
   const actual = await vi.importActual<typeof import('@cyanheads/mcp-ts-core/utils')>(
@@ -33,6 +34,8 @@ const { formatCitationsTool } = await import(
   '@/mcp-server/tools/definitions/format-citations.tool.js'
 );
 const { fetchFulltextTool } = await import('@/mcp-server/tools/definitions/fetch-fulltext.tool.js');
+
+stubPmcFileLookup();
 
 /** Syntactically valid, but no PubMed UID — NCBI rejects the whole list. */
 const INVALID = '00000000';

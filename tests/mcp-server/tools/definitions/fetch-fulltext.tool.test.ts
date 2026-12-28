@@ -29,6 +29,7 @@ import {
   ALL_KINDS_XML,
   UNTITLED_STATEMENT_XML,
 } from '../../../services/ncbi/parsing/_associated-data-fixtures.js';
+import { refuseNetwork, stubPmcFileLookup } from '../../../services/pmc-files/_lookup-stub.js';
 
 /** Reader-side view of a body section at any nesting level. */
 interface DeepSection {
@@ -41,7 +42,8 @@ interface DeepSection {
 /**
  * A staged article with each table and asset naming its enclosing sections as the
  * parser does: the staged section it is titled under, and those around that one.
- * An item the real parser placed keeps its own.
+ * An item the real parser placed keeps its own. An article with a PMC ID also names a
+ * version, as every EFetch record does. (#381)
  */
 function placeStagedItems<T>(article: T): T {
   if (typeof article !== 'object' || article === null) return article;
@@ -49,6 +51,7 @@ function placeStagedItems<T>(article: T): T {
   const staged = article as {
     assets?: Item[];
     backSections?: DeepSection[];
+    pmcId?: string;
     sections?: DeepSection[];
     tables?: Item[];
   };
@@ -67,6 +70,7 @@ function placeStagedItems<T>(article: T): T {
     return enclosing ? { ...item, enclosing } : item;
   };
   return {
+    ...(staged.pmcId && { pmcVersionId: `${staged.pmcId}.1` }),
     ...article,
     ...(staged.tables && { tables: staged.tables.map(place) }),
     ...(staged.assets && { assets: staged.assets.map(place) }),
@@ -117,6 +121,9 @@ const { parsePmcArticle: realParsePmcArticle } = await vi.importActual<
   typeof import('@/services/ncbi/parsing/pmc-article-parser.js')
 >('@/services/ncbi/parsing/pmc-article-parser.js');
 
+refuseNetwork();
+stubPmcFileLookup();
+
 /** The `<article>` node the ordered parser makes of `xml`, wrapped in a `<pmc-articleset>` or not. */
 function pmcArticleNode(xml: string): Record<string, unknown> {
   const nodes = new XMLParser(ORDERED_XML_PARSER_OPTIONS).parse(xml) as Record<string, unknown>[];
@@ -129,8 +136,9 @@ function pmcArticleNode(xml: string): Record<string, unknown> {
 }
 
 /**
- * PMC10455816 as the corpus captured it: six body sections, then eight
- * back-matter sections, five tables and six assets. (#268, #271)
+ * PMC10455816 as the corpus captured it: six body sections, then nine
+ * back-matter sections, the last a funding statement only its metadata holds, five
+ * tables and six assets. (#268, #271, #380)
  */
 const PMC10455816_NODE = pmcArticleNode(
   readFileSync(
@@ -3164,7 +3172,9 @@ describe('fetchFulltextTool', () => {
       expect(notice).toContain('PMC3531190');
       expect(notice).toContain('every section, back matter included, was filtered out');
       expect(notice).toMatch(/Retry without `sections`/);
-      expect(notice).toMatch(/broader headings/);
+      expect(notice).toContain(
+        "To list this article's section and subsection headings first, call again with",
+      );
     });
 
     it('does not emit a notice when the sections filter matches', async () => {
@@ -3354,7 +3364,7 @@ describe('fetchFulltextTool', () => {
   describe('section-filter terms that matched nothing beside terms that did (#298)', () => {
     /** The recovery sentence closing the notice, for one article or several. */
     const listHeadings = (whose: string) =>
-      `To list ${whose} headings, call again with \`overflowMode: "outline"\` and a small \`maxCharacters\`, without \`sections\`.`;
+      `To list ${whose} section and subsection headings, call again with \`overflowMode: "outline"\` and a small \`maxCharacters\`, without \`sections\`.`;
 
     /** PMC3531190's top-level headings, which carry no conclusion. */
     const PMC3531190 = {
@@ -3443,7 +3453,7 @@ describe('fetchFulltextTool', () => {
       expect(titlesOf(result)).toEqual([['INTRODUCTION'], []]);
       const notice = noticeOf(result);
       expect(notice).toBe(
-        `No section or subsection title, at any nesting depth, matched the requested section filter (introduction, results, zzz) for article PMC13749732. The full text was retrieved but every section, back matter included, was filtered out. Retry without \`sections\`, or filter on broader headings such as Introduction, Methods, Results, or Discussion. No section or subsection title in PMC3531190 matched the requested terms (results, zzz); the other term matched. ${listHeadings("this article's")}`,
+        `No section or subsection title, at any nesting depth, matched the requested section filter (introduction, results, zzz) for article PMC13749732. The full text was retrieved but every section, back matter included, was filtered out. Retry without \`sections\`. To list this article's section and subsection headings first, call again with \`overflowMode: "outline"\` and a small \`maxCharacters\`, without \`sections\`. No section or subsection title in PMC3531190 matched the requested terms (results, zzz); the other term matched. ${listHeadings("this article's")}`,
       );
       expect(textOf(result)).toContain(notice);
     });
@@ -9212,9 +9222,9 @@ describe('fetchFulltextTool word-boundary cuts and subsection budgets (issue #14
         returnedCharacters: 0,
         truncated: true,
       });
-      expect(ledger).toHaveLength(14);
+      expect(ledger).toHaveLength(15);
       expect(ledger.slice(1).filter((s) => s.returnedCharacters !== 0)).toEqual([]);
-      expect(result.truncation?.omittedSections).toBe(13);
+      expect(result.truncation?.omittedSections).toBe(14);
       expect(result.truncation?.returnedCharacters).toBe(cut.length);
       expect(text).not.toContain('#### Acknowledgments');
       expect(text).toContain(
@@ -10741,11 +10751,11 @@ describe('fetchFulltextTool back matter (issue #206)', () => {
         expect(text.split('Lentine KL, Smith JM').length - 1).toBe(1);
       });
 
-      it('reaches a statement printed under no heading by the converter’s, and names the headings when a term misses (#360)', async () => {
-        const read = async (xml: string) => {
+      it('reaches a statement printed under no heading by the converter’s, and one printed under another by its subject (#360, #379)', async () => {
+        const read = async (xml: string, term = 'data availability statement') => {
           serveEpmc(xml);
           const ctx = createMockContext({ errors: fetchFulltextTool.errors });
-          const input = { pmids: ['42'], sections: ['data availability statement'] };
+          const input = { pmids: ['42'], sections: [term] };
           const result = await fetchFulltextTool.handler(fetchFulltextTool.input.parse(input), ctx);
           const article = result.articles[0];
           if (article?.source !== 'pmc') throw new Error('expected a pmc article');
@@ -10770,8 +10780,17 @@ describe('fetchFulltextTool back matter (issue #206)', () => {
         });
         // PMC11176230 prints "Data availability", so the converter's heading is gone with its copy.
         expect(await read(ALL_KINDS_XML)).toEqual({
+          notice: undefined,
+          sections: [
+            {
+              title: 'Data availability',
+              text: 'Data described in the manuscript, code book, and analytic code will be made available upon request of the editor.',
+            },
+          ],
+        });
+        expect(await read(ALL_KINDS_XML, 'funding')).toEqual({
           notice:
-            'No section or subsection title, at any nesting depth, matched the requested section filter (data availability statement) for article PMC11176230. The full text was retrieved but every section, back matter included, was filtered out. Retry without `sections`, or filter on broader headings such as Introduction, Methods, Results, or Discussion.',
+            'No section or subsection title, at any nesting depth, matched the requested section filter (funding) for article PMC11176230. The full text was retrieved but every section, back matter included, was filtered out. Retry without `sections`. To list this article\'s section and subsection headings first, call again with `overflowMode: "outline"` and a small `maxCharacters`, without `sections`.',
           sections: [],
         });
       });
@@ -11313,6 +11332,7 @@ describe('fetchFulltextTool sections past maxSections (issue #268)', () => {
     'Data Availability Statement',
     'Conflicts of Interest',
     'Abbreviations',
+    'Funding Statement',
   ];
   const ALL_TITLES = [...BODY_TITLES, ...BACK_TITLES];
 
@@ -11405,14 +11425,14 @@ describe('fetchFulltextTool sections past maxSections (issue #268)', () => {
     expect(out.truncated).toBe(true);
     expect(out.truncation).toBeUndefined();
     expect(out.notice).toBe(
-      '`maxSections` (1) kept the first 1 of 14 top-level sections of PMC10455816 and left out 13: 2. Methodology, 3. Results, 4. Exploring FPs, FNs, and TNs, 5. Discussion, 6. Conclusions, Acknowledgments, Footnotes, Author Contributions, Institutional Review Board Statement, Informed Consent Statement, Data Availability Statement, Conflicts of Interest, Abbreviations. Re-call with `sections` set to the titles you need, or with a larger `maxSections`, to retrieve them; `sectionCap` lists them per article.',
+      '`maxSections` (1) kept the first 1 of 15 top-level sections of PMC10455816 and left out 14: 2. Methodology, 3. Results, 4. Exploring FPs, FNs, and TNs, 5. Discussion, 6. Conclusions, Acknowledgments, Footnotes, Author Contributions, Institutional Review Board Statement, Informed Consent Statement, Data Availability Statement, Conflicts of Interest, Abbreviations, Funding Statement. Re-call with `sections` set to the titles you need, or with a larger `maxSections`, to retrieve them; `sectionCap` lists them per article.',
     );
 
     const block = capBlock(text);
     expect(block).toBe(
       [
-        '**Section cap (maxSections 1):** 13 top-level section(s) left out across 1 article(s)',
-        '- PMC10455816: first 1 of 14 top-level sections kept; left out:',
+        '**Section cap (maxSections 1):** 14 top-level section(s) left out across 1 article(s)',
+        '- PMC10455816: first 1 of 15 top-level sections kept; left out:',
         '  - 2\\. Methodology',
         '  - 3\\. Results',
         '  - 4\\. Exploring FPs, FNs, and TNs',
@@ -11444,6 +11464,7 @@ describe('fetchFulltextTool sections past maxSections (issue #268)', () => {
         omittedSections: [
           { title: 'Informed Consent Statement' },
           { title: 'Data Availability Statement' },
+          { title: 'Funding Statement' },
         ],
       },
     ]);
@@ -11465,7 +11486,7 @@ describe('fetchFulltextTool sections past maxSections (issue #268)', () => {
     expect(out.truncated).toBe(true);
     // Both notices, the budget's first.
     expect(out.notice).toMatch(
-      /^Full text was shortened .* to retrieve more\. `maxSections` \(2\) kept the first 2 of 14 top-level sections of PMC10455816 and left out 12: /,
+      /^Full text was shortened .* to retrieve more\. `maxSections` \(2\) kept the first 2 of 15 top-level sections of PMC10455816 and left out 13: /,
     );
     const truncatedAt = text.indexOf('**Truncated');
     expect(truncatedAt).toBeGreaterThanOrEqual(0);
@@ -11474,20 +11495,20 @@ describe('fetchFulltextTool sections past maxSections (issue #268)', () => {
 
   it('discloses a Europe PMC-served article the same way', async () => {
     serveEpmc();
-    const { out, text } = await call({ pmids: ['37629222'], maxSections: 13 });
+    const { out, text } = await call({ pmids: ['37629222'], maxSections: 14 });
 
     const article = out.articles[0];
     expect(article?.source === 'pmc' && article.viaSource).toBe('europepmc');
     expect(out.sectionCap).toStrictEqual({
-      maxSections: 13,
-      articles: [{ id: 'PMC10455816', omittedSections: [{ title: 'Abbreviations' }] }],
+      maxSections: 14,
+      articles: [{ id: 'PMC10455816', omittedSections: [{ title: 'Funding Statement' }] }],
     });
     expect(out.truncated).toBe(true);
     expect(capBlock(text)).toBe(
       [
-        '**Section cap (maxSections 13):** 1 top-level section(s) left out across 1 article(s)',
-        '- PMC10455816: first 13 of 14 top-level sections kept; left out:',
-        '  - Abbreviations',
+        '**Section cap (maxSections 14):** 1 top-level section(s) left out across 1 article(s)',
+        '- PMC10455816: first 14 of 15 top-level sections kept; left out:',
+        '  - Funding Statement',
       ].join('\n'),
     );
   });
@@ -11496,7 +11517,7 @@ describe('fetchFulltextTool sections past maxSections (issue #268)', () => {
     serveEpmc();
     const capped = await runToolContract(fetchFulltextTool, {
       pmids: ['37629222'],
-      maxSections: 14,
+      maxSections: ALL_TITLES.length,
     });
     serveEpmc();
     const uncapped = await runToolContract(fetchFulltextTool, { pmids: ['37629222'] });
@@ -11512,10 +11533,10 @@ describe('fetchFulltextTool sections past maxSections (issue #268)', () => {
       { title: 'Results' },
     ]);
     expect(capBlock(both.text)).toMatch(
-      /^\*\*Section cap \(maxSections 1\):\*\* 15 top-level section\(s\) left out across 2 article\(s\)\n- PMC1: first 1 of 3 top-level sections kept; left out:\n {2}- Methods\n {2}- Results\n- PMC10455816: first 1 of 14 /,
+      /^\*\*Section cap \(maxSections 1\):\*\* 16 top-level section\(s\) left out across 2 article\(s\)\n- PMC1: first 1 of 3 top-level sections kept; left out:\n {2}- Methods\n {2}- Results\n- PMC10455816: first 1 of 15 /,
     );
     expect(both.out.notice).toContain(
-      '`maxSections` (1) kept the first 1 of 3 top-level sections of PMC1 and left out 2: Methods, Results; the first 1 of 14 top-level sections of PMC10455816 and left out 13: 2. Methodology,',
+      '`maxSections` (1) kept the first 1 of 3 top-level sections of PMC1 and left out 2: Methods, Results; the first 1 of 15 top-level sections of PMC10455816 and left out 14: 2. Methodology,',
     );
 
     const firstSize = JSON.stringify(both.out.articles[0]).length;

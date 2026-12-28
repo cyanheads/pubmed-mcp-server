@@ -430,6 +430,9 @@ Conceptualization, Funding acquisition, Investigation, Visualization, Methodolog
 #### Additional files
 [Supplementary: Supplementary file 1]
 
+#### Funding Statement
+The funders had no role in study design, data collection and interpretation, or the decision to submit the work for publication. For the purpose of Open Access, the authors have applied a CC BY public copyright license to any Author Accepted Manuscript version arising from this submission.
+
 #### Assets (3)
 
 > `file` is the pointer exactly as deposited — a name inside the PMC deposit, not a fetchable URL. Open the article at the PMC link above to view it.

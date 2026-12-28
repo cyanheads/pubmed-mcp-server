@@ -27,6 +27,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { textBlocks } from '../../../_helpers.js';
 import { ICITE_HOST, pubsFrom } from '../../../services/icite/_icite-fixtures.js';
 import { articleSetXml } from '../../../services/ncbi/parsing/_book-fixtures.js';
+import { stubPmcFileLookup } from '../../../services/pmc-files/_lookup-stub.js';
 
 vi.mock('@cyanheads/mcp-ts-core/utils', async () => {
   const actual = await vi.importActual<typeof import('@cyanheads/mcp-ts-core/utils')>(
@@ -55,6 +56,8 @@ const { formatCitationsTool } = await import(
 const { fetchFulltextTool } = await import('@/mcp-server/tools/definitions/fetch-fulltext.tool.js');
 const { findRelatedTool } = await import('@/mcp-server/tools/definitions/find-related.tool.js');
 const { convertIdsTool } = await import('@/mcp-server/tools/definitions/convert-ids.tool.js');
+
+stubPmcFileLookup();
 
 /** PubMed records the stub knows, keyed by canonical PMID. Trimmed from the live records. */
 const PUBMED_RECORDS: Record<string, string> = {

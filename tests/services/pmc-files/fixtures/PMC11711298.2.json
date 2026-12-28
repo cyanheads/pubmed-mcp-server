@@ -1,0 +1,25 @@
+{
+  "pmcid": "PMC11711298",
+  "version": 2,
+  "pmid": 39780036,
+  "doi": "10.1002/tpg2.20549",
+  "mid": null,
+  "title": "Integration of machine learning and genome\u2010wide association study to explore the genomic prediction accuracy of agronomic trait in oats (Avena sativa L.)",
+  "citation": "Plant Genome. 2025 Jan 8;18(1):e20549. doi: 10.1002/tpg2.20549",
+  "is_pmc_openaccess": true,
+  "is_manuscript": false,
+  "is_historical_ocr": false,
+  "is_retracted": false,
+  "license_code": "CC BY",
+  "xml_url": "s3://pmc-oa-opendata/PMC11711298.2/PMC11711298.2.xml?md5=cfe2bd9262f4b609b75bae95ea8dc216",
+  "text_url": "s3://pmc-oa-opendata/PMC11711298.2/PMC11711298.2.txt?md5=b46fa8c32f3776e56f28ee48163a6706",
+  "pdf_url": "s3://pmc-oa-opendata/PMC11711298.2/PMC11711298.2.pdf?md5=8e862d2fb2d884a7105978619e357f55",
+  "media_urls": [
+    "s3://pmc-oa-opendata/PMC11711298.2/TPG2-18-e20549-g001.jpg?md5=199b3e374241e8042b483ba7112a3e05",
+    "s3://pmc-oa-opendata/PMC11711298.2/TPG2-18-e20549-g002.jpg?md5=7b49094fdf8f7f262fa57067ce1de632",
+    "s3://pmc-oa-opendata/PMC11711298.2/TPG2-18-e20549-g003.jpg?md5=1327edd389e5a622313c419f593ee4d1",
+    "s3://pmc-oa-opendata/PMC11711298.2/TPG2-18-e20549-g004.jpg?md5=d491aad2233e69c0195bb6d253b87192",
+    "s3://pmc-oa-opendata/PMC11711298.2/TPG2-18-e20549-g005.jpg?md5=74cf230090a5929afb94434ba633258f",
+    "s3://pmc-oa-opendata/PMC11711298.2/TPG2-18-e20549-s001.pdf?md5=f97f8a87d0a908b5fde46b9f0deaf688"
+  ]
+}

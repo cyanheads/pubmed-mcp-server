@@ -23,6 +23,7 @@ import {
   PMC_NOTICE_TYPES,
 } from '../types.js';
 import { withoutRepeatedAssociatedData } from './pmc-associated-data.js';
+import { extractFrontStatements } from './pmc-front-statements.js';
 import {
   attrOf,
   CLOSING_PUNCTUATION,
@@ -46,7 +47,12 @@ import {
   textContentExcluding,
   textOf,
 } from './pmc-xml-helpers.js';
-import { declaredSubjects } from './section-subjects.js';
+import {
+  headingSubjects,
+  headsEndMatter,
+  sectionSubjects,
+  subjectsAround,
+} from './section-subjects.js';
 
 /**
  * JATS block-level elements, which interrupt prose rather than reading inside
@@ -1161,26 +1167,33 @@ function extractBackSections(back: JatsNode | undefined, nodes: SectionNodes): P
 }
 
 /**
- * True for a `<notes>` a publisher places in `<front>`, after `<article-meta>`:
- * PLOS's Data Availability statement, an ASM publisher's note, a Frontiers
- * research-topic line, a Wiley self-citation. Europe PMC's own
- * `notes-type="article-notes"` wrapper, which holds the history dates and
- * keywords it adds to a converted deposit, is not article content and is not
- * one. (#340)
+ * True for a section a publisher places in `<front>`, after `<article-meta>`: a
+ * `<notes>`, as PLOS's Data Availability statement, an ASM publisher's note, a
+ * Frontiers research-topic line or a Wiley self-citation, and the titled abbreviations
+ * `<def-list>` JACC's journals deposit there (PMC10774765). Europe PMC's own
+ * `notes-type="article-notes"` wrapper, which holds the history dates and keywords it
+ * adds to a converted deposit, is not article content and is not one. (#340)
  */
-function isPublisherFrontNote(node: JatsNode): boolean {
-  return tagNameOf(node) === 'notes' && attrOf(node, 'notes-type') !== 'article-notes';
+function isPublisherFrontSection(node: JatsNode): boolean {
+  const tag = tagNameOf(node);
+  if (tag === 'notes') return attrOf(node, 'notes-type') !== 'article-notes';
+  return tag === 'def-list' && ownBlockTitle(node) !== undefined;
 }
 
 /**
- * Extract a section from each publisher `<notes>` in `<front>` (see
- * {@link isPublisherFrontNote}), read as a back-matter `<notes>` is: titled by
- * its `<title>`, else `Notes`, the back-matter elements inside it subsections.
- * The parser returns them after the `<back>` sections, so every filter, slice and
- * budget downstream treats them as back matter. (#340)
+ * Extract a section from each publisher section in `<front>` (see {@link
+ * isPublisherFrontSection}), read as the same element in back matter is: a `<notes>`
+ * titled by its `<title>`, else `Notes`, the back-matter elements inside it
+ * subsections. The parser returns them after the `<back>` sections, so every filter,
+ * slice and budget downstream treats them as back matter. (#340)
  */
-function extractFrontNotes(front: JatsNode | undefined, nodes: SectionNodes): ParsedPmcSection[] {
-  return front ? extractSections(childrenOf(front).filter(isPublisherFrontNote), true, nodes) : [];
+function extractFrontSections(
+  front: JatsNode | undefined,
+  nodes: SectionNodes,
+): ParsedPmcSection[] {
+  return front
+    ? extractSections(childrenOf(front).filter(isPublisherFrontSection), true, nodes)
+    : [];
 }
 
 /**
@@ -1214,7 +1227,12 @@ function extractSections(
     const title = ownBlockTitle(child);
     if (title) {
       flushPending();
-      const section = { title, text: renderBlockWithoutTitle(child) };
+      const subjects = sectionSubjects(child, title);
+      const section = {
+        title,
+        ...(subjects && { subjects }),
+        text: renderBlockWithoutTitle(child),
+      };
       nodes.set(child, section);
       sections.push(section);
       continue;
@@ -1282,17 +1300,19 @@ function isHeadlessAppGroup(node: JatsNode): boolean {
  * `<body>`'s or `<back>`'s: a `<sec>` anywhere, and in back matter each element
  * of {@link BACK_SECTION_TAGS} — a headless `<app-group>` by way of its
  * children (see {@link isHeadlessAppGroup}). Undefined for anything that is
- * section content instead. (#206)
+ * section content instead. `inBodySection` is what {@link sectionSubjects} reads
+ * it as. (#206, #379)
  */
 function nestedSections(
   node: JatsNode,
   back: boolean,
   nodes: SectionNodes,
+  inBodySection = false,
 ): ParsedPmcSection[] | undefined {
   const tag = tagNameOf(node) ?? '';
   if (tag !== 'sec' && !(back && BACK_SECTION_TAGS.has(tag))) return;
   if (isHeadlessAppGroup(node)) return extractSections(childrenOf(node), back, nodes);
-  const section = extractSection(node, back, nodes);
+  const section = extractSection(node, back, nodes, inBodySection);
   if (!section) return [];
   nodes.set(node, section);
   return [section];
@@ -1435,48 +1455,65 @@ function renderBlockWithoutTitle(node: JatsNode): string {
  * back matter and, for a `<fn-group>` that stays a body section's text, in
  * `<body>` alike (see {@link sectionBlocks}). (#206, #229)
  *
- * A section with no title of its own also carries what its type declares it is
- * about (see {@link declaredSubjects}). A label is no title: the `sections` filter
- * never reads one, and ACS labels a note with its footnote symbol (`#`), so the
- * type is all that finds it. An `<app-group>` carries none. (#374)
+ * A section also carries what it is about, by its deposited title or else by its
+ * type (see {@link sectionSubjects}) — never by the title its element names, which
+ * says nothing of the content. A label is no title: the `sections` filter never
+ * reads one, and ACS labels a note with its footnote symbol (`#`), so the type is
+ * all that finds it. An `<app-group>` carries what its title names, and never a
+ * type. (#374, #379)
  */
 function extractSection(
   sec: JatsNode,
   back: boolean,
   nodes: SectionNodes,
+  inBodySection = false,
 ): ParsedPmcSection | null {
   const lone = loneTitledBlock(sec);
   if (lone) {
     const label = textContent(findOne(sec, 'label')) || undefined;
-    return { title: lone.title, ...(label && { label }), text: renderBlockWithoutTitle(lone.node) };
+    const subjects = sectionSubjects(sec, lone.title, inBodySection);
+    return {
+      title: lone.title,
+      ...(label && { label }),
+      ...(subjects && { subjects }),
+      text: renderBlockWithoutTitle(lone.node),
+    };
   }
 
-  let title: string | undefined;
+  const ownTitle = findAll(sec, 'title')
+    .map((node) => textContent(node))
+    .find(Boolean);
+  // What the sections inside this one are read as (see `sectionSubjects`).
+  const holdsBodySections = !back && (ownTitle ? !headsEndMatter(ownTitle) : inBodySection);
   let label: string | undefined;
   const textParts: string[] = [];
   const subsections: ParsedPmcSection[] = [];
 
   for (const child of childrenOf(sec)) {
     const tag = tagNameOf(child);
-    if (tag === 'title') {
-      title ??= textContent(child) || undefined;
-      continue;
-    }
+    if (tag === 'title') continue;
     if (tag === 'label') {
       label ??= textContent(child) || undefined;
       continue;
     }
-    const nested = nestedSections(child, back, nodes);
+    const nested = nestedSections(child, back, nodes, holdsBodySections);
     if (nested) {
       subsections.push(...nested);
       continue;
     }
     textParts.push(...sectionBlocks(child));
   }
-  const subjects = title || tagNameOf(sec) === 'app-group' ? undefined : declaredSubjects(sec);
-  title ??= fallbackTitle(sec);
-
+  const title = ownTitle ?? fallbackTitle(sec);
   const text = textParts.join('\n\n');
+  let subjects =
+    tagNameOf(sec) === 'app-group'
+      ? ownTitle && headingSubjects(ownTitle)
+      : sectionSubjects(sec, ownTitle, inBodySection);
+  if (subjects && !text) {
+    const inside = subsections.map((section) => section.subjects);
+    subjects = subjectsAround(subjects, inside, ownTitle !== undefined);
+  }
+
   // A section left empty *because* its block content was lifted into `tables[]`
   // survives as a heading-only entry: the heading is what places the table for a
   // reader, and dropping it also erased the section from a `sections` filter's
@@ -1521,7 +1558,11 @@ export function extractPmcTables(
   if (!root) return [];
   const tables: ParsedPmcTable[] = [];
   collectSectioned(root, {}, nodes, tables, (child, tag, placement) =>
-    tag === 'table-wrap' ? parseTableWrap(child, placement) : [],
+    tag === 'table-wrap'
+      ? parseTableWrap(child, placement)
+      : tag === 'fig'
+        ? figureTables(child, placement)
+        : [],
   );
   return tables;
 }
@@ -1542,7 +1583,7 @@ type SectionPlacement = Pick<ParsedPmcTable, 'enclosing' | 'sectionTitle'>;
  * data of its own (PMC9213002). Each follows the element that holds it.
  *
  * A section here is whatever {@link extractBodySections},
- * {@link extractBackSections} and {@link extractFrontNotes} report as one, under
+ * {@link extractBackSections} and {@link extractFrontSections} report as one, under
  * the title they report: a `<sec>` — and inside `<back>` or a publisher's front
  * `<notes>`, each back-matter element read as one — by {@link secTitle}, and a
  * titled block sitting directly in `<body>` or `<back>` by its own title — so a
@@ -1573,10 +1614,10 @@ function collectSectioned<T>(
     const tag = tagNameOf(child);
     if (!tag) continue;
     out.push(...take(child, tag, placement));
-    const frontNote = parentTag === 'front' && isPublisherFrontNote(child);
+    const inFront = parentTag === 'front' && isPublisherFrontSection(child);
     const own = inBox
       ? undefined
-      : tag === 'sec' || frontNote || (inBack && BACK_SECTION_TAGS.has(tag))
+      : tag === 'sec' || inFront || (inBack && BACK_SECTION_TAGS.has(tag))
         ? secTitle(child)
         : atTopLevel
           ? ownBlockTitle(child)
@@ -1593,7 +1634,7 @@ function collectSectioned<T>(
       out,
       take,
       inBox || tag === 'boxed-text',
-      inBack || tag === 'back' || frontNote,
+      inBack || tag === 'back' || inFront,
     );
   }
 }
@@ -1654,6 +1695,15 @@ function parseTableWrap(tableWrap: JatsNode, placement: SectionPlacement): Parse
     ...part,
     ...(footnotes && i === parts.length - 1 && { footnotes }),
   }));
+}
+
+/**
+ * The data tables a `<fig>` offers beside its image in `<alternatives>`, under the
+ * figure's own id, label and caption: AHRQ's briefs on NCBI Bookshelf deposit a chart's
+ * values there and nowhere else (PMID 29281227). A figure without one is no table.
+ */
+function figureTables(fig: JatsNode, placement: SectionPlacement): ParsedPmcTable[] {
+  return parseTableWrap(fig, placement).filter((table) => !table.unextractableReason);
 }
 
 function classifyUnextractable(
@@ -2418,6 +2468,7 @@ export function parsePmcArticle(articleNode: JatsNode): ParsedPmcArticle {
 
   const pmcId =
     extractArticleId(articleMeta, 'pmcid') ?? extractArticleId(articleMeta, 'pmc-uid') ?? '';
+  const pmcVersionId = extractArticleId(articleMeta, 'pmcid-ver');
   const pmid = extractArticleId(articleMeta, 'pmid');
   const doi = extractArticleId(articleMeta, 'doi');
 
@@ -2434,7 +2485,9 @@ export function parsePmcArticle(articleNode: JatsNode): ParsedPmcArticle {
   const notices = extractNotices(articleMeta);
   const nodes: SectionNodes = new Map();
   const sections = extractBodySections(body, nodes);
-  const backSections = [...extractBackSections(back, nodes), ...extractFrontNotes(front, nodes)];
+  const backSections = [...extractBackSections(back, nodes), ...extractFrontSections(front, nodes)];
+  const printed = [...sections, ...backSections];
+  backSections.push(...extractFrontStatements(articleMeta, printed, footnoteParagraphs));
   const references = extractReferences(article);
   const tables = extractPmcTables(article, nodes);
   const assets = extractPmcAssets(article, nodes);
@@ -2444,6 +2497,7 @@ export function parsePmcArticle(articleNode: JatsNode): ParsedPmcArticle {
 
   return {
     pmcId: normalizedPmcId,
+    ...(pmcVersionId && { pmcVersionId }),
     ...(pmid && { pmid }),
     ...(doi && { doi }),
     ...(title && { title }),

@@ -10,6 +10,8 @@
  * handling in `lookup-citation.tool.test.ts`. `pubmed_fetch_fulltext`'s singular
  * id keys (#221) and `maxCharsPerArticle` (#258) run its PMC tier through the
  * real JATS parser.
+ *
+ * A form client's `""` for a choice it left alone (#358) is repaired on the same path.
  * @module tests/mcp-server/tools/definitions/input-aliases.test
  */
 
@@ -26,6 +28,7 @@ import {
   JOURNAL_ARTICLE_XML,
   parseArticleSetXml,
 } from '../../../services/ncbi/parsing/_book-fixtures.js';
+import { refuseNetwork, stubPmcFileLookup } from '../../../services/pmc-files/_lookup-stub.js';
 
 const mockEFetch = vi.fn();
 const mockESearch = vi.fn();
@@ -71,8 +74,12 @@ const { lookupMeshTool } = await import('@/mcp-server/tools/definitions/lookup-m
 const { pubmedEuropepmcSearchTool } = await import(
   '@/mcp-server/tools/definitions/pubmed-europepmc-search.tool.js'
 );
+const { convertIdsTool } = await import('@/mcp-server/tools/definitions/convert-ids.tool.js');
 const { spellCheckTool } = await import('@/mcp-server/tools/definitions/spell-check.tool.js');
 const { fetchFulltextTool } = await import('@/mcp-server/tools/definitions/fetch-fulltext.tool.js');
+
+refuseNetwork();
+stubPmcFileLookup();
 
 /** PMID of {@link JOURNAL_ARTICLE_XML}. */
 const PMID = '42474064';
@@ -1066,4 +1073,198 @@ describe('singular id keys and maxCharsPerArticle on pubmed_fetch_fulltext (#221
       expect(mockEFetch).not.toHaveBeenCalled();
     },
   );
+});
+
+/**
+ * A client that renders a tool as a form sends `""` for every field the user left alone.
+ * On an optional choice that reads as unset, so the call is the one without the field:
+ * same requests, same answer, on both surfaces. A different choice changes at least one
+ * of them, so the comparison can tell a default from any other value.
+ */
+describe('`""` on an optional choice reads as unset (#358)', () => {
+  const PMC_ID = 'PMC8875423';
+
+  beforeEach(() => {
+    mockESearch.mockResolvedValue({
+      count: 1,
+      retmax: 1,
+      retstart: 0,
+      idList: [PMID],
+      queryTranslation: 'asthma',
+    });
+    mockESummary.mockResolvedValue({ DocumentSummarySet: { DocumentSummary: [] } });
+    mockEpmcSearch.mockResolvedValue({ hits: [], hitCount: 0, query: 'crispr' });
+    mockELink.mockImplementation(async (params: { linkname?: string }) => ({
+      eLinkResult: [
+        {
+          LinkSet: {
+            LinkSetDb: {
+              LinkName: params.linkname ?? 'pubmed_pubmed',
+              Link: ['11', '12'].map((Id) => ({ Id })),
+            },
+          },
+        },
+      ],
+    }));
+    const journalRecord = {
+      PubmedArticleSet: parseArticleSetXml(articleSetXml(JOURNAL_ARTICLE_XML)),
+    };
+    const section = (n: number) =>
+      `<sec><title>Section ${n}</title><p>${`Sentence ${n}. `.repeat(40)}</p></sec>`;
+    mockEFetch.mockImplementation(async (params: { db: string }) =>
+      params.db === 'pmc'
+        ? new XMLParser(ORDERED_XML_PARSER_OPTIONS).parse(
+            `<pmc-articleset><article><front><article-meta><article-id pub-id-type="pmcid">${PMC_ID}</article-id><title-group><article-title>Long article</article-title></title-group></article-meta></front><body>${[1, 2, 3].map(section).join('')}</body></article></pmc-articleset>`,
+          )
+        : journalRecord,
+    );
+  });
+
+  /** One call's two surfaces and the requests it made, deadlines and signals aside, then the mocks cleared. */
+  async function observe(tool: Parameters<typeof callRaw>[0], args: Record<string, unknown>) {
+    const mocks = [mockEFetch, mockESearch, mockESummary, mockELink, mockIdConvert, mockEpmcSearch];
+    const { isError, structuredContent, content } = await callRaw(tool, args);
+    const requests = mocks.map((mock) =>
+      mock.mock.calls.map(([request]) =>
+        request && typeof request === 'object'
+          ? { ...request, deadline: undefined, signal: undefined }
+          : request,
+      ),
+    );
+    for (const mock of mocks) mock.mockClear();
+    return { isError: isError === true, structuredContent, content, requests };
+  }
+
+  const DATES = { minDate: '2020/01/01', maxDate: '2020/12/31' };
+
+  it.each<
+    [
+      name: string,
+      tool: Parameters<typeof callRaw>[0],
+      unset: Record<string, unknown>,
+      withChoice: (choice: string) => Record<string, unknown>,
+      other: string,
+    ]
+  >([
+    [
+      'pubmed_search_articles sort',
+      searchArticlesTool,
+      { query: 'asthma' },
+      (sort) => ({ query: 'asthma', sort }),
+      'pub_date',
+    ],
+    [
+      'pubmed_search_articles species',
+      searchArticlesTool,
+      { query: 'asthma' },
+      (species) => ({ query: 'asthma', species }),
+      'humans',
+    ],
+    [
+      'pubmed_search_articles dateRange.dateType',
+      searchArticlesTool,
+      { query: 'asthma', dateRange: DATES },
+      (dateType) => ({ query: 'asthma', dateRange: { ...DATES, dateType } }),
+      'edat',
+    ],
+    [
+      'pubmed_fetch_fulltext overflowMode',
+      fetchFulltextTool,
+      { pmcids: [PMC_ID], maxCharacters: 200 },
+      (overflowMode) => ({ pmcids: [PMC_ID], maxCharacters: 200, overflowMode }),
+      'outline',
+    ],
+    [
+      'pubmed_europepmc_search resultType',
+      pubmedEuropepmcSearchTool,
+      { query: 'crispr' },
+      (resultType) => ({ query: 'crispr', resultType }),
+      'lite',
+    ],
+    [
+      'pubmed_find_related relationship',
+      findRelatedTool,
+      { pmid: '10' },
+      (relationship) => ({ pmid: '10', relationship }),
+      'references',
+    ],
+    [
+      'pubmed_format_citations format',
+      formatCitationsTool,
+      { pmids: [PMID] },
+      (format) => ({ pmids: [PMID], format }),
+      'ris',
+    ],
+  ])('%s', async (_name, tool, unset, withChoice, other) => {
+    const blank = await observe(tool, withChoice(''));
+    const absent = await observe(tool, unset);
+    const chosen = await observe(tool, withChoice(other));
+
+    expect(absent.isError).toBe(false);
+    expect(chosen.isError).toBe(false);
+    expect(blank).toEqual(absent);
+    expect(chosen).not.toEqual(absent);
+  });
+
+  it('pubmed_fetch_articles idType, whose one value is also its default', async () => {
+    const blank = await observe(fetchArticlesTool, { pmids: [PMID], idType: '' });
+
+    expect(blank.isError).toBe(false);
+    expect(blank).toEqual(await observe(fetchArticlesTool, { pmids: [PMID] }));
+  });
+
+  it('every field of a form left alone at once', async () => {
+    const blank = await observe(searchArticlesTool, {
+      query: 'asthma',
+      sort: '',
+      species: '',
+      author: '',
+      journal: '',
+      language: '',
+      dateRange: { ...DATES, dateType: '' },
+    });
+
+    expect(blank.isError).toBe(false);
+    expect(blank).toEqual(await observe(searchArticlesTool, { query: 'asthma', dateRange: DATES }));
+  });
+
+  it.each([
+    [
+      searchArticlesTool,
+      { query: 'asthma', species: 'human' },
+      'species: Invalid option: expected one of "humans"|"animals"',
+    ],
+    [
+      searchArticlesTool,
+      { query: 'asthma', sort: 'newest' },
+      'sort: Invalid option: expected one of "relevance"|"pub_date"|"author"|"journal"',
+    ],
+    [
+      fetchFulltextTool,
+      { pmcids: [PMC_ID], overflowMode: 'cut' },
+      'overflowMode: Invalid option: expected one of "truncate"|"outline"',
+    ],
+  ])('a value that is no option keeps its own message: %#', async (tool, args, message) => {
+    const result = await callRaw(tool as Parameters<typeof callRaw>[0], args);
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: { message: expect.stringContaining(message) },
+    });
+  });
+
+  it.each([
+    ['pubmed_convert_ids idType', convertIdsTool, { ids: [PMID], idType: '' }, 'idType'],
+    ['pubmed_find_related pmid', findRelatedTool, { pmid: '' }, 'pmid'],
+  ])('a required field left blank is still refused: %s', async (_name, tool, args, field) => {
+    const result = await callRaw(tool as Parameters<typeof callRaw>[0], args);
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.InvalidParams, data: { reason: 'invalid_arguments' } },
+    });
+    expect(textOf(result)).toContain(field);
+    expect(mockIdConvert).not.toHaveBeenCalled();
+    expect(mockELink).not.toHaveBeenCalled();
+  });
 });

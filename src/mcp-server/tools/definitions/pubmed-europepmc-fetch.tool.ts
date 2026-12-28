@@ -151,7 +151,7 @@ const FetchedRecordSchema = z
       .boolean()
       .optional()
       .describe(
-        'Whether Europe PMC publishes a fullTextXML for this record: true when Europe PMC marks it open access and lists a full-text id for it, open-access preprints (`PPR`) included; false otherwise. Absent when Europe PMC reports no open-access status.',
+        'Whether Europe PMC publishes a fullTextXML for this record: true when Europe PMC marks it open access and lists a full-text id for it, open-access preprints (`PPR`) included; false otherwise. False on an NCBI Bookshelf record, such as a StatPearls or GeneReviews chapter, whose text `pubmed_fetch_fulltext` may still return. Absent when Europe PMC reports no open-access status.',
       ),
     license: z
       .string()

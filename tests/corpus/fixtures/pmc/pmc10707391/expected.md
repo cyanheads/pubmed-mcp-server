@@ -222,6 +222,9 @@ Poor quality: 0 or 1 star(s) in the selection domain OR 0 stars in the comparabi
 
 #### Appendix C
 
+#### Funding Statement
+This research was funded by the Leids University Fund and the Gratama Foundation (grant number W233029-2-GSL), European Society of Pediatric Research (ESPR), Raynor Cerebellar Initiatives and Vaillant Fonds.
+
 #### Tables (5)
 
 ##### Table 1 — Baseline characteristics of included studies.

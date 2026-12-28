@@ -22,6 +22,10 @@ type FulltextTool =
  * import the tool. Must run before anything reads `getServerConfig()`, which parses
  * the environment once per module graph. No retries, so a stub that answers wrong
  * fails at once instead of backing off; the shortest request gap the config allows.
+ *
+ * Every fixture names its article version, which the tool looks up in PMC's open-data
+ * bucket. The lookup is answered here as a version the bucket does not hold, so a
+ * snapshot is what the article's own JATS carries and holds no file link.
  */
 export async function loadFulltextTool(): Promise<FulltextTool> {
   vi.stubEnv('NCBI_API_KEY', '');
@@ -32,6 +36,8 @@ export async function loadFulltextTool(): Promise<FulltextTool> {
   vi.stubEnv('UNPAYWALL_EMAIL', '');
   const { initNcbiService } = await import('@/services/ncbi/ncbi-service.js');
   initNcbiService();
+  const { getPmcFilesService } = await import('@/services/pmc-files/pmc-files-service.js');
+  vi.spyOn(getPmcFilesService(), 'lookup').mockResolvedValue(undefined);
   const { fetchFulltextTool } = await import(
     '@/mcp-server/tools/definitions/fetch-fulltext.tool.js'
   );

@@ -285,6 +285,11 @@ export class UnpaywallService {
    * PDF link can carry an access token in its path or query.
    *
    * The body is read under {@link MAX_CONTENT_BYTES}; see {@link readWithinLimit}.
+   *
+   * The URL is whatever Unpaywall's index holds, so it and every redirect it leads to
+   * are refused when they name or resolve to a private or reserved address, before
+   * anything is sent there. The refusal never says which address: that describes this
+   * deployment's network. (#312)
    */
   private async fetchAs(
     url: string,
@@ -308,10 +313,17 @@ export class UnpaywallService {
     try {
       response = await fetchWithTimeout(url, request.timeoutMs, ctx, {
         headers: { Accept: accept, 'User-Agent': USER_AGENT },
-        redirect: 'follow',
+        rejectPrivateIPs: true,
         ...(signal && { signal }),
       });
     } catch (error: unknown) {
+      if (error instanceof McpError && error.data?.reason === 'private_address_blocked') {
+        throw serviceUnavailable(
+          'The open-access copy was not downloaded: its address, or one it redirects to, is on a private or reserved network.',
+          { reason: ADDRESS_REFUSED, host },
+          { cause: error },
+        );
+      }
       const msg = error instanceof Error ? error.message : String(error);
       throw (
         request.cut(error) ??
@@ -402,6 +414,12 @@ function deadlineExceeded(
 function isRequestTimeout(error: unknown): boolean {
   return error instanceof McpError && error.data?.errorSource === 'FetchTimeout';
 }
+
+/**
+ * `data.reason` of the refusal of a private or reserved address. No contract declares
+ * it, like {@link DEADLINE_EXCEEDED}. (#312)
+ */
+const ADDRESS_REFUSED = 'unpaywall_address_refused';
 
 /** Decoded bytes one content read may hold: 50 MiB, for a PDF and a landing page alike. */
 const MAX_CONTENT_BYTES = 50 * 1024 * 1024;

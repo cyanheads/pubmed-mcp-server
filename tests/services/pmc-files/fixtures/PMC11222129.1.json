@@ -1,0 +1,29 @@
+{
+  "pmcid": "PMC11222129",
+  "version": 1,
+  "pmid": 38867363,
+  "doi": "10.14366/usg.24015",
+  "mid": null,
+  "title": "Role of high-frequency ultrasound in differentiating benign and malignant skin lesions: potential and limitations",
+  "citation": "Ultrasonography. 2024 May 17;43(4):238\u201349. doi: 10.14366/usg.24015",
+  "is_pmc_openaccess": true,
+  "is_manuscript": false,
+  "is_historical_ocr": false,
+  "is_retracted": false,
+  "license_code": "CC BY-NC",
+  "pdf_url": "s3://pmc-oa-opendata/PMC11222129.1/PMC11222129.1.pdf?md5=4950c65dcde4581b9a149ff788cab35a",
+  "text_url": "s3://pmc-oa-opendata/PMC11222129.1/PMC11222129.1.txt?md5=77f29f44802c91cf2152e6f8d64a8fa0",
+  "xml_url": "s3://pmc-oa-opendata/PMC11222129.1/PMC11222129.1.xml?md5=d69751acdbc556994f3e47b50fd90c09",
+  "media_urls": [
+    "s3://pmc-oa-opendata/PMC11222129.1/usg-24015-Supplementary-Fig-1.pdf?md5=0e2b0105731345eec40c9309c1260e7f",
+    "s3://pmc-oa-opendata/PMC11222129.1/usg-24015-Supplementary-Table-1,2.pdf?md5=941e184df2be02dfdbbae4f3c139e68a",
+    "s3://pmc-oa-opendata/PMC11222129.1/usg-24015-Supplementary-Text-1.pdf?md5=593448a8000f880abb5995a1e2f4eeaa",
+    "s3://pmc-oa-opendata/PMC11222129.1/usg-24015f1.jpg?md5=4e4f6219dd79bc56cc4ad1b5fd3d571e",
+    "s3://pmc-oa-opendata/PMC11222129.1/usg-24015f2.jpg?md5=8ee5500f549fa936d408a57161bbb6ad",
+    "s3://pmc-oa-opendata/PMC11222129.1/usg-24015f3.jpg?md5=9540f3d565a14d9e5ca4bd69e4b70551",
+    "s3://pmc-oa-opendata/PMC11222129.1/usg-24015f4.jpg?md5=b39a7295d0cad9250d5465257c12ec83",
+    "s3://pmc-oa-opendata/PMC11222129.1/usg-24015f5.jpg?md5=feac1087df2c19ca2212599bf0355124",
+    "s3://pmc-oa-opendata/PMC11222129.1/usg-24015f6.jpg?md5=9088a54adeb109c051fe1b66f2de88d2",
+    "s3://pmc-oa-opendata/PMC11222129.1/usg-24015f7.jpg?md5=25f1a9d5a9236db29b9c8ce5ea253546"
+  ]
+}

@@ -1,18 +1,26 @@
 /**
- * @fileoverview The subject a JATS section declares in its type attributes
- * rather than in a heading: ACS deposits its data availability statement as
+ * @fileoverview The subject of a JATS section, read as the names a reader would
+ * ask for it by. A heading names it (`Conflicts of Interest`, `Disclosures` and
+ * `Declaration of Competing Interest` are one subject), and where no heading does,
+ * the type attributes declare it: ACS deposits its data availability statement as
  * `<notes notes-type="data-availability">`, and many publishers their
- * competing-interest statement as `<fn fn-type="COI-statement">`. The type is
- * read as the names a reader would ask for the statement by. (#374)
+ * competing-interest statement as `<fn fn-type="COI-statement">`. (#374, #379)
  * @module src/services/ncbi/parsing/section-subjects
  */
 
 import { attrOf, findAll, type JatsNode } from './pmc-xml-helpers.js';
 
-/** One subject: the names its statement goes by, and the type values that declare it. */
+/** One subject: the names its section goes by, and the headings and type values that carry it. */
 interface SectionSubject {
   /**
-   * Headings publishers print over the statement. One that begins another here is
+   * Printed headings that name the subject but that no term is matched against,
+   * beside the {@link names} and {@link types}. A term opening one of these would
+   * ask for something else: `patient` for `patient consent`, `author` for `author
+   * disclosures`.
+   */
+  headings?: readonly string[];
+  /**
+   * Headings publishers print over the section. One that begins another here is
    * left out: a term is matched by what it begins.
    */
   names: readonly string[];
@@ -21,15 +29,18 @@ interface SectionSubject {
 }
 
 /**
- * Subjects by the types that declare them. The types are those 900 PMC articles
- * carry on an unheaded note or footnote and those the JATS tag library suggests;
- * the names are the headings the same articles print over the same types.
+ * Subjects by the types and headings that carry them. The types are those 900 PMC
+ * articles carry on an unheaded note or footnote and those the JATS tag library
+ * suggests; the names are the headings the same articles print over the same types.
  * `financial-disclosure` is JATS's funding statement, and reads as one in 70 of
  * the 74 seen; `presented-by` and `participating-researchers` hold contributor
- * roles. `Declarations` heads a set of statements, so each of the four in it goes
+ * roles. `Declarations` heads a set of statements, so each of the five in it goes
  * by that name too.
+ *
+ * Ethics has a row because PMC types its headings wrong: PMC6935945 types three of
+ * them `competing-interests`, and a listed heading is read before its type. (#379)
  */
-const SUBJECTS: readonly SectionSubject[] = [
+const STATEMENTS: readonly SectionSubject[] = [
   {
     names: [
       'conflicts of interest statement',
@@ -50,6 +61,13 @@ const SUBJECTS: readonly SectionSubject[] = [
       'declarations',
     ],
     types: ['conflict', 'conflict-interest', 'conflict-of-interest', 'competing-interests'],
+    headings: [
+      'disclosures',
+      'author disclosures',
+      'conflict of interest declaration',
+      'declaration of interests',
+      'duality of interest',
+    ],
   },
   {
     names: [
@@ -67,6 +85,7 @@ const SUBJECTS: readonly SectionSubject[] = [
       'declarations',
     ],
     types: ['funding', 'financial-disclosure', 'financial-support', 'supported-by'],
+    headings: ['role of the funding source', 'role of the funder/sponsor'],
   },
   {
     names: [
@@ -80,6 +99,8 @@ const SUBJECTS: readonly SectionSubject[] = [
       'declarations',
     ],
     types: ['con', 'author-contributions', 'participating-researchers', 'presented-by'],
+    // Bare `Contributions` heads what a paper adds as often as who wrote it.
+    headings: ['authorship', 'authorship contributions', 'contributors', 'contributorship'],
   },
   {
     names: [
@@ -102,6 +123,7 @@ const SUBJECTS: readonly SectionSubject[] = [
       ),
     ],
     types: ['si', 'supporting-information', 'supplement', 'supplementary', 'supplemental'],
+    headings: ['source data'],
   },
   {
     names: [
@@ -120,6 +142,46 @@ const SUBJECTS: readonly SectionSubject[] = [
       'declarations',
     ],
     types: ['data-availability', 'data-sharing', 'data-access', 'data-accessibility'],
+    headings: [
+      'availability of data',
+      'availability of supporting data',
+      'code availability',
+      'data and resource availability',
+      'data, materials, and software availability',
+    ],
+  },
+  {
+    names: [
+      'ethics approval and consent to participate',
+      'ethics statement',
+      'ethics declarations',
+      'ethical approval and consent to participate',
+      'ethical considerations',
+      'ethical standards',
+      'ethical statement',
+      'institutional review board statement',
+      'informed consent statement',
+      'consent for publication',
+      'consent to participate',
+      'consent to publish',
+      'declarations',
+    ],
+    types: ['ethics', 'ethics-approval'],
+    headings: [
+      'animal ethics',
+      'compliance with ethical standards',
+      'consent',
+      'declaration of patient consent',
+      'ethical approval',
+      'ethics committee approval',
+      'human and animal rights',
+      'human ethics',
+      'informed consent',
+      'patient consent',
+      'patient consent for publication',
+      'statement of ethics',
+      'study approval',
+    ],
   },
   { names: ['abbreviations', 'list of abbreviations'], types: ['abbr'] },
   { names: ['equal contributions', 'contributed equally'], types: ['equal'] },
@@ -135,9 +197,36 @@ const SUBJECTS: readonly SectionSubject[] = [
   },
   { names: ['corresponding authors', 'correspondence'], types: ['corresp'] },
   { names: ['communicated by'], types: ['com'] },
-  { names: ['introduction'], types: ['intro'] },
   { names: ['declarations'], types: ['declarations'] },
 ];
+
+/**
+ * The parts of a paper, by the headings they go by. Results and discussion are
+ * here for their headings alone: PLOS types a `Discussion` `conclusions`. (#379)
+ */
+const BODY_SECTIONS: readonly SectionSubject[] = [
+  { names: ['introduction', 'background'], types: ['intro'] },
+  {
+    names: [
+      'methods and materials',
+      'materials and methods',
+      'patients and methods',
+      'subjects and methods',
+      'methodology',
+      'experimental section',
+      'experimental methods',
+      'experimental procedures',
+    ],
+    types: ['methods'],
+    headings: ['experimental', 'STAR methods'],
+  },
+  // Acta Crystallographica E types `Structural commentary` `conclusions` (PMC11974333).
+  { names: ['results', 'findings'], types: [], headings: ['structural commentary'] },
+  { names: ['discussion'], types: [] },
+  { names: ['conclusions', 'concluding remarks'], types: [] },
+];
+
+const SUBJECTS: readonly SectionSubject[] = [...STATEMENTS, ...BODY_SECTIONS];
 
 /**
  * Reduce a type value, or a term a caller typed, to the form subjects are
@@ -179,23 +268,48 @@ const NAME_OPENINGS: ReadonlySet<string> = new Set(
 );
 
 /**
+ * First words of a listed name that say nothing of its subject, in {@link
+ * subjectKey} form: `potential` opens `potential conflicts of interest`. A term
+ * names the subject only by going past one, so neither `experimental` nor
+ * `experiments` asks for a methods section, and `experimental procedures` does.
+ */
+const GENERIC_OPENINGS: ReadonlySet<string> = new Set(
+  [
+    'additional',
+    'current',
+    'electronic',
+    'experimental',
+    'institutional',
+    'list',
+    'patients',
+    'potential',
+    'present',
+    'sources',
+    'subjects',
+  ].map(subjectKey),
+);
+
+/**
  * Whether `term` begins `name`. It can stop inside a word (`suppl`), but one that
  * opens a listed name in whole words is read as those words: `support` heads a
  * funding statement, so it does not begin `supporting information`.
  */
 function begins(name: string, term: string): boolean {
   if (term === '' || !name.startsWith(term)) return false;
-  return !NAME_OPENINGS.has(term) || name === term || name[term.length] === ' ';
+  if (name === term) return true;
+  const [first = ''] = name.split(' ', 1);
+  if (term.length <= first.length && GENERIC_OPENINGS.has(first)) return false;
+  return !NAME_OPENINGS.has(term) || name[term.length] === ' ';
 }
 
 /**
  * Type values that say nothing of the subject: JATS's catch-alls, F1000's review
- * status line, and the wrapper Europe PMC puts around a converted article's
- * history. `other`, numbered or not, holds data statements, ethics approvals,
- * ORCID lists and plain notes alike.
+ * status line, and the wrappers Europe PMC puts around a converted article's
+ * history and its footnotes. `other`, numbered or not, holds data statements,
+ * ethics approvals, ORCID lists and plain notes alike.
  */
 const NO_SUBJECT: ReadonlySet<string> = new Set(
-  ['other', 'custom', 'article-notes', 'pub-status'].map(subjectKey),
+  ['other', 'custom', 'article-notes', 'fn-group', 'pub-status'].map(subjectKey),
 );
 
 /** The names of one declared type: its subject's, or for an unlisted type its own words. */
@@ -216,22 +330,177 @@ function typesOf(node: JatsNode): string[] {
  * The names of every subject a section element declares: by its own type, and by
  * the type of each `<fn>` directly inside it. JATS joins the types of a section
  * that has several with `|`, and each is read, and all of them as one
- * (`materials|methods` is also `material and method`). Undefined when no type
- * names a subject.
+ * (`materials|methods` is also `material and method`). `inHeadedBodySection`
+ * leaves out the types this file lists (see {@link sectionSubjects}).
+ * Undefined when no type names a subject.
  */
-export function declaredSubjects(node: JatsNode): string[] | undefined {
+export function declaredSubjects(
+  node: JatsNode,
+  inHeadedBodySection = false,
+): string[] | undefined {
   const types = [node, ...findAll(node, 'fn')].flatMap(typesOf);
-  const names = types.flatMap((type) => {
-    const parts = type.split('|');
-    return [...parts, ...(parts.length > 1 ? [parts.join(' and ')] : [])].flatMap(namesOfType);
-  });
+  const names = types
+    .flatMap((type) => {
+      const parts = type.split('|');
+      return [...parts, ...(parts.length > 1 ? [parts.join(' and ')] : [])];
+    })
+    .filter((type) => !(inHeadedBodySection && NAMES_BY_TYPE.has(subjectKey(type))))
+    .flatMap(namesOfType);
   return names.length > 0 ? [...new Set(names)] : undefined;
 }
 
+/** Type values that are attribute shorthand, and either never printed as a heading or printed for something else. */
+const TYPE_SHORTHAND: ReadonlySet<string> = new Set(
+  ['com', 'con', 'conflict', 'equal', 'intro', 'si'].map(subjectKey),
+);
+
+/** What `Declarations` heads: a set of statements, each with a heading or type of its own. */
+const DECLARATIONS = subjectKey('declarations');
+
 /**
- * The declared names that one of `terms`, each in {@link subjectKey} form,
- * begins. A term inside a name does not match it: `materials` asks for a methods
- * section, not for a statement on the availability of data and materials.
+ * The names each printed heading stands for, both in {@link subjectKey} form. One
+ * that two subjects share (`Financial disclosures`) stands for both, but
+ * `Declarations` for itself alone, so the section around a set of statements is
+ * not returned whole for one of them.
+ */
+const NAMES_BY_HEADING: ReadonlyMap<string, readonly string[]> = (() => {
+  const index = new Map<string, readonly string[]>();
+  for (const { headings = [], names, types } of SUBJECTS) {
+    const keys = names.map(subjectKey);
+    for (const heading of [...keys, ...[...types, ...headings].map(subjectKey)]) {
+      if (TYPE_SHORTHAND.has(heading)) continue;
+      index.set(heading, [...new Set([...(index.get(heading) ?? []), ...keys])]);
+    }
+  }
+  return index.set(DECLARATIONS, [DECLARATIONS]);
+})();
+
+/**
+ * Headings that name a statement on their own, in {@link subjectKey} form, but as
+ * a subsection of the body are as often a paper's own topic: a study of HIV status
+ * has a `Disclosure` subsection (PMC13836142), and a bibliometric one `Authorship`.
+ */
+const TOPIC_HEADINGS: ReadonlySet<string> = new Set(
+  ['authorship', 'contributors', 'disclosure', 'support'].map(subjectKey),
+);
+
+/** Section numbering printed in a heading (`2.1`, `IV.`), as {@link subjectKey} leaves it. */
+const LEADING_NUMBERS = /^(?:(?:\d+|[ivx]+) )+/;
+
+/** Where a heading that names several subjects is split; one listed whole never is. */
+const HEADING_SEPARATORS = /[,/;&]|\band\b/i;
+
+/**
+ * The names of every subject a printed heading names, or undefined when it names
+ * none this file lists. The heading is read whole first, since `Ethics approval
+ * and consent to participate` is one subject, then in the parts `and`, `&`, `/`,
+ * `,` and `;` join: `Conflict of interest and funding` is two. A listed heading
+ * inside a longer one does not count: `B cell lifespan is supported by innate
+ * immunity` is not about funding, nor is `Experimental and computational workflow`
+ * a methods section, though `Experimental` alone is. `inBodySection` is for a
+ * heading nested in a body section (see {@link TOPIC_HEADINGS}). (#379)
+ */
+export function headingSubjects(title: string, inBodySection = false): string[] | undefined {
+  const keyOf = (text: string) => subjectKey(text).replace(LEADING_NUMBERS, '');
+  const namesOf = (key: string): readonly string[] | undefined => {
+    if (inBodySection && TOPIC_HEADINGS.has(key)) return;
+    return NAMES_BY_HEADING.get(key) ?? NAMES_BY_HEADING.get(key.replace(/ statement$/, ''));
+  };
+  const names =
+    namesOf(keyOf(title)) ??
+    title
+      .split(HEADING_SEPARATORS)
+      .map(keyOf)
+      .flatMap((part) => (GENERIC_OPENINGS.has(part) ? [] : (namesOf(part) ?? [])));
+  return names.length > 0 ? [...new Set(names)] : undefined;
+}
+
+/** Headings, beside a statement's own, that a body section gathering the end matter goes by. */
+const END_MATTER_HEADINGS: ReadonlySet<string> = new Set(
+  [
+    'acknowledgements',
+    'acknowledgments',
+    'additional information',
+    'article information',
+    'author information',
+    'footnotes',
+    'notes',
+  ].map(subjectKey),
+);
+
+/**
+ * Whether a heading gathers the closing statements of an article, so that the
+ * sections under it are such statements and not topics of the paper: the Circulation
+ * journals put `Disclosures` under `ARTICLE INFORMATION` in the `<body>`, and Europe
+ * PMC moves whole back matter there. A statement's own heading does too, `Author
+ * Contributions` over `Conflict of Interest`. (#379)
+ */
+export function headsEndMatter(title: string): boolean {
+  return (
+    END_MATTER_HEADINGS.has(subjectKey(title).replace(LEADING_NUMBERS, '')) ||
+    (headingSubjects(title)?.includes(DECLARATIONS) ?? false)
+  );
+}
+
+/**
+ * The names of every subject a section is about: what its deposited heading names,
+ * and only where that names none, or there is no heading, what its element declares
+ * (see {@link declaredSubjects}). The heading comes first because it is what a
+ * reader sees, and PMC types some headed sections as something else. (#379)
+ *
+ * `inBodySection` is set for a section nested in a body section that is not
+ * {@link headsEndMatter end matter}. There a heading this file does not list
+ * outranks any type it does: PMC types by the words of a heading, so `Relational
+ * contexts of HIV status disclosure`, in the Results of PMC13884491, is a
+ * `COI-statement`, and Dove's journals type `Study population`, in the Results of
+ * PMC6225908, `methods`. A subsection of the methods needs no type to be found: the
+ * section around it is, and comes back whole.
+ */
+export function sectionSubjects(
+  node: JatsNode,
+  title: string | undefined,
+  inBodySection = false,
+): string[] | undefined {
+  if (!title) return declaredSubjects(node);
+  return headingSubjects(title, inBodySection) ?? declaredSubjects(node, inBodySection);
+}
+
+/** The first name of each statement `Declarations` heads, which no other subject shares. */
+const DECLARED_STATEMENTS: ReadonlySet<string> = new Set(
+  STATEMENTS.filter(({ names }) => names.length > 1 && names.includes('declarations')).map(
+    ({ names: [first = ''] }) => subjectKey(first),
+  ),
+);
+
+/**
+ * The subjects of a section with no text of its own, given those of the sections
+ * directly inside it. One that is a statement on something else makes it a set of
+ * statements, which goes by `Declarations` and not by one of them, whatever its
+ * heading or type says: Springer heads funding and conflicts `Compliance with
+ * Ethical Standards` (PMC5318321), and wraps ethics, consent and competing interests
+ * in one `COI-statement` note (PMC5580284). Returned whole for one subject, either
+ * brings the others along. A section known by its type alone changes only when what
+ * it declares is among the statements inside, and so still found. (#379)
+ */
+export function subjectsAround(
+  subjects: string[],
+  inside: readonly (string[] | undefined)[],
+  headed: boolean,
+): string[] {
+  const statements = (names: string[] = []) =>
+    names.filter((name) => DECLARED_STATEMENTS.has(name));
+  const own = statements(subjects);
+  const nested = inside.map(statements).filter((names) => names.length > 0);
+  const isOwn = (names: string[]) => names.some((name) => own.includes(name));
+  const gathers = own.length > 0 && !nested.every(isOwn) && (headed || nested.some(isOwn));
+  return gathers ? [DECLARATIONS] : subjects;
+}
+
+/**
+ * The names of a section's subjects that one of `terms`, each in {@link
+ * subjectKey} form, begins. A term inside a name does not match it: `materials`
+ * asks for a methods section, not for a statement on the availability of data and
+ * materials.
  */
 export function matchedSubjects(subjects: string[] | undefined, terms: string[]): string[] {
   return (subjects ?? []).filter((name) => terms.some((term) => begins(name, term)));
