@@ -10,6 +10,7 @@ import {
   clauseProximity,
   fieldTagGroup,
   fieldTagKind,
+  isAuthorNameTag,
   quotedPhraseText,
 } from '@/services/ncbi/field-tags.js';
 
@@ -51,6 +52,17 @@ describe('fieldTagKind (#259)', () => {
     ['ad', 'indexed'],
     ['dp', 'indexed'],
     ['Date - Publication', 'indexed'],
+    // Other names ESearch reads for the same fields, 2026-12-28. (#377)
+    ['text', 'free-text'],
+    ['Title Word', 'free-text'],
+    ['Title/Abstract Word', 'free-text'],
+    ...'Affil|Author - Full|Author Name|Collective Name|Country|cy|Date|Date - Entrez|Date Completed|Date Revised|ec|Entrez Date|fauth|First Author|Full Investigator|Grant|Grant Number|Investigator - Full|is|Journal Name|Last Author|lauth|mj|nlmid|Page Number|Personal Name|Pharm Action|pii|Substance|Substance Name|uid'
+      .split('|')
+      .map((tag) => [tag, 'indexed'] as const),
+    // Named in PubMed's help, but no field tag to ESearch.
+    ['Text Words', undefined],
+    ['NLM Unique ID', undefined],
+    ['Author Full Name', undefined],
     // Not a PubMed field tag: PubMed searches the bracket's content as text.
     ['ab', undefined],
     ['18F', undefined],
@@ -165,6 +177,33 @@ describe('fieldTagGroup (#294)', () => {
   it('ignores case, surrounding whitespace, and a search modifier', () => {
     expect(fieldTagGroup('  MH :noexp ')).toBe('mesh');
     expect(fieldTagGroup('JOURNAL')).toBe('journal');
+  });
+});
+
+describe('fieldTagGroup and isAuthorNameTag — the other names ESearch reads (#377)', () => {
+  it.each([
+    ['mj', 'mesh'],
+    ['Substance', 'mesh'],
+    ['Substance Name', 'mesh'],
+    ['Pharm Action', 'mesh'],
+    ['is', 'journal'],
+    ['Journal Name', 'journal'],
+    ['nlmid', 'journal'],
+    ['Author - Full', 'other'],
+  ] as const)('groups [%s] as %s', (content, group) => {
+    expect(fieldTagGroup(content)).toBe(group);
+  });
+
+  it.each([
+    ...'au|Author|auth|full|Author Name|1au|First Author|Author - First|lastau|Author - Last|fau|Full Author Name|Author - Full'
+      .split('|')
+      .map((tag) => [tag, true] as const),
+    // Groups, investigators, subjects, identifiers, and other fields.
+    ...'cn|Author - Corporate|ir|Investigator|fir|ps|auid|ed|ad|tiab|Aithor|'
+      .split('|')
+      .map((tag) => [tag, false] as const),
+  ])('takes [%s] as an author name’s field: %s', (content, expected) => {
+    expect(isAuthorNameTag(content)).toBe(expected);
   });
 });
 

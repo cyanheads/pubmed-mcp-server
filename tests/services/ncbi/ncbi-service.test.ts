@@ -32,6 +32,15 @@ import {
   espellBody,
 } from './_espell-fixtures.js';
 import { driveUntilSettled, track } from './_fake-clock.js';
+import {
+  elinkXml,
+  FIGSHARE_PMID,
+  type GeoDocument,
+  geoDocumentXml,
+  geoSummaryXml,
+  HIPS_PMID,
+  HIPS_SERIES,
+} from './parsing/_geo-fixtures.js';
 
 vi.mock('@cyanheads/mcp-ts-core/utils', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cyanheads/mcp-ts-core/utils')>();
@@ -40,8 +49,9 @@ vi.mock('@cyanheads/mcp-ts-core/utils', async (importOriginal) => {
     createPacer: actual.createPacer,
     defaultIsTransient: actual.defaultIsTransient,
     withRetry: actual.withRetry,
-    // The NCBI client creates its request-duration histogram when it is imported.
-    createHistogram: actual.createHistogram,
+    // The one test that runs the real NCBI client goes through these to `fetch`.
+    fetchWithTimeout: actual.fetchWithTimeout,
+    httpErrorFromResponse: actual.httpErrorFromResponse,
     logger: { debug: vi.fn(), info: vi.fn(), notice: vi.fn(), warning: vi.fn(), error: vi.fn() },
     requestContextService: {
       createRequestContext: vi.fn(() => ({ requestId: 'test' })),
@@ -307,6 +317,20 @@ describe('NcbiService', () => {
           'a term of 2,600 words',
           TOO_MANY_TERMS,
           /^NCBI refused the query: the query is too long\. Please reduce the number of search terms\.$/,
+          /Shorten the query/,
+        ],
+        [
+          'pubmed',
+          'a term of 200,001 characters',
+          failure('Cannot search because the query exceeds 200000 characters.'),
+          /^NCBI refused the query: the query exceeds 200000 characters\.$/,
+          /Shorten the query/,
+        ],
+        [
+          'pubmed',
+          'a term of 257 wildcards',
+          failure('Cannot search because the number of wildcards (*) exceeds 256.'),
+          /^NCBI refused the query: the number of wildcards \(\*\) exceeds 256\.$/,
           /Shorten the query/,
         ],
       ])(
@@ -2044,6 +2068,140 @@ describe('NcbiService', () => {
     });
   });
 
+  describe('geoSeries (issue #384)', () => {
+    const ELINK_REQUEST = {
+      dbfrom: 'pubmed',
+      db: 'gds',
+      linkname: 'pubmed_gds',
+      cmd: 'neighbor',
+      retmode: 'xml',
+    };
+
+    /** A service over the real response handler, answering ELink and ESummary with these bodies. */
+    const geoService = (elink: string, esummary?: string) => {
+      const makeRequest = vi.fn(async (endpoint: string) => {
+        const body = endpoint === 'elink' ? elink : esummary;
+        if (body === undefined) throw new Error(`unexpected ${endpoint} request`);
+        return body;
+      });
+      const service = new NcbiService(
+        { makeRequest } as unknown as NcbiApiClient,
+        idleQueue(),
+        new NcbiResponseHandler(),
+        0,
+        TEST_DEADLINE_MS,
+      );
+      /** Each request's endpoint and params, in order. */
+      const requests = () =>
+        (makeRequest.mock.calls as unknown as [string, NcbiRequestParams][]).map(
+          ([endpoint, params]) => [endpoint, params],
+        );
+      return { service, requests };
+    };
+    const seriesUids = (count: number) =>
+      Array.from({ length: count }, (_, i) => String(200_000_001 + i));
+    const seriesDocument = (uid: string, pmid: string) =>
+      geoDocumentXml({
+        ...(HIPS_SERIES[0] as GeoDocument),
+        uid,
+        accession: `GSE${Number(uid) - 200_000_000}`,
+        pmids: [pmid],
+      });
+
+    /**
+     * NCBI answers a misspelled `linkname` exactly as it answers an article with no
+     * links, so nothing but this pin would notice one.
+     */
+    it('asks ELink for every PMID in one id, then ESummary for the series alone', async () => {
+      const pmids = [HIPS_PMID, FIGSHARE_PMID];
+      const { service, requests } = geoService(
+        elinkXml(pmids, ['200246103', '100016188', '200225147', '5526']),
+        geoSummaryXml([
+          geoDocumentXml(HIPS_SERIES[0] as GeoDocument),
+          seriesDocument('200225147', FIGSHARE_PMID),
+        ]),
+      );
+
+      const lookup = await service.geoSeries(pmids);
+
+      expect(requests()).toEqual([
+        ['elink', { ...ELINK_REQUEST, id: '37587336,37588058' }],
+        ['esummary', { db: 'gds', version: '2.0', id: '200246103,200225147', retmode: 'xml' }],
+      ]);
+      if (lookup.status !== 'described') throw new Error(`unexpected ${lookup.status}`);
+      expect(lookup.undescribed).toEqual([]);
+      expect(
+        [...lookup.byPmid].map(([pmid, list]) => [pmid, list.map((s) => s.accession)]),
+      ).toEqual([
+        [HIPS_PMID, ['GSE246103']],
+        [FIGSHARE_PMID, ['GSE225147']],
+      ]);
+    });
+
+    it('sends no ESummary when no series is linked', async () => {
+      const { service, requests } = geoService(elinkXml(['1', '2'], ['100016188']));
+      expect(await service.geoSeries(['1', '2'])).toEqual({
+        status: 'described',
+        byPmid: new Map([
+          ['1', []],
+          ['2', []],
+        ]),
+        undescribed: [],
+      });
+      expect(requests().map(([endpoint]) => endpoint)).toEqual(['elink']);
+    });
+
+    it('describes 1,000 series and refuses to describe 1,001, counting series alone', async () => {
+      const thousand = seriesUids(1_000);
+      // A platform past the thousand does not count toward it.
+      const atLimit = geoService(
+        elinkXml(['1'], [...thousand, '100016188']),
+        geoSummaryXml(thousand.map((uid) => seriesDocument(uid, '1'))),
+      );
+      const lookup = await atLimit.service.geoSeries(['1']);
+      if (lookup.status !== 'described') throw new Error(`unexpected ${lookup.status}`);
+      expect(lookup.byPmid.get('1')).toHaveLength(1_000);
+      expect(atLimit.requests()[1]?.[1]).toMatchObject({ id: thousand.join(',') });
+
+      const over = geoService(elinkXml(['1'], seriesUids(1_001)));
+      expect(await over.service.geoSeries(['1'])).toEqual({
+        status: 'over-limit',
+        seriesCount: 1_001,
+      });
+      expect(over.requests().map(([endpoint]) => endpoint)).toEqual(['elink']);
+    });
+
+    it('sends both requests under the one deadline and signal it was given', async () => {
+      const pmid = '1';
+      const makeRequest = vi.fn(async (endpoint: string) =>
+        endpoint === 'elink'
+          ? elinkXml([pmid], ['200000001'])
+          : geoSummaryXml([seriesDocument('200000001', pmid)]),
+      );
+      const service = new NcbiService(
+        { makeRequest } as unknown as NcbiApiClient,
+        idleQueue(),
+        new NcbiResponseHandler(),
+        0,
+        TEST_DEADLINE_MS,
+      );
+      const spent: CallDeadline = { expiresAt: Date.now(), totalMs: 25_000 };
+      await expect(service.geoSeries([pmid], { deadline: spent })).rejects.toMatchObject({
+        data: { reason: 'ncbi_deadline_exceeded', deadlineMs: 25_000 },
+      });
+      expect(makeRequest).not.toHaveBeenCalled();
+
+      const reason = new DOMException('stop', 'AbortError');
+      const controller = new AbortController();
+      makeRequest.mockImplementationOnce(async () => {
+        controller.abort(reason);
+        return elinkXml([pmid], ['200000001']);
+      });
+      await expect(service.geoSeries([pmid], { signal: controller.signal })).rejects.toBe(reason);
+      expect(makeRequest).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('eInfo', () => {
     it('sends einfo with the caller’s params as XML and returns the parsed response', async () => {
       const { service, mockApiClient, mockResponseHandler } = createMockService();
@@ -2530,29 +2688,92 @@ describe('NcbiService.idConvert', () => {
    * absent: one `null` never fails the whole batch, and none reaches a caller.
    * (#334)
    */
-  it.each(['pmid', 'pmcid', 'doi', 'errmsg', 'status'] as const)(
-    'reads a null %s on a record as absent',
-    async (field) => {
+  it.each([
+    'pmid',
+    'pmcid',
+    'doi',
+    'errmsg',
+    'status',
+    'live',
+    'release-date',
+    'versions',
+  ] as const)('reads a null %s on a record as absent', async (field) => {
+    const { service, mockApiClient } = createIdConvertService();
+    const sent = {
+      'requested-id': '23193287',
+      pmid: 23193287,
+      pmcid: 'PMC3531190',
+      doi: '10.1093/nar/gks1195',
+      errmsg: 'Identifier not found in PMC',
+      status: 'error',
+      live: false,
+      'release-date': '2027-12-15',
+      versions: [{ pmcid: 'PMC3531190.1', current: true }],
+    };
+    (mockApiClient.makeExternalRequest as ReturnType<typeof vi.fn>).mockResolvedValue(
+      JSON.stringify({ status: 'ok', records: [{ ...sent, [field]: null }] }),
+    );
+    const { [field]: _dropped, ...expected } = { ...sent, pmid: '23193287' };
+
+    const [record] = await service.idConvert(['23193287'], 'pmid');
+
+    expect(record).toEqual(expected);
+    expect(record?.[field]).toBeUndefined();
+  });
+
+  describe('article versions and release dates (issue #386)', () => {
+    /** Records of live answers to `versions=yes`: one article with two versions, one not released yet. */
+    const VERSIONS_BODY =
+      '{"status":"ok","response-date":"2026-12-28 11:18:20","request":{"versions":"yes","format":"json","idtype":"pmid","ids":["40397026","43236606"],"showaiid":"no"},"records":[{"doi":"10.1177/22143602251339569","pmcid":"PMC13142837","pmid":40397026,"versions":[{"pmcid":"PMC13142837.1","doi":"10.1177/22143602251339569","current":true},{"pmcid":"PMC13142837.2","doi":"10.1177/22143602251339569","current":false}],"requested-id":"40397026"},{"doi":"10.1039/d6md00961a","live":false,"pmcid":"PMC13897885","pmid":43236606,"release-date":"2027-12-15","versions":[{"pmcid":"PMC13897885.1","doi":"10.1039/d6md00961a","current":false,"release-date":"2027-12-15","live":false}],"requested-id":"43236606"}]}';
+
+    it('asks for versions only when told to', async () => {
       const { service, mockApiClient } = createIdConvertService();
-      const sent = {
-        'requested-id': '23193287',
-        pmid: 23193287,
-        pmcid: 'PMC3531190',
-        doi: '10.1093/nar/gks1195',
-        errmsg: 'Identifier not found in PMC',
-        status: 'error',
-      };
+      const request = mockApiClient.makeExternalRequest as ReturnType<typeof vi.fn>;
+      request.mockResolvedValue(VERSIONS_BODY);
+
+      await service.idConvert(['40397026'], 'pmid', { versions: true });
+      await service.idConvert(['40397026'], 'pmid');
+      await service.idConvert(['40397026'], 'pmid', { versions: false });
+
+      expect(request.mock.calls.map(([, params]) => params.versions)).toEqual([
+        'yes',
+        undefined,
+        undefined,
+      ]);
+      expect(request.mock.calls[1]?.[1]).not.toHaveProperty('versions');
+    });
+
+    it('returns which version is current, and the release date of an article not out yet', async () => {
+      const { service, mockApiClient } = createIdConvertService();
       (mockApiClient.makeExternalRequest as ReturnType<typeof vi.fn>).mockResolvedValue(
-        JSON.stringify({ status: 'ok', records: [{ ...sent, [field]: null }] }),
+        VERSIONS_BODY,
       );
-      const { [field]: _dropped, ...expected } = { ...sent, pmid: '23193287' };
 
-      const [record] = await service.idConvert(['23193287'], 'pmid');
+      const [released, embargoed] = await service.idConvert(['40397026', '43236606'], 'pmid', {
+        versions: true,
+      });
 
-      expect(record).toEqual(expected);
-      expect(record?.[field]).toBeUndefined();
-    },
-  );
+      expect(released?.versions?.map(({ pmcid, current }) => [pmcid, current])).toEqual([
+        ['PMC13142837.1', true],
+        ['PMC13142837.2', false],
+      ]);
+      expect(released?.live).toBeUndefined();
+      expect(released?.['release-date']).toBeUndefined();
+      expect(embargoed?.live).toBe(false);
+      expect(embargoed?.['release-date']).toBe('2027-12-15');
+    });
+
+    it('fails a versions list without version IDs as ncbi_invalid_response', async () => {
+      const { service, mockApiClient } = createIdConvertService();
+      (mockApiClient.makeExternalRequest as ReturnType<typeof vi.fn>).mockResolvedValue(
+        '{"records":[{"requested-id":"1","pmcid":"PMC1","versions":[{"current":true}]}]}',
+      );
+      await expect(service.idConvert(['1'], 'pmid', { versions: true })).rejects.toMatchObject({
+        code: JsonRpcErrorCode.SerializationError,
+        data: { reason: 'ncbi_invalid_response' },
+      });
+    });
+  });
 
   it('rewrites the message of an upstream 400 with an idType-specific hint, keeping InvalidParams', async () => {
     const { service, mockApiClient } = createIdConvertService();
@@ -2981,10 +3202,10 @@ describe('NcbiService retry behavior', () => {
     const makeRequest = mockApiClient.makeRequest as ReturnType<typeof vi.fn>;
     makeRequest
       .mockRejectedValueOnce(
-        new McpError(JsonRpcErrorCode.RateLimited, 'too many', { status: 429, retryAfter: '4' }),
+        new McpError(JsonRpcErrorCode.RateLimited, 'too many', { status: 429, retryAfter: 4 }),
       )
       .mockRejectedValueOnce(
-        new McpError(JsonRpcErrorCode.RateLimited, 'too many', { status: 429, retryAfter: '2' }),
+        new McpError(JsonRpcErrorCode.RateLimited, 'too many', { status: 429, retryAfter: 2 }),
       );
 
     const error = (await service
@@ -2994,7 +3215,7 @@ describe('NcbiService retry behavior', () => {
     expect(error).toMatchObject({
       code: JsonRpcErrorCode.RateLimited,
       message: 'too many (failed after 2 attempts)',
-      data: { reason: 'ncbi_rate_limited', endpoint: 'esearch', attempts: 2, retryAfter: '2' },
+      data: { reason: 'ncbi_rate_limited', endpoint: 'esearch', attempts: 2, retryAfter: 2 },
     });
   });
 
@@ -4395,7 +4616,7 @@ describe('NcbiService reasons for a call stopped on a transient failure', () => 
         code,
         message: `NCBI returned HTTP ${reply.status} ${reply.statusText}. (failed after 3 attempts)`,
       });
-      expect(error.data).toEqual({ reason, endpoint: 'esearch', attempts: 3, retryAfter: '1' });
+      expect(error.data).toEqual({ reason, endpoint: 'esearch', attempts: 3, retryAfter: 1 });
       expect(starts).toEqual([0, 1000, 2000]);
       expect(settledAt).toBe(2000);
     },
@@ -4442,6 +4663,7 @@ describe('NcbiService reasons for a call stopped on a transient failure', () => 
     {
       label: 'a 503 whose Retry-After outlasts the backoff cap',
       reply: { status: 503, statusText: 'Service Unavailable', retryAfter: '40' },
+      retryAfterSeconds: 40,
       deadlineMs: 60_000,
       code: JsonRpcErrorCode.ServiceUnavailable,
       reason: 'ncbi_unreachable',
@@ -4450,6 +4672,7 @@ describe('NcbiService reasons for a call stopped on a transient failure', () => 
     {
       label: 'a 504 whose Retry-After outlasts the time left',
       reply: { ...GATEWAY_TIMEOUT, retryAfter: '3' },
+      retryAfterSeconds: 3,
       deadlineMs: 5000,
       code: JsonRpcErrorCode.Timeout,
       reason: 'ncbi_timed_out',
@@ -4457,7 +4680,7 @@ describe('NcbiService reasons for a call stopped on a transient failure', () => 
     },
   ])(
     'reports $label as $reason with its Retry-After',
-    async ({ reply, deadlineMs, code, reason, requestStarts }) => {
+    async ({ reply, retryAfterSeconds, deadlineMs, code, reason, requestStarts }) => {
       const { service, starts } = serviceAnswering([reply], 3, deadlineMs);
 
       const { error, settledAt } = await failure(service);
@@ -4465,7 +4688,7 @@ describe('NcbiService reasons for a call stopped on a transient failure', () => 
       expect(error).toMatchObject({
         code,
         message: `NCBI returned HTTP ${reply.status} ${reply.statusText}.`,
-        data: { reason, endpoint: 'esearch', status: reply.status, retryAfter: reply.retryAfter },
+        data: { reason, endpoint: 'esearch', status: reply.status, retryAfter: retryAfterSeconds },
       });
       expect(error.data).not.toHaveProperty('attempts');
       expect(starts).toEqual(requestStarts);
@@ -4494,21 +4717,10 @@ describe('NcbiService reasons for a call stopped on a transient failure', () => 
   /**
    * The client reports a request its own timeout ended as `ncbi_unreachable` before the
    * loop sees it, so a call whose every attempt timed out that way ends there, not as
-   * `ncbi_timed_out`. Runs the real client; its timeout timer is put on the fake clock.
+   * `ncbi_timed_out`. Runs the real client, whose timeout runs on the fake clock.
    */
   it('ends a per-request timeout on every attempt as ncbi_unreachable', async () => {
     const { NcbiApiClient } = await import('@/services/ncbi/api-client.js');
-    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => {
-      const controller = new AbortController();
-      setTimeout(
-        () =>
-          controller.abort(
-            new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
-          ),
-        ms,
-      );
-      return controller.signal;
-    });
     const starts: number[] = [];
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => {
       starts.push(Date.now() - T0);
@@ -4531,7 +4743,7 @@ describe('NcbiService reasons for a call stopped on a transient failure', () => 
       expect(error).toMatchObject({
         code: JsonRpcErrorCode.ServiceUnavailable,
         message: expect.stringMatching(
-          /^NCBI request failed: .*aborted due to timeout \(failed after 2 attempts\)$/,
+          /^NCBI request failed: The operation timed out\. \(failed after 2 attempts\)$/,
         ),
       });
       expect(error.data).toEqual({ reason: 'ncbi_unreachable', endpoint: 'esearch', attempts: 2 });
@@ -4539,7 +4751,6 @@ describe('NcbiService reasons for a call stopped on a transient failure', () => 
       expect(starts).toEqual([0, 6000]);
       expect(settledAt).toBe(11_000);
     } finally {
-      timeoutSpy.mockRestore();
       fetchSpy.mockRestore();
     }
   });

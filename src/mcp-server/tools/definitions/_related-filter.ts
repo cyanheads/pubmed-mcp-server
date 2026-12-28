@@ -118,7 +118,7 @@ export async function filterByQuery(
     { db: 'pubmed', term: query, retmax: PUBMED_WINDOW },
     options,
   );
-  const { notices } = queryNotices(alone);
+  const { notices } = queryNotices(alone, { query });
   if (alone.count > PUBMED_WINDOW) {
     return { notices, pmids: await filterInChunks(list, query, options) };
   }

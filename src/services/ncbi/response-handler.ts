@@ -284,7 +284,7 @@ const NCBI_NOT_FOUND_PATTERNS: RegExp[] = [
 
 /** The reasons an ESearch `<ERROR>` gives for a term too large to run; any other is an outage. */
 const OVERSIZED_TERM =
-  /Cannot search because (?=the number of Boolean operators exceeds\b|the query is too long\b)/;
+  /Cannot search because (?=the number of (?:Boolean operators|wildcards \(\*\)) exceeds\b|the query (?:is too long|exceeds)\b)/;
 
 /**
  * The error for a term ESearch refused to run, or `undefined` when none of `messages`
@@ -296,8 +296,9 @@ const OVERSIZED_TERM =
  *   service never sends, so such a term always matches nothing. `patient#1` and `#1a` are
  *   words. `Query length too big. Max query length 204800`: db=pubmed counts UTF-8 bytes.
  * - as the `<ERROR>` of a failed search backend, whose details say what was too much:
- *   `Cannot search because the number of Boolean operators exceeds 2048`, or
- *   `… the query is too long. Please reduce the number of search terms.`
+ *   `Cannot search because the number of Boolean operators exceeds 2048`,
+ *   `… the number of wildcards (*) exceeds 256.`, `… the query exceeds 200000 characters.`,
+ *   or `… the query is too long. Please reduce the number of search terms.`
  *
  * Any other `OutputMessage` (`No items found.`, `Unmatched double quote ignored.`, a token
  * it dropped) describes a term ESearch ran, and any other `<ERROR>` a backend failure.
@@ -310,7 +311,7 @@ export function refusedTerm(messages: readonly string[]): McpError | undefined {
       recovery: { hint },
     });
   const shorten =
-    'Shorten the query, or split it into several searches. What a tool adds to it, such as filters or a list of PMIDs, counts toward the limit.';
+    'Shorten the query, with fewer `*` wildcards if it uses many, or split it into several searches. What a tool adds to it, such as filters or a list of PMIDs, counts toward the limit.';
   for (const text of messages) {
     const reference = /^Wrong subquery (#\d+)/.exec(text)?.[1];
     if (reference) {
@@ -604,11 +605,35 @@ export function flattenInlineMarkup(xml: string): string {
 }
 
 /**
+ * `xml` without its `<name>…</name>` elements, each removed from its opener to the
+ * next closer. The name must not nest inside itself. An opener with no closer after
+ * it stays, so a body cut off inside the element is still rejected as invalid XML
+ * rather than read as whole. A self-closing element, or one with attributes, stays
+ * too and is parsed like any other. One forward scan. (#384)
+ *
+ * @internal exported for direct unit tests
+ */
+export function dropElement(xml: string, name: string): string {
+  const opener = `<${name}>`;
+  const closer = `</${name}>`;
+  const kept: string[] = [];
+  let from = 0;
+  for (let open = xml.indexOf(opener); open >= 0; open = xml.indexOf(opener, from)) {
+    const close = xml.indexOf(closer, open + opener.length);
+    if (close < 0) break;
+    kept.push(xml.slice(from, open));
+    from = close + closer.length;
+  }
+  return from === 0 ? xml : kept.join('') + xml.slice(from);
+}
+
+/**
  * Free-text elements matched by path — a linked notice's `RefSource` and `Note`,
  * in EFetch's `CommentsCorrections` (#178) and ESummary's `Reference` (#338), a
  * databank's `AccessionNumber` (#257), a substance's `RegistryNumber` (#295),
- * and ESearch's echoed query and diagnostic strings (#349): an element of the
- * same name elsewhere keeps the default coercion.
+ * ESearch's echoed query and diagnostic strings (#349), and a GEO record's `title`
+ * (#384; a PubMed summary's is `Title`): an element of the same name elsewhere keeps
+ * the default coercion.
  */
 const VERBATIM_TEXT_JPATHS = new Set([
   'PubmedArticleSet.PubmedArticle.MedlineCitation.CommentsCorrectionsList.CommentsCorrections.RefSource',
@@ -617,6 +642,7 @@ const VERBATIM_TEXT_JPATHS = new Set([
   'PubmedArticleSet.PubmedArticle.MedlineCitation.ChemicalList.Chemical.RegistryNumber',
   'eSummaryResult.DocumentSummarySet.DocumentSummary.References.Reference.RefSource',
   'eSummaryResult.DocumentSummarySet.DocumentSummary.References.Reference.Note',
+  'eSummaryResult.DocumentSummarySet.DocumentSummary.title',
   'eSearchResult.QueryTranslation',
   'eSearchResult.ErrorList.PhraseNotFound',
   'eSearchResult.ErrorList.FieldNotFound',
@@ -740,12 +766,9 @@ export class NcbiResponseHandler {
     return messages.length > 0 ? messages.map(sanitizeNcbiError) : ['Unknown NCBI API error.'];
   }
 
-  parseAndHandleResponse<T>(
-    responseText: string,
-    endpoint: string,
-    options?: NcbiRequestOptions,
-  ): T {
+  parseAndHandleResponse<T>(body: string, endpoint: string, options?: NcbiRequestOptions): T {
     const retmode = options?.retmode ?? 'xml';
+    const responseText = options?.omitElement ? dropElement(body, options.omitElement) : body;
 
     if (retmode === 'text') {
       logger.debug(

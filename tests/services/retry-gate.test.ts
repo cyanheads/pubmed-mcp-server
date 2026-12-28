@@ -30,6 +30,10 @@ vi.mock('@cyanheads/mcp-ts-core/utils', async () => {
 });
 
 const { createPacer, httpErrorFromResponse } = await import('@cyanheads/mcp-ts-core/utils');
+/** The framework helper the module mock replaces, for the NCBI cases, which stub `fetch`. */
+const { fetchWithTimeout: realFetchWithTimeout } = await vi.importActual<
+  typeof import('@cyanheads/mcp-ts-core/utils')
+>('@cyanheads/mcp-ts-core/utils');
 const { NcbiApiClient } = await import('@/services/ncbi/api-client.js');
 const { NcbiService } = await import('@/services/ncbi/ncbi-service.js');
 const { NcbiResponseHandler } = await import('@/services/ncbi/response-handler.js');
@@ -98,7 +102,8 @@ afterEach(() => {
 });
 
 function buildNcbiService() {
-  const apiClient = new NcbiApiClient({ toolIdentifier: 'test', timeoutMs: 5000 });
+  // A request timeout at the threshold the stubbed clock never fires.
+  const apiClient = new NcbiApiClient({ toolIdentifier: 'test', timeoutMs: NEVER_FIRES_MS });
   // A real pacer with no limits: every attempt starts at once and no timer is armed.
   const queue = createPacer({ name: 'ncbi-test' });
   return new NcbiService(apiClient, queue, new NcbiResponseHandler(), MAX_RETRIES, 60_000);
@@ -123,6 +128,11 @@ function buildOpenAlexService() {
 }
 
 describe('NcbiService retry gate', () => {
+  // The NCBI client's own status mapping is under test, so its requests reach `fetch`.
+  beforeEach(() => {
+    mockFetchWithTimeout.mockImplementation(realFetchWithTimeout);
+  });
+
   it('fails an upstream 501 on the first attempt', async () => {
     fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('', { status: 501 }));
 
@@ -244,7 +254,7 @@ describe('OpenAlexService retry gate', () => {
       mockFetchWithTimeout.mockRejectedValue(
         new McpError(JsonRpcErrorCode.RateLimited, 'Fetch failed. Status: 429', {
           status: 429,
-          retryAfter: '5',
+          retryAfter: 5,
           errorSource: 'FetchHttpError',
         }),
       );
@@ -259,7 +269,7 @@ describe('OpenAlexService retry gate', () => {
       expect(err.data?.reason).toBeUndefined();
       expect(err.data?.recovery).toBeUndefined();
       expect(err.data?.attempts).toBe(EXHAUSTED_ATTEMPTS);
-      expect(err.data?.retryAfter).toBe('5');
+      expect(err.data?.retryAfter).toBe(5);
       expect(mockFetchWithTimeout).toHaveBeenCalledTimes(EXHAUSTED_ATTEMPTS);
     });
 
@@ -299,7 +309,7 @@ describe('OpenAlexService retry gate', () => {
       mockFetchWithTimeout.mockRejectedValue(
         new McpError(JsonRpcErrorCode.ServiceUnavailable, 'Fetch failed. Status: 503', {
           status: 503,
-          retryAfter: '9',
+          retryAfter: 9,
           errorSource: 'FetchHttpError',
         }),
       );
@@ -313,7 +323,7 @@ describe('OpenAlexService retry gate', () => {
       expect(err.data).toMatchObject({
         reason: 'openalex_unreachable',
         attempts: EXHAUSTED_ATTEMPTS,
-        retryAfter: '9',
+        retryAfter: 9,
       });
       expect(mockFetchWithTimeout).toHaveBeenCalledTimes(EXHAUSTED_ATTEMPTS);
     });

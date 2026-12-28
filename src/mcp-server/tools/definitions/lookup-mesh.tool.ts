@@ -7,7 +7,7 @@
  * narrower headings) are resolved in one more request. `limit`, `retmax`, and
  * `pageSize` are accepted as aliases for `maxResults`, `retstart` for `offset`, and
  * `term` for `query`. A `maxResults` past the per-call cap is served at the cap
- * with a notice.
+ * with a notice. A query in letters MeSH does not read matches nothing, and is not sent.
  * @module src/mcp-server/tools/definitions/lookup-mesh.tool
  */
 
@@ -29,7 +29,9 @@ import {
   SCHEMA_DEFINED_TERM,
   SCHEMA_DEFINED_TERM_SET,
 } from './_concepts.js';
+import { greekMu, greekWords, holdsTerm, readableText } from './_letters.js';
 import { pageSizeCeiling, pageSizeClampNotice } from './_page-size.js';
+import { quoteClauses } from './_pubmed-query.js';
 import { retryableFailure } from './_retryable-failure.js';
 import { escapeMarkdownInline, markdownCodeSpan } from './_text.js';
 import { hasVisibleText } from './_visible-text.js';
@@ -137,6 +139,9 @@ function exactMatchTerm(query: string): string {
   if (query.includes('"')) return `${query}[MH]`;
   return `(${query}[MH]) OR "${trimmed}"[MH]`;
 }
+
+/** An ESearch answer to a term MeSH holds nothing for. */
+const NO_MATCH = { count: 0, idList: [] as string[] };
 
 /** Records one call returns; a larger `maxResults` is served at this size. (#232) */
 const MAX_RESULTS_CAP = 50;
@@ -339,7 +344,7 @@ export const lookupMeshTool = tool('pubmed_lookup_mesh', {
       .string()
       .min(1)
       .describe(
-        'MeSH term (a heading, supplementary concept, or qualifier name), MeSH unique ID (e.g. "D006333"), or free-text term to look up. Must carry a term: a value of only whitespace or invisible characters, such as a zero-width space, is rejected rather than searched.',
+        'MeSH term (a heading, supplementary concept, or qualifier name), MeSH unique ID (e.g. "D006333"), or free-text term to look up. MeSH is searched in Latin letters: a term in another script (`肿瘤`) matches nothing. Must carry a term: a value of only whitespace or invisible characters, such as a zero-width space, is rejected rather than searched.',
       ),
     maxResults: z
       .number()
@@ -474,13 +479,14 @@ export const lookupMeshTool = tool('pubmed_lookup_mesh', {
       .string()
       .optional()
       .describe(
-        `Optional guidance when no MeSH records matched, the offset overshot the result set, a \`maxResults\` past the per-call cap of ${MAX_RESULTS_CAP} was served at ${MAX_RESULTS_CAP}, or NCBI did not resolve the records the page links to — suggests spell-check, free-text search, resetting the offset, the \`nextOffset\` to continue from, or retrying for the links. Absent on a result page that needs none of these.`,
+        `Optional guidance when no MeSH records matched, words of the query were not looked up because they are not in Latin letters, the offset overshot the result set, a \`maxResults\` past the per-call cap of ${MAX_RESULTS_CAP} was served at ${MAX_RESULTS_CAP}, or NCBI did not resolve the records the page links to — suggests spell-check, free-text search, resetting the offset, the \`nextOffset\` to continue from, or retrying for the links. Absent on a result page that needs none of these.`,
       ),
   },
 
   async handler(input, ctx) {
     const deadline = startCallDeadline();
-    const { query, offset, includeDetails } = input;
+    const { offset, includeDetails } = input;
+    const query = greekMu(input.query);
     // A `maxResults` past the cap is served at the cap rather than rejected, and
     // the ranked ESearch window is sized from this applied value. (#232)
     const maxResults = Math.min(input.maxResults, MAX_RESULTS_CAP);
@@ -495,21 +501,28 @@ export const lookupMeshTool = tool('pubmed_lookup_mesh', {
       throw ctx.fail('blank_query', 'The `query` is blank — there is no term to look up.');
     }
 
+    // ESearch drops letters of any script but Latin and Greek and reads the field tag
+    // left behind as a term, so the exact match for `肿瘤` was an unrelated record. A
+    // query with no term left is answered as any other that matches nothing, with no
+    // request. (#377)
+    const { dropped, left } = readableText(query);
+    const unreadable = dropped.length > 0 && !holdsTerm(left);
+
     const hasFieldTag = /\[.+\]/.test(query);
     const callOpts = { signal: ctx.signal, deadline };
-    const broadSearch = ncbi.eSearch(
-      { db: 'mesh', term: query, retmax: maxResults, retstart: offset },
-      callOpts,
-    );
+    const broadSearch = unreadable
+      ? NO_MATCH
+      : ncbi.eSearch({ db: 'mesh', term: query, retmax: maxResults, retstart: offset }, callOpts);
     // The exact match is resolved on every page, not just the first: it is
     // normally a member of the ranked list too, so every page has to know which UID to
     // hold back. The first page leads with it; later pages skip it where it ranks.
-    const exactSearch = hasFieldTag
-      ? undefined
-      : ncbi.eSearch(
-          { db: 'mesh', term: exactMatchTerm(query), retmax: EXACT_MATCH_CANDIDATES },
-          callOpts,
-        );
+    const exactSearch =
+      hasFieldTag || unreadable
+        ? undefined
+        : ncbi.eSearch(
+            { db: 'mesh', term: exactMatchTerm(query), retmax: EXACT_MATCH_CANDIDATES },
+            callOpts,
+          );
     const [broadResult, exactResult] = await Promise.all([broadSearch, exactSearch]);
 
     const totalCount = broadResult.count;
@@ -570,10 +583,19 @@ export const lookupMeshTool = tool('pubmed_lookup_mesh', {
         ),
       );
     }
+    if (dropped.length > 0 && !unreadable) {
+      notices.push(
+        `MeSH is searched in Latin letters, so ${quoteClauses(dropped)} ${dropped.length === 1 ? 'was' : 'were'} not looked up.${
+          totalCount > 0 ? ' These records match the rest of the query.' : ''
+        }`,
+      );
+    }
     if (ids.length === 0) {
       ctx.enrich.total(totalCount);
       let notice: string;
-      if (totalCount === 0) {
+      if (unreadable || (totalCount === 0 && greekWords(query).length > 0)) {
+        notice = `No MeSH records matched ${quoted}: MeSH is searched in Latin letters. Look the term up by its English name.`;
+      } else if (totalCount === 0) {
         notice = `No MeSH records matched ${quoted}. Try \`pubmed_spell_check\` for a suggested correction, broaden the term, or use \`pubmed_search_articles\` for free-text discovery against article metadata.`;
       } else if (consumed > 0) {
         // The window held nothing but the pinned record, already served at offset 0.

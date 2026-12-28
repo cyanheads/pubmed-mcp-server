@@ -197,6 +197,96 @@ describe('lookupMeshTool', () => {
     );
   });
 
+  // MeSH drops letters of any script but Latin and Greek: `(肿瘤[MH]) OR "肿瘤"[MH]`
+  // runs as `MH[All Fields]`, 98 unrelated records, and `B型肝炎` as `B[All Fields]`,
+  // 11,701. 2026-12-28. (#377)
+  describe('text in letters MeSH does not read (issue #377)', () => {
+    const run = async (args: { query: string; maxResults?: number }) => {
+      // No details, so no notice about a linked record joins the one under test.
+      const result = await runToolContract(lookupMeshTool, { includeDetails: false, ...args });
+      const structured = result.structuredContent as {
+        notice?: string;
+        results: { name: string }[];
+        totalCount: number;
+      };
+      const text = textBlocks(result.content as ContentBlock[])
+        .map((b) => b.text)
+        .join('\n');
+      return { result, structured, text };
+    };
+
+    it.each(['肿瘤', '肿瘤[MH]', '"肿瘤"', '肿瘤 OR 癌症', 'опухоль', 'B型肝炎', '2型糖尿病'])(
+      'answers %j with no match and sends no request',
+      async (query) => {
+        mockESearch.mockResolvedValue({ idList: ['67569585'], count: 98 });
+        const { result, structured, text } = await run({ query });
+
+        expect(result.isError).toBeFalsy();
+        expect(structured).toMatchObject({ results: [], totalCount: 0 });
+        const notice = `No MeSH records matched \`${query}\`: MeSH is searched in Latin letters. Look the term up by its English name.`;
+        expect(structured.notice).toBe(notice);
+        expect(text).toContain(notice);
+        expect(mockESearch).not.toHaveBeenCalled();
+        expect(mockESummary).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['tumor 肿瘤', '肿瘤 (tumor)', 'HIV感染'])(
+      'searches %j for the rest, naming the word left out',
+      async (query) => {
+        mockESearch.mockResolvedValue({ idList: ['68009369'], count: 1 });
+        mockESummary.mockResolvedValue(summaryFor(['68009369']));
+        const { structured } = await run({ query });
+
+        expect(mockESearch.mock.calls.map(([params]) => params.term)).toEqual([
+          query,
+          `(${query}[MH]) OR "${query}"[MH]`,
+        ]);
+        expect(structured.results).toHaveLength(1);
+        expect(structured.notice).toMatch(
+          /^MeSH is searched in Latin letters, so `(?:肿瘤|HIV感染)` was not looked up\. These records match the rest of the query\.$/,
+        );
+      },
+    );
+
+    it('says so beside a page-size clamp and the usual advice when the rest matches nothing', async () => {
+      mockESearch.mockResolvedValue({ idList: [], count: 0 });
+      const { structured } = await run({ query: 'tumr 肿瘤', maxResults: 60 });
+      expect(structured.notice).toMatch(
+        /`maxResults`.* so `肿瘤` was not looked up\. No MeSH records matched `tumr 肿瘤`\. Try `pubmed_spell_check`/,
+      );
+    });
+
+    // MeSH spells Greek letters out by name, so such a word is searched and matches nothing.
+    it('searches a word in Greek letters, and asks for its English name when it matches nothing', async () => {
+      mockESearch.mockResolvedValue({ idList: [], count: 0 });
+      const { structured } = await run({ query: 'Ιατρική' });
+      expect(mockESearch).toHaveBeenCalledTimes(2);
+      expect(structured.notice).toBe(
+        'No MeSH records matched `Ιατρική`: MeSH is searched in Latin letters. Look the term up by its English name.',
+      );
+    });
+
+    it('sends the micro sign as the Greek letter mu, which MeSH reads', async () => {
+      mockESearch.mockResolvedValue({ idList: [], count: 0 });
+      await run({ query: '\u00b5-Opioid Receptor' });
+      const terms = mockESearch.mock.calls.map(([params]) => String(params.term));
+      expect(terms).toHaveLength(2);
+      for (const term of terms) {
+        expect(term).toContain('\u03bc-Opioid Receptor');
+        expect(term).not.toContain('\u00b5');
+      }
+    });
+
+    it('looks up a Greek symbol and an accented name with no notice', async () => {
+      mockESearch.mockResolvedValue({ idList: ['68051844'], count: 1 });
+      mockESummary.mockResolvedValue(summaryFor(['68051844']));
+      for (const query of ['α-synuclein', 'Behçet Syndrome']) {
+        expect((await run({ query })).structured).not.toHaveProperty('notice');
+      }
+    });
+  });
+
   it('returns parsed MeSH records', async () => {
     mockESearch.mockResolvedValue({ idList: ['68009369'], count: 1 });
     mockESummary.mockResolvedValue(

@@ -20,8 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type {
   CitedByLoad,
-  CitingList,
-  CitingListCache,
+  createListCache,
   SingleFlight,
 } from '@/mcp-server/tools/definitions/_cited-by.js';
 import type { CallDeadline } from '@/services/call-deadline.js';
@@ -109,12 +108,11 @@ vi.mock('@/services/icite/icite-service.js', () => ({
   getIciteService: () => mockIcite.service ?? { fetchCitedBy: mockIciteCitedBy },
 }));
 /**
- * A fresh list cache and shared-load registries for every test (set in the
+ * A fresh list cache and shared-load registry for every test (set in the
  * file-level `beforeEach` below), so one test's cached list never answers another's.
  */
 const mockCitedBy: {
-  cache?: CitingListCache;
-  filterFlights?: SingleFlight<CitingList>;
+  cache?: ReturnType<typeof createListCache>;
   flights?: SingleFlight<CitedByLoad>;
 } = {};
 vi.mock('@/mcp-server/tools/definitions/_cited-by.js', async (importOriginal) => {
@@ -127,9 +125,6 @@ vi.mock('@/mcp-server/tools/definitions/_cited-by.js', async (importOriginal) =>
     },
     get citedByFlights() {
       return mockCitedBy.flights;
-    },
-    get filterFlights() {
-      return mockCitedBy.filterFlights;
     },
   };
 });
@@ -145,12 +140,11 @@ beforeEach(() => {
   mockIcite.service = undefined;
   mockIciteCitedBy.mockReset();
   mockIciteCitedBy.mockResolvedValue({ kind: 'no_record' });
-  mockCitedBy.cache = new citedBy.CitingListCache(
+  mockCitedBy.cache = citedBy.createListCache(
     citedBy.CITED_BY_CACHE_MAX_BYTES,
     citedBy.CITED_BY_CACHE_TTL_MS,
   );
   mockCitedBy.flights = new citedBy.SingleFlight<CitedByLoad>();
-  mockCitedBy.filterFlights = new citedBy.SingleFlight<CitingList>();
   mockESearch.mockReset();
   mockESearch.mockRejectedValue(new Error('unmocked eSearch'));
 });
@@ -1827,7 +1821,7 @@ describe('findRelatedTool', () => {
       const oaBudgetExceeded = new McpError(
         JsonRpcErrorCode.RateLimited,
         'OpenAlex daily budget exceeded.',
-        { reason: 'openalex_budget_exceeded', retryable: false, retryAfter: '24078' },
+        { reason: 'openalex_budget_exceeded', retryable: false, retryAfter: 24078 },
       );
       const oaAuthFailed = new McpError(
         JsonRpcErrorCode.Unauthorized,
@@ -1990,7 +1984,7 @@ describe('findRelatedTool', () => {
 
     it('names an all-providers-failed attempt by its code when it carries no reason', async () => {
       mockELink.mockRejectedValue(
-        new McpError(JsonRpcErrorCode.RateLimited, 'NCBI 429', { retryAfter: '2' }),
+        new McpError(JsonRpcErrorCode.RateLimited, 'NCBI 429', { retryAfter: 2 }),
       );
       mockOaSimilar.mockRejectedValue(new McpError(JsonRpcErrorCode.Timeout, 'OA timed out'));
 
@@ -5197,6 +5191,12 @@ describe('findRelatedTool query filter (issue #370)', () => {
     const parse = (length: number) =>
       findRelatedTool.input.safeParse({ pmid: '1', query: 'q'.repeat(length) }).success;
     expect([parse(100_000), parse(100_001)]).toEqual([true, false]);
+  });
+
+  it('sends the micro sign as the Greek letter mu, which PubMed reads', async () => {
+    await run({ query: '5 \u00b5g[tiab]' });
+
+    expect(terms()).toEqual(['5 \u03bcg[tiab]']);
   });
 
   it('sends the query without its formatting tags, and filters once for both spellings', async () => {

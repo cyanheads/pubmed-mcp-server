@@ -13,6 +13,7 @@ import {
   NCBI_QUERY_ERRORS,
   NCBI_SERVICE_ERRORS,
   OPENALEX_SERVICE_ERRORS,
+  PMC_FILES_SERVICE_ERRORS,
   QUERY_INPUT_ERRORS,
 } from '@/services/error-contracts.js';
 
@@ -24,6 +25,7 @@ describe('contract provenance', () => {
       ...EUROPEPMC_SERVICE_ERRORS,
       ...OPENALEX_SERVICE_ERRORS,
       ...ICITE_SERVICE_ERRORS,
+      ...PMC_FILES_SERVICE_ERRORS,
     ]) {
       expect((entry as { thrownBy?: string }).thrownBy, entry.reason).toBe('service');
     }
@@ -122,8 +124,9 @@ describe('NCBI_SERVICE_ERRORS', () => {
 
   /**
    * A PMC ID Converter 429 reaches this reason too, and that request never
-   * carries `api_key`, so the key's ceiling is scoped to E-utilities. And
-   * `retryAfter` is the raw `Retry-After` header, which can be an HTTP date.
+   * carries `api_key`, so the key's ceiling is scoped to E-utilities. And a 429
+   * need not name a wait, so the hint says what to do without `retryAfter` too,
+   * which holds whole seconds whichever form the header took.
    */
   it('scopes the ncbi_rate_limited hint so it holds for the ID Converter too', () => {
     const entry = NCBI_SERVICE_ERRORS.find((e) => e.reason === 'ncbi_rate_limited');
@@ -131,8 +134,9 @@ describe('NCBI_SERVICE_ERRORS', () => {
       /E-utilities ceiling from about 3 to about 10 requests per second/,
     );
     expect(entry?.recovery).not.toMatch(/NCBI's ceiling/);
-    expect(entry?.recovery).not.toMatch(/number of seconds in `retryAfter`/);
-    expect(entry?.recovery).toMatch(/HTTP date/);
+    expect(entry?.recovery).toMatch(
+      /^Wait the number of seconds in `retryAfter` when present, otherwise a few seconds/,
+    );
   });
 
   it('describes ncbi_unreachable as every attempt failing, whichever way the loop stopped', () => {
@@ -450,8 +454,9 @@ describe('EUROPEPMC_SERVICE_ERRORS', () => {
     expect(entry?.when).toMatch(/HTTP 429/);
     expect(entry?.when).toMatch(/30-second backoff cap/);
     expect(entry?.when).toMatch(/outlasts the time left/);
-    expect(entry?.recovery).toContain('`retryAfter`');
-    expect(entry?.recovery).toMatch(/HTTP date/);
+    expect(entry?.recovery).toMatch(
+      /^Wait the number of seconds in `retryAfter` when present, otherwise a few seconds/,
+    );
     expect(entry?.recovery).not.toMatch(/brief delay/);
   });
 
@@ -460,5 +465,54 @@ describe('EUROPEPMC_SERVICE_ERRORS', () => {
       const wordCount = entry.recovery.trim().split(/\s+/).length;
       expect(wordCount, `recovery for ${entry.reason}`).toBeGreaterThanOrEqual(5);
     }
+  });
+});
+
+/** The bucket behind pubmed_save_article. (#386) */
+describe('PMC_FILES_SERVICE_ERRORS', () => {
+  const entryFor = (reason: string) => PMC_FILES_SERVICE_ERRORS.find((e) => e.reason === reason);
+
+  it('declares the reasons the service stamps, each worth one retry', () => {
+    expect(
+      PMC_FILES_SERVICE_ERRORS.map(({ reason, code, retryable }) => ({ reason, code, retryable })),
+    ).toEqual([
+      {
+        reason: 'pmc_files_unreachable',
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        retryable: true,
+      },
+      { reason: 'pmc_files_deadline_exceeded', code: JsonRpcErrorCode.Timeout, retryable: true },
+      {
+        reason: 'pmc_files_invalid_response',
+        code: JsonRpcErrorCode.SerializationError,
+        retryable: true,
+      },
+    ]);
+  });
+
+  /** A failed or slow bucket says nothing about whether the article has a PDF. */
+  it('never lets a failure read as an article without a PDF', () => {
+    expect(entryFor('pmc_files_unreachable')?.when).toMatch(
+      /says nothing about whether the article has a PDF/,
+    );
+    expect(entryFor('pmc_files_deadline_exceeded')?.when).toMatch(
+      /a PDF that exists but was still downloading/,
+    );
+  });
+
+  it('says that a retry of a slow download starts over, and what to do when it runs out again', () => {
+    const entry = entryFor('pmc_files_deadline_exceeded');
+    expect(entry?.recovery).toMatch(/^Retry once, which starts over/);
+    expect(entry?.when).toContain('`receivedBytes`');
+  });
+
+  /** A download fails with the PDF's link and a lookup with the page's; the list never has a PDF link. */
+  it('names the link each failure can carry', () => {
+    expect(entryFor('pmc_files_unreachable')?.recovery).toContain('`error.data.pdfUrl`');
+    expect(entryFor('pmc_files_unreachable')?.recovery).toContain('`error.data.pmcUrl`');
+    expect(entryFor('pmc_files_deadline_exceeded')?.recovery).toContain('`error.data.pdfUrl`');
+    expect(entryFor('pmc_files_deadline_exceeded')?.recovery).toContain('`error.data.pmcUrl`');
+    expect(entryFor('pmc_files_invalid_response')?.recovery).toContain('`error.data.pmcUrl`');
+    expect(entryFor('pmc_files_invalid_response')?.recovery).not.toContain('pdfUrl');
   });
 });

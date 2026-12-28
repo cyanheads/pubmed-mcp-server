@@ -83,6 +83,8 @@ const EuropePmcSearchHitSchema = z.looseObject({
    * publisher. Read through {@link epmcPreprintServer}.
    */
   bookOrReportDetails: nullAsAbsent(z.looseObject({ publisher: nullAsAbsent(z.string()) })),
+  /** The NCBI Bookshelf accession (`NBK430873`) of a `hasBook` record. Read through {@link epmcBookshelfUrl}. */
+  bookid: nullAsAbsent(z.string()),
   /** Read through a `typeof` check, so any value passes. */
   citedByCount: nullAsAbsent(z.unknown()),
   /**
@@ -110,6 +112,8 @@ const EuropePmcSearchHitSchema = z.looseObject({
    * not an availability signal on its own — see {@link epmcFullTextId}.
    */
   fullTextIdList: nullAsAbsent(z.looseObject({ fullTextId: nullAsAbsent(z.array(z.string())) })),
+  /** `Y` on an NCBI Bookshelf record, a chapter or a whole book, on both result types; else `N`. */
+  hasBook: nullAsAbsent(z.string()),
   /** `Y` or `N`. */
   isOpenAccess: nullAsAbsent(z.string()),
   /** The journal block of a `core` result, which carries no `journalTitle`. Read through {@link epmcJournal}. */
@@ -147,6 +151,27 @@ export type EuropePmcSearchHit = z.infer<typeof EuropePmcSearchHitSchema>;
  */
 export function epmcFullTextId(hit: EuropePmcSearchHit): string | undefined {
   return hit.isOpenAccess === 'Y' ? hit.fullTextIdList?.fullTextId?.[0] : undefined;
+}
+
+/**
+ * The id to request a hit's `bookXML` under, or `undefined` when the hit is not
+ * an NCBI Bookshelf record Europe PMC marks open access. The id is the record's
+ * own: a PMID, or the `NBK` accession of a record with none. A record that
+ * lists a `fullTextIdList` id keeps to its `fullTextXML`. Outside the
+ * open-access subset the endpoint answers HTTP 500, the same body an outage
+ * draws, so such a record is never requested. (#382)
+ */
+export function epmcBookId(hit: EuropePmcSearchHit): string | undefined {
+  return hit.hasBook === 'Y' && hit.isOpenAccess === 'Y' && !epmcFullTextId(hit)
+    ? hit.id
+    : undefined;
+}
+
+/** The NCBI Bookshelf page of a `hasBook` hit; `undefined` on any other record. (#382) */
+export function epmcBookshelfUrl(hit: EuropePmcSearchHit): string | undefined {
+  return hit.hasBook === 'Y' && hit.bookid
+    ? `https://www.ncbi.nlm.nih.gov/books/${encodeURIComponent(hit.bookid)}/`
+    : undefined;
 }
 
 /**
@@ -373,7 +398,7 @@ export interface EuropePmcRecordRef {
   source: EuropePmcSource;
 }
 
-/** Outcome of a fullTextXML lookup. */
+/** Outcome of a fullTextXML or bookXML lookup. */
 export type EuropePmcFullTextResult =
   | { kind: 'found'; xml: string; epmcId: string; source: string }
   | { kind: 'not-available'; reason: string };

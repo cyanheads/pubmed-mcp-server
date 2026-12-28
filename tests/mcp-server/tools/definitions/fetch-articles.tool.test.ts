@@ -2606,11 +2606,25 @@ describe('fetchArticlesTool idType (issue #243)', () => {
     expect(mockEFetch).not.toHaveBeenCalled();
   });
 
-  it('rejects "PMID", which pubmed_convert_ids rejects too, with the same recovery', async () => {
-    const { error } = await rejectedCall({ idType: 'PMID', pmids: ['42474064'] });
-    expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
-    expect(error.data.recovery?.hint).toContain('idType accepts only "pmid"');
-    expect(error.data.recovery?.hint).toContain('pubmed_convert_ids');
+  it('reads "PMID" as "pmid", the one option it respells', async () => {
+    const respelled = await runToolContract(fetchArticlesTool, {
+      idType: 'PMID',
+      pmids: ['42474064'],
+    } as never);
+    const plain = await runToolContract(fetchArticlesTool, { pmids: ['42474064'] });
+
+    expect(respelled.isError).toBeFalsy();
+    expect(respelled.structuredContent).toStrictEqual(plain.structuredContent);
+    expect(mockEFetch.mock.calls[0]?.[0]).toStrictEqual(mockEFetch.mock.calls[1]?.[0]);
+  });
+
+  it('rejects "PMCID" and "DOI", which respell no option, with the same recovery', async () => {
+    for (const idType of ['PMCID', 'DOI']) {
+      const { error } = await rejectedCall({ idType, pmids: ['42474064'] });
+      expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+      expect(error.data.recovery?.hint).toContain('idType accepts only "pmid"');
+      expect(error.data.recovery?.hint).toContain('pubmed_convert_ids');
+    }
     expect(mockEFetch).not.toHaveBeenCalled();
   });
 

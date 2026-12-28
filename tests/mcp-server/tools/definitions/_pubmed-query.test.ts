@@ -2,8 +2,9 @@
  * @fileoverview Unit tests for how a caller's PubMed query is read and reported
  * on: what the blank-term check reads (#145), which formatting tags leave it
  * before it is sent (#260), which advice a language that matched nothing gets
- * (#363), and how the quoted phrases ESearch lists as not found are sorted
- * (#325, #335), with the linear-time cases.
+ * (#363), what is said of words in letters PubMed does not read (#377), and how the
+ * quoted phrases ESearch lists as not found are sorted (#325, #335), with the
+ * linear-time cases.
  * @module tests/mcp-server/tools/definitions/_pubmed-query.test
  */
 
@@ -62,7 +63,7 @@ describe('queryNotices — a bare phrase that is a language sent (issues #294, #
   ])('advises on %s', (_label, languages, advised) => {
     const { notices, unmatched } = queryNotices(
       { queryTranslation: '"french"[Language]', errorList: { PhraseNotFound: ['en'] } },
-      languages,
+      { ...(languages && { languages }) },
     );
     expect(unmatched).toBe(true);
     expect(notices).toHaveLength(1);
@@ -73,7 +74,7 @@ describe('queryNotices — a bare phrase that is a language sent (issues #294, #
   it('advises on an accented name, quoting it as PubMed reports it', () => {
     const { notices } = queryNotices(
       { queryTranslation: '"french"[Language]', errorList: { PhraseNotFound: ['espanol'] } },
-      ['español', 'french'],
+      { languages: ['español', 'french'] },
     );
     expect(notices).toHaveLength(1);
     expect(notices[0]).toContain('PubMed matched nothing for `espanol`');
@@ -83,10 +84,10 @@ describe('queryNotices — a bare phrase that is a language sent (issues #294, #
 
 describe('queryNotices — a NOT PubMed dropped (issue #370)', () => {
   const ran = (OutputMessage: string[]) =>
-    queryNotices({
-      queryTranslation: '"review"[Publication Type]',
-      warningList: { OutputMessage },
-    });
+    queryNotices(
+      { queryTranslation: '"review"[Publication Type]', warningList: { OutputMessage } },
+      {},
+    );
 
   it.each([
     ['a NOT that opens the query', ['NOT']],
@@ -107,6 +108,217 @@ describe('queryNotices — a NOT PubMed dropped (issue #370)', () => {
   ])('says nothing for %s', (_, messages) => {
     expect(ran(messages)).toEqual({ notices: [], unmatched: false });
   });
+});
+
+/** The first table's reports are what ESearch answers to such a query, translations cut short. 2026-12-28. */
+describe('queryNotices — words in letters PubMed drops (issue #377)', () => {
+  type Report = Parameters<typeof queryNotices>[0];
+  const dropped = (words: string, rest: string) =>
+    `PubMed drops letters that are neither Latin nor Greek, so it did not search for ${words}. ${rest}`;
+  const IN_QUERY =
+    'An operator or field tag beside such a word in `query` can act on something else: write it in Latin letters.';
+  const IN_FILTER = 'A filter value holding such a word was searched for the rest of it.';
+  const CANCER = '"neoplasms"[MeSH Terms] OR "cancer"[All Fields]';
+
+  it.each<[string, string, Report]>([
+    [
+      'a field tag left with nothing',
+      '王伟[au] AND cancer',
+      { queryTranslation: CANCER, errorList: { FieldNotFound: ['au'] } },
+    ],
+    [
+      'a long field tag name',
+      'cancer AND "王伟"[Author - Full]',
+      {
+        queryTranslation: CANCER,
+        errorList: { FieldNotFound: ['Author - Full'] },
+        warningList: { OutputMessage: ['""'] },
+      },
+    ],
+    [
+      'an operator read as a phrase',
+      'cancer AND 王伟[la]',
+      {
+        queryTranslation: 'cancer AND [Language]',
+        errorList: { PhraseNotFound: ['AND'] },
+        warningList: { OutputMessage: ['No items found.'] },
+      },
+    ],
+    [
+      'an operator taken into the next field, which ESearch says nothing about',
+      'cancer AND 王伟[tiab]',
+      { queryTranslation: '"cancer and"[Title/Abstract]' },
+    ],
+    [
+      'a NOT left with nothing after it',
+      'cancer NOT 王伟',
+      { queryTranslation: CANCER, warningList: { OutputMessage: ['NOT'] } },
+    ],
+    [
+      'the whole query',
+      '王伟',
+      { queryTranslation: '', warningList: { OutputMessage: ['No items found.'] } },
+    ],
+  ])('names the word alone for %s', (_label, query, report) => {
+    expect(queryNotices(report, { query })).toEqual({
+      notices: [dropped('`王伟`', IN_QUERY)],
+      unmatched: true,
+    });
+  });
+
+  it('keeps the sentences for a tag PubMed does not know, a missing phrase, and a NOT that excluded nothing', () => {
+    const { notices } = queryNotices(
+      {
+        queryTranslation: 'x',
+        errorList: { FieldNotFound: ['au', 'Aithor'], PhraseNotFound: ['OR', 'zzqxw'] },
+        warningList: { OutputMessage: ['AND', 'NOT'] },
+      },
+      { query: '王伟[au] OR smith[Aithor] OR zzqxw[ti] OR (asthma AND NOT "copd"[mh])' },
+    );
+    expect(notices).toEqual([
+      dropped('`王伟`', IN_QUERY),
+      expect.stringMatching(/^PubMed applies a NOT only between two terms/),
+      expect.stringMatching(/^PubMed did not recognize the field tag\(s\) `Aithor` and/),
+      expect.stringMatching(/^PubMed matched nothing for `zzqxw`, so that clause/),
+    ]);
+  });
+
+  it.each([
+    ['opens the query', 'NOT 王伟 cancer', true],
+    ['follows AND', '王伟 AND NOT cancer', true],
+    ['opens a group', '王伟 OR (NOT cancer)', true],
+    ['lost the word after it', 'cancer NOT 王伟[tiab]', false],
+    ['lost a group', 'cancer AND NOT (王伟 OR 李娜)', false],
+    ['stands before another operator', 'cancer NOT 王伟 AND asthma', false],
+  ])('says a NOT that %s excluded nothing: %#', (_label, query, stated) => {
+    const { notices } = queryNotices(
+      { queryTranslation: CANCER, warningList: { OutputMessage: ['NOT'] } },
+      { query },
+    );
+    expect(notices.some((notice) => notice.includes('applies a NOT only'))).toBe(stated);
+  });
+
+  it('says a filter value was searched for the rest of it, and leaves the empty-result advice', () => {
+    const report = { queryTranslation: 'wang w[Author]' };
+    expect(queryNotices(report, { filters: ['Wang W 王伟', 'Lancet柳叶刀', 'Review'] })).toEqual({
+      notices: [dropped('`王伟`, `Lancet柳叶刀`', IN_FILTER)],
+      unmatched: false,
+    });
+    expect(queryNotices(report, { query: '癌症 王伟', filters: ['Wang W 王伟'] }).notices).toEqual([
+      dropped('`癌症`, `王伟`', `${IN_FILTER} ${IN_QUERY}`),
+    ]);
+  });
+
+  it('points at the translation where the caller gets one and PubMed sent one', () => {
+    const seen = (queryTranslation: string, showsTranslation: boolean) =>
+      queryNotices({ queryTranslation }, { query: '癌症', showsTranslation }).notices.join();
+    expect(seen('[au]', true)).toMatch(/Latin letters\. `queryTranslation` shows what ran\.$/);
+    expect(seen('', true)).toBe(dropped('`癌症`', IN_QUERY));
+    expect(seen('[au]', false)).toBe(dropped('`癌症`', IN_QUERY));
+  });
+
+  it('fences a word holding no backtick of its own beside one that does', () => {
+    const { notices } = queryNotices({ queryTranslation: 'x' }, { query: '`癌症` `x`' });
+    expect(notices).toEqual([dropped('`癌症`', IN_QUERY)]);
+  });
+
+  it.each([
+    'Müller J[au]',
+    'Mu\u0308ller J[au]',
+    'Ｓｍｉｔｈ Ｊ[au]',
+    'Oʼbrien C[au]',
+    'TNF-α',
+    'αβγ T cell',
+  ])('says nothing for %j', (query) => {
+    expect(queryNotices({ queryTranslation: 'x' }, { query, filters: [query] })).toEqual({
+      notices: [],
+      unmatched: false,
+    });
+  });
+});
+
+/** ESearch spells Greek letters out by name and reports a word it did not find that way. */
+describe('queryNotices — words in Greek letters (issue #377)', () => {
+  const NOT_FOUND = (words: string) =>
+    `PubMed spells Greek letters out by name and found nothing that way for ${words}. Write a Greek word in Latin letters.`;
+
+  it('names the word as written, in a query or a filter, instead of its spelled-out letters', () => {
+    const report = {
+      queryTranslation: 'kappa[Author]',
+      errorList: { PhraseNotFound: ['pialphapialphadeltapiomicronupsilonlambdaomicronsigma'] },
+    };
+    const expected = { notices: [NOT_FOUND('`Παπαδόπουλος`')], unmatched: true };
+    expect(queryNotices(report, { query: 'Παπαδόπουλος Κ[au]' })).toEqual(expected);
+    expect(queryNotices(report, { filters: ['Παπαδόπουλος Smith'] })).toEqual(expected);
+  });
+
+  it('keeps the advice for the field of a quoted phrase that holds one', () => {
+    const { notices } = queryNotices(
+      {
+        queryTranslation: '"Lancet iotaalphataurhoiotakappa"[Journal]',
+        warningList: {
+          QuotedPhraseNotFound: ['"Lancet iotaalphataurhoiotakappa"[Journal]'],
+          OutputMessage: ['No items found.'],
+        },
+      },
+      { filters: ['Lancet Ιατρική'] },
+    );
+    expect(notices).toEqual([
+      NOT_FOUND('`Ιατρική`'),
+      expect.stringContaining('A journal matches by its NLM title abbreviation'),
+    ]);
+  });
+
+  it('says nothing of a word PubMed found, beside another it did not', () => {
+    const { notices } = queryNotices(
+      { queryTranslation: 'x', errorList: { PhraseNotFound: ['xixixi', 'zzqxw'] } },
+      { query: 'αβγ ξξξ zzqxw alphabetagamma' },
+    );
+    expect(notices).toEqual([
+      NOT_FOUND('`ξξξ`'),
+      expect.stringMatching(/^PubMed matched nothing for `zzqxw`, so that clause/),
+    ]);
+  });
+});
+
+describe('queryNotices — linear time in the query (issue #377)', () => {
+  const fill = (text: string, n: number) => text.repeat(Math.floor(n / text.length));
+
+  it.each<[string, (n: number) => string]>([
+    ['words PubMed drops', (n) => fill('王伟 ', n)],
+    ['Greek words', (n) => fill('αβγ ', n)],
+    ['NOTs with nothing after them', (n) => fill('NOT ', n)],
+    ['openers', (n) => `王 NOT ${fill('(', n)}`],
+    ['brackets', (n) => `王 ${fill('[a', n)}`],
+    ['one opened bracket', (n) => `王 [${fill('a ', n)}`],
+    ['a long digit run', (n) => `王 ${fill('1', n)}`],
+    ['one long line ending in a break', (n) => `王 ${fill('§1 x', n)}\ny`],
+    ['line breaks throughout', (n) => `王${fill('  \r\n', n)}`],
+  ])(
+    'scales linearly from 5k to 320k characters: %s',
+    (_label, build) => {
+      const run = (query: string) =>
+        queryNotices(
+          {
+            queryTranslation: 'x',
+            errorList: { PhraseNotFound: ['alphabetagamma'] },
+            warningList: { OutputMessage: ['NOT'] },
+          },
+          { query, filters: [query] },
+        );
+      const base = build(5_000);
+      const baselines: number[] = [];
+      let largest = 0;
+      for (let n = 5_000; n <= 320_000; n *= 2) {
+        const query = build(n);
+        baselines.push(cpuMsPerCall(5_000, () => run(base)));
+        largest = cpuMsPerCall(n, () => run(query));
+        expect(largest).toBeLessThan(1_000);
+      }
+      expect(largest / Math.max(...baselines, 0.0005)).toBeLessThan(256);
+    },
+    0,
+  );
 });
 
 describe('withoutFormattingTags — which tags are removed (issue #260)', () => {

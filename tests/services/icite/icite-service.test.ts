@@ -391,17 +391,22 @@ describe('failures and retries', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps RateLimited and the Retry-After value on a 429, with no reason stamped', async () => {
-    stubIciteFetch(
-      () => new Response('slow down', { status: 429, headers: { 'retry-after': '2' } }),
-    );
+  it('waits out the Retry-After of a 429 and keeps it in seconds, with no reason stamped', async () => {
+    const start = Date.now();
+    const starts: number[] = [];
+    stubIciteFetch(() => {
+      starts.push(Date.now() - start);
+      return new Response('slow down', { status: 429, headers: { 'retry-after': '3' } });
+    });
     const error = await settle(makeService(1).fetchRecords(['23456789'], createMockContext()));
 
     expect(error).toMatchObject({
       code: JsonRpcErrorCode.RateLimited,
-      data: { retryAfter: '2', retryAttempts: 2 },
+      data: { retryAfter: 3, retryAttempts: 2 },
     });
     expect((error as McpError).data?.reason).toBeUndefined();
+    // The backoff alone would send the retry after 1 s.
+    expect(starts).toEqual([0, 3_000]);
   });
 
   it('settles a stalled upstream at the total deadline as icite_deadline_exceeded', async () => {

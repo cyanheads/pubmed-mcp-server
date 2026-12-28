@@ -75,12 +75,12 @@ import {
   type CitingList,
   citedByCache,
   citedByFlights,
-  filterFlights,
   type ListFilter,
   mergeCitingLists,
   pmidWindow,
 } from './_cited-by.js';
 import { conceptMeta, EDAM_DATA_RETRIEVAL, SCHEMA_SCHOLARLY_ARTICLE } from './_concepts.js';
+import { greekMu } from './_letters.js';
 import { noticeLines } from './_notices.js';
 import { BLANK_QUERY_MESSAGE, carriesSearchTerm, withoutFormattingTags } from './_pubmed-query.js';
 import { filterByQuery, filteredListKey } from './_related-filter.js';
@@ -608,14 +608,10 @@ async function filterRelated(
     return { pmids, filter: { notices, unfilteredCount } };
   };
   if (complete && (source === 'ncbi' || source === 'icite')) {
-    const list = await filterFlights.run(
+    const list = await citedByCache.getOrLoad(
       cacheKey,
-      async (flightSignal) => {
-        const filtered: CitingList = { source, ...(await run(flightSignal)) };
-        citedByCache.set(cacheKey, filtered);
-        return filtered;
-      },
-      signal,
+      async (loadSignal) => ({ source, ...(await run(loadSignal)) }),
+      { signal },
     );
     return resultFrom(list);
   }
@@ -782,8 +778,8 @@ function retryAdvice(attempts: readonly ProviderAttempt[]): string {
 const MAX_RESULTS_CAP = 500;
 
 /**
- * Longest `query` accepted. ESearch refuses a term over 204,800 bytes, and the largest
- * chunk of PMIDs a filter adds to the query takes up to about 100,000 of them. (#370)
+ * Longest `query` accepted. ESearch refuses a term over 200,000 characters, and the
+ * largest chunk of PMIDs a filter adds to the query takes about 90,000 of them. (#370)
  */
 const FILTER_QUERY_MAX_CHARS = 100_000;
 
@@ -914,7 +910,7 @@ export const findRelatedTool = tool('pubmed_find_related', {
       .string()
       .optional()
       .describe(
-        "Guidance when results are empty, PubMed dropped a NOT from `query`, ignored a field tag in it, or did not find a phrase in it, a fallback provider answered, one of the two cited_by sources (NCBI ELink, NIH iCite) did not answer so the list is the other's alone, offset overshot, a fallback provider could not be reached or was not asked before the call's deadline ran out, upstream rows were excluded for carrying no PubMed PMID, or article metadata could not be fetched. Absent on an NCBI or iCite result page that needs none of these.",
+        "Guidance when results are empty, PubMed did not search words of `query` in letters it drops (any script but Latin and Greek), dropped a NOT from it, ignored a field tag in it, or did not find a phrase in it, a fallback provider answered, one of the two cited_by sources (NCBI ELink, NIH iCite) did not answer so the list is the other's alone, offset overshot, a fallback provider could not be reached or was not asked before the call's deadline ran out, upstream rows were excluded for carrying no PubMed PMID, or article metadata could not be fetched. Absent on an NCBI or iCite result page that needs none of these.",
       ),
     coverageFailures: z
       .array(
@@ -967,7 +963,7 @@ export const findRelatedTool = tool('pubmed_find_related', {
       throw ctx.fail('blank_query', BLANK_QUERY_MESSAGE);
     }
     // The query as sent to PubMed; an empty string applies no filter. (#370)
-    const query = input.query ? withoutFormattingTags(input.query) : undefined;
+    const query = input.query ? greekMu(withoutFormattingTags(input.query)) : undefined;
     const filterKey =
       query === undefined ? undefined : filteredListKey(input.relationship, canonicalPmid, query);
     // A filter reads the whole list before the page is cut, so a fallback is asked for

@@ -4,7 +4,9 @@
  * `TNF-α` as `TNF-alpha`), so whatever compares that report with the caller's
  * text folds both here first. It also reads curly quotes and full-width brackets
  * as query syntax, which {@link asciiSyntax} makes plain before a filter value is
- * parsed. (#376)
+ * parsed. (#376) Letters of any script but Latin and Greek it drops before it
+ * searches; {@link readableText} says which words lose them and what is left.
+ * (#377)
  * @module src/mcp-server/tools/definitions/_letters
  */
 
@@ -114,14 +116,95 @@ export function asciiSyntax(value: string): string {
 }
 
 /**
+ * `text` with the micro sign (U+00B5) as the Greek letter mu it looks the same as.
+ * PubMed and MeSH drop the sign, so `5 µg` would be searched as `5 g`, and read the
+ * letter as `mu`. Linear in `text`.
+ */
+export function greekMu(text: string): string {
+  return text.replaceAll('\u00b5', '\u03bc');
+}
+
+/**
+ * A Greek character PubMed spells as nothing: one that carries its accent (`ί`) or
+ * is a variant form (`ϑ`, the micro sign). It names only the plain letters, `Α` to
+ * `ω`, one followed by a combining accent included.
+ */
+const UNNAMED_GREEK = /(?![\u0391-\u03a9\u03b1-\u03c9])\p{Script=Greek}|\u00b5/gu;
+
+/**
  * `text` as ESearch spells it when it reports a search, in lower case. A
  * character PubMed has no ASCII form for, such as a letter of another script, is
  * dropped, as it is there. Linear in `text`.
  */
 export function pubmedSpelling(text: string): string {
-  return plainLetters(asciiSyntax(text))
+  return plainLetters(asciiSyntax(text).replace(UNNAMED_GREEK, ''))
     .replace(GREEK_LETTER, (letter) => GREEK_LETTERS.get(letter) ?? letter)
     .replace(/[‘’‚‛‹›❛❜′]/g, "'")
     .replace(/[‐‒–—]/g, '-')
     .replace(/\P{ASCII}/gu, '');
+}
+
+/** A word: a run of letters and digits, with the marks and joiners inside it. */
+const WORD = /[\p{L}\p{N}\p{M}\u200c\u200d]+/gu;
+
+/**
+ * A letter or digit PubMed drops, read as a space: one of any script but Latin and
+ * Greek. The letters Unicode shares between scripts, such as the `ʻ` of
+ * `Kamaʻāinana`, are none of them; the Arabic-Indic digits it also shares are.
+ */
+const DROPPED =
+  /(?!\p{Script=Latin}|\p{Script=Greek}|\p{Script=Common}|\p{Script=Inherited})[\p{L}\p{N}]|[\u0660-\u0669]/u;
+
+/** What a word holding a {@link DROPPED} letter loses: all but Latin, Greek, and plain or full-width digits. */
+const LOST = /[^\p{Script=Latin}\p{Script=Greek}0-9\uff10-\uff19]/gu;
+
+/** Whether a {@link WORD} is three or more Greek letters and nothing else: a word, not the symbol of `TNF-α`. */
+const isGreekWord = (word: string) =>
+  /^[\p{Script=Greek}\p{M}]+$/u.test(word) && (word.match(/\p{L}/gu)?.length ?? 0) >= 3;
+
+/** `text` as PubMed reads it. */
+export interface ReadableText {
+  /** Each word that loses a letter, whole (`李J`), once, in order. */
+  dropped: string[];
+  /** The text with those letters as spaces. */
+  left: string;
+}
+
+/**
+ * What PubMed reads of `text`: it drops every letter of a script other than Latin
+ * and Greek before it searches, and searches for what is left. With `noGreekWords`, a
+ * word in Greek letters is dropped too, for text looked up in an index that holds
+ * none. (#377) Linear in `text`.
+ */
+export function readableText(text: string, { noGreekWords = false } = {}): ReadableText {
+  const dropped = new Set<string>();
+  const left = text.replace(WORD, (word) => {
+    const loses = DROPPED.test(word);
+    if (!loses && !(noGreekWords && isGreekWord(word))) return word;
+    dropped.add(word);
+    return loses ? word.replace(LOST, ' ') : ' ';
+  });
+  return { dropped: [...dropped], left };
+}
+
+/** Query syntax that holds no term of its own: a field tag or an operator. */
+const QUERY_SYNTAX = /\[[^[\]]*\]|\b(?:AND|OR|NOT)\b/gi;
+
+/**
+ * Whether what is `left` of a MeSH lookup ({@link readableText}) still holds a term:
+ * more than one letter or digit past its field tags and operators. MeSH searches one
+ * alone in every field, so `B型肝炎` would match 11,701 records as `B`. Linear in
+ * `left`. (#377)
+ */
+export function holdsTerm(left: string): boolean {
+  return (left.replace(QUERY_SYNTAX, ' ').match(/[\p{L}\p{N}]/gu)?.length ?? 0) > 1;
+}
+
+/**
+ * The words of `text` written in Greek letters alone, once each, in order. PubMed
+ * spells one out by the names of its letters ({@link pubmedSpelling}) and finds it
+ * only where a record holds the same letters, as for `αβγ T cell`. Linear in `text`.
+ */
+export function greekWords(text: string): string[] {
+  return [...new Set((text.match(WORD) ?? []).filter(isGreekWord))];
 }

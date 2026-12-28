@@ -232,6 +232,27 @@ describe('filterByQuery past 9,999 matches', () => {
   });
 });
 
+describe('filterByQuery with a word PubMed does not read (issue #377)', () => {
+  // ESearch searches the operator as an author here, and reports nothing amiss. 2026-12-28.
+  it('names the word, which ESearch’s own report does not', async () => {
+    mockESearch.mockResolvedValue(
+      answer([], { queryTranslation: '"review"[Publication Type] AND AND[Author]' }),
+    );
+
+    const { notices, pmids } = await filterByQuery(
+      newestFirst(3),
+      'review[pt] AND 王伟[au]',
+      options(),
+    );
+
+    expect(pmids).toHaveLength(0);
+    // This tool returns no `queryTranslation`, so the sentence points at none.
+    expect(notices).toEqual([
+      'PubMed drops letters that are neither Latin nor Greek, so it did not search for `王伟`. An operator or field tag beside such a word in `query` can act on something else: write it in Latin letters.',
+    ]);
+  });
+});
+
 describe('filteredListKey', () => {
   it('tells apart lists that differ in relationship, source, or query alone', () => {
     const keys = [

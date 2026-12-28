@@ -2,11 +2,11 @@
  * @fileoverview Low-level HTTP client for Europe PMC's REST API. Builds URLs and
  * the source-filtered search query (`buildSearchQuery`, shared with the service
  * so it can report the query it sent), injects the optional contact email, and
- * exposes single-attempt search, fullTextXML, and citation-link calls. A search
+ * exposes single-attempt search, fullTextXML, bookXML, and citation-link calls. A search
  * goes out as a GET, or as a form POST to `/searchPOST` once its parameters
  * outgrow a URL. Classifies each endpoint's HTTP failures — a failed search as
  * `europepmc_unreachable`, a search too long to accept as
- * `europepmc_invalid_input`, a fullTextXML 404 as `not-available` — while retry
+ * `europepmc_invalid_input`, a fullTextXML or bookXML 404 as `not-available` — while retry
  * logic lives in `EuropePmcService`.
  * @module src/services/europe-pmc/api-client
  */
@@ -48,7 +48,7 @@ export interface EuropePmcApiClientConfig {
 }
 
 /**
- * Outcome of a fullTextXML fetch attempt. Wraps the typed contract so service
+ * Outcome of a fullTextXML or bookXML fetch attempt. Wraps the typed contract so service
  * callers don't need to inspect raw `Response` objects.
  */
 export type EuropePmcFullTextFetchResult =
@@ -61,7 +61,7 @@ export type EuropePmcFullTextFetchResult =
  * status-mapped `McpError` for any non-2xx rather than returning the failing
  * `Response`, so a `!response.ok` check after the call can never run. A status
  * that needs graceful handling is converted in the catch block by inspecting
- * `error.code` or `error.data.status` — see `fullTextXml`'s 404 →
+ * `error.code` or `error.data.status` — see `fetchRecordXml`'s 404 →
  * `not-available` and `search`'s 413 or 414 → `europepmc_invalid_input`. (#90, #321)
  */
 export class EuropePmcApiClient {
@@ -176,9 +176,46 @@ export class EuropePmcApiClient {
    * converted in the catch block. Every other failure keeps throwing. (#90, #267)
    */
   async fullTextXml(epmcId: string, signal?: AbortSignal): Promise<EuropePmcFullTextFetchResult> {
-    const url = `${EUROPEPMC_API_BASE}/${encodeURIComponent(epmcId)}/fullTextXML`;
+    const xml = await this.fetchRecordXml('fullTextXML', epmcId, signal);
+    if (xml === undefined) {
+      return { kind: 'not-available', reason: 'EPMC has no fullTextXML for this record' };
+    }
+    if (!xml.trim()) {
+      logger.debug(
+        'Europe PMC returned an empty fullTextXML body.',
+        requestContextService.createRequestContext({
+          operation: 'EuropePmcFullTextXmlEmpty',
+          additionalContext: { epmcId },
+        }),
+      );
+      return { kind: 'not-available', reason: 'EPMC returned an empty fullTextXML body' };
+    }
+    return { kind: 'found', xml };
+  }
+
+  /**
+   * Fetch the BITS XML of an NCBI Bookshelf record under the id `epmcBookId()`
+   * returns. Europe PMC answers a record it holds no text for with HTTP 200 and
+   * a short refusal, so any 200 body is `found`, an empty one included: the
+   * caller's parse tells a chapter from the refusal and fails on the rest. A 404
+   * is `{ kind: 'not-available' }`, as for {@link fullTextXml}. (#382)
+   */
+  async bookXml(id: string, signal?: AbortSignal): Promise<EuropePmcFullTextFetchResult> {
+    const xml = await this.fetchRecordXml('bookXML', id, signal);
+    return xml === undefined
+      ? { kind: 'not-available', reason: 'EPMC has no bookXML for this record' }
+      : { kind: 'found', xml };
+  }
+
+  /** GET one record's XML from `endpoint`: the body as sent, or `undefined` for a 404. */
+  private async fetchRecordXml(
+    endpoint: 'bookXML' | 'fullTextXML',
+    epmcId: string,
+    signal?: AbortSignal,
+  ): Promise<string | undefined> {
+    const url = `${EUROPEPMC_API_BASE}/${encodeURIComponent(epmcId)}/${endpoint}`;
     const ctx = requestContextService.createRequestContext({
-      operation: 'EuropePmcFullTextXml',
+      operation: endpoint === 'bookXML' ? 'EuropePmcBookXml' : 'EuropePmcFullTextXml',
       additionalContext: { epmcId },
     });
 
@@ -194,31 +231,18 @@ export class EuropePmcApiClient {
       });
     } catch (error: unknown) {
       if (error instanceof McpError) {
-        if (error.code === JsonRpcErrorCode.NotFound) {
-          return { kind: 'not-available', reason: 'EPMC has no fullTextXML for this record' };
-        }
+        if (error.code === JsonRpcErrorCode.NotFound) return;
         throw error;
       }
       const msg = error instanceof Error ? error.message : String(error);
       throw serviceUnavailable(
-        `Europe PMC fullTextXML request failed: ${msg}`,
+        `Europe PMC ${endpoint} request failed: ${msg}`,
         { reason: 'europepmc_unreachable', epmcId },
         { cause: error },
       );
     }
 
-    const xml = await readBody(response.text());
-    if (!xml.trim()) {
-      logger.debug(
-        'Europe PMC returned an empty fullTextXML body.',
-        requestContextService.createRequestContext({
-          operation: 'EuropePmcFullTextXmlEmpty',
-          additionalContext: { epmcId },
-        }),
-      );
-      return { kind: 'not-available', reason: 'EPMC returned an empty fullTextXML body' };
-    }
-    return { kind: 'found', xml };
+    return readBody(response.text());
   }
 
   /**

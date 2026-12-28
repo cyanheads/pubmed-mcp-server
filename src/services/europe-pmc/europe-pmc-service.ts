@@ -2,8 +2,9 @@
  * @fileoverview Europe PMC service. Wraps the EPMC REST API with rate-limiting,
  * retries, and JATS XML parsing. `search()` covers keyword discovery across the
  * EPMC corpus (MED/PMC/PPR/PAT/AGR), `fetchRecords()` resolves specific records
- * by `source` + EPMC id, `fullTextXml()` fetches a record's full-text JATS, and
- * `citations()` / `references()` walk EPMC's link graph. The XML parser is built
+ * by `source` + EPMC id, `fullTextXml()` fetches a record's full-text JATS and
+ * `bookXml()` an NCBI Bookshelf record's BITS, and `citations()` /
+ * `references()` walk EPMC's link graph. The XML parser is built
  * from the same `ORDERED_XML_PARSER_OPTIONS` NCBI's ordered parser uses, so
  * `parsePmcArticle` consumes the result without modification.
  *
@@ -61,7 +62,11 @@ import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { getServerConfig } from '@/config/server-config.js';
 import { type CallDeadline, upstreamBound } from '@/services/call-deadline.js';
 import { ORDERED_XML_PARSER_OPTIONS } from '@/services/ncbi/parsing/ordered-xml-parser-options.js';
-import type { JatsNode, JatsNodeList } from '@/services/ncbi/parsing/pmc-xml-helpers.js';
+import {
+  type JatsNode,
+  type JatsNodeList,
+  tagNameOf,
+} from '@/services/ncbi/parsing/pmc-xml-helpers.js';
 import { stripInvisibleFormatChars } from '@/services/ncbi/parsing/text-helpers.js';
 import { ensureArray } from '@/services/ncbi/parsing/xml-helpers.js';
 import { buildSearchQuery, EuropePmcApiClient } from './api-client.js';
@@ -645,6 +650,30 @@ export class EuropePmcService {
   }
 
   /**
+   * Fetch the BITS XML of an NCBI Bookshelf record under the id `epmcBookId()`
+   * returns for its search hit, for {@link parseBookXml} to read. `not-available`
+   * is a 404 alone: Europe PMC refuses a record it holds no text for inside an
+   * HTTP 200 body. An HTTP 500 on an open-access record is an outage, retried
+   * like any other. (#382)
+   */
+  async bookXml(
+    id: string,
+    source: string,
+    signal?: AbortSignal,
+    deadline?: CallDeadline,
+  ): Promise<EuropePmcFullTextResult> {
+    const outcome = await this.runPaced(
+      `bookXml(${id})`,
+      signal,
+      deadline,
+      (_attempt, loopSignal) => this.client.bookXml(id, loopSignal),
+    );
+    return outcome.kind === 'found'
+      ? { kind: 'found', xml: outcome.xml, epmcId: id, source }
+      : outcome;
+  }
+
+  /**
    * Fetch articles that cite the given PubMed article from Europe PMC.
    * Endpoint: GET /MED/{pmid}/citations?page=N&pageSize=N&format=json
    * Returns only records with a PMID; the rest are dropped and counted in
@@ -790,6 +819,29 @@ export class EuropePmcService {
    * on the PMC EFetch tier. (#224)
    */
   parseFullTextXml(xml: string): JatsNode | undefined {
+    return this.parseOrderedXml(xml, 'fullTextXML').find((n) => 'article' in n);
+  }
+
+  /**
+   * Parse a bookXML body into the node `parseBookChapter` reads: a
+   * `<book-part-wrapper>`, or in the older book DTD a bare `<book-part>`.
+   * `undefined` is Europe PMC's own refusal, the `fullTextXMLBean` it sends
+   * under HTTP 200 for a record it holds no text for. Any other body — not XML,
+   * cut off, empty, or a web page — throws `SerializationError`, since it says
+   * nothing about the record. (#382)
+   */
+  parseBookXml(xml: string): JatsNode | undefined {
+    const nodes = this.parseOrderedXml(xml, 'bookXML');
+    const book = nodes.find((n) => 'book-part-wrapper' in n || 'book-part' in n);
+    if (book || nodes.some((n) => tagNameOf(n)?.endsWith('fullTextXMLBean'))) return book;
+    throw serializationError('Europe PMC answered bookXML with neither a book nor a refusal.', {
+      reason: 'europepmc_invalid_response',
+      responseSnippet: xml.substring(0, 200),
+    });
+  }
+
+  /** Validate and parse a body of `endpoint`'s into its ordered top-level nodes. */
+  private parseOrderedXml(xml: string, endpoint: 'bookXML' | 'fullTextXML'): JatsNodeList {
     const validationResult = XMLValidator.validate(xml.replace(/<!DOCTYPE[^>]*>/gi, ''));
     if (validationResult !== true) {
       throw serializationError('Received invalid XML from Europe PMC.', {
@@ -804,7 +856,7 @@ export class EuropePmcService {
     } catch (error: unknown) {
       const parserError = error instanceof Error ? error.message : String(error);
       throw serializationError(
-        `Failed to parse Europe PMC fullTextXML response: ${parserError}`,
+        `Failed to parse Europe PMC ${endpoint} response: ${parserError}`,
         {
           reason: 'europepmc_invalid_response',
           parserError,
@@ -814,9 +866,7 @@ export class EuropePmcService {
       );
     }
 
-    if (!Array.isArray(parsed)) return;
-    const nodes = parsed as JatsNodeList;
-    return nodes.find((n) => 'article' in n);
+    return Array.isArray(parsed) ? (parsed as JatsNodeList) : [];
   }
 
   /**

@@ -413,38 +413,45 @@ describe('pubmed_convert_ids throttled by the ID Converter', () => {
   /**
    * The ID Converter request carries no `api_key`, so the hint may only claim the
    * key raises the E-utilities ceiling. A Retry-After past the backoff cap stops
-   * the loop on this one 429, which keeps the header as NCBI sent it: an HTTP date.
-   * The service restamps that 429 with its reason, and the converter's error page
-   * still stays off the envelope.
+   * the loop on this one 429, whose HTTP date reaches the caller as the seconds
+   * until it. The service restamps that 429 with its reason, and the converter's
+   * error page still stays off the envelope.
    */
   it('reports ncbi_rate_limited with a hint that holds for this endpoint', async () => {
-    const retryAfter = new Date(Date.now() + 120_000).toUTCString();
+    // A whole second, as an HTTP date holds no less, and not before the queue's last start.
+    const now = Math.ceil(Date.now() / 1000) * 1000;
     const sentinel = 'idconv-throttle-page-sentinel';
     fetchSpy.mockImplementationOnce(() =>
       Promise.resolve(
         new Response(`<html>${sentinel}</html>`, {
           status: 429,
-          headers: { 'retry-after': retryAfter },
+          headers: { 'retry-after': new Date(now + 120_000).toUTCString() },
         }),
       ),
     );
 
-    const result = await runToolContract(convertIdsTool, { ids: ['23193287'], idType: 'pmid' });
+    vi.useFakeTimers({ toFake: ['Date'], now });
+    let result: Awaited<ReturnType<typeof runToolContract>>;
+    try {
+      result = await runToolContract(convertIdsTool, { ids: ['23193287'], idType: 'pmid' });
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(result.isError).toBe(true);
     const { error } = result.structuredContent as {
       error: {
         code: number;
-        data: { reason: string; retryAfter: string; recovery: { hint: string } };
+        data: { reason: string; retryAfter: number; recovery: { hint: string } };
       };
     };
     expect(error.code).toBe(JsonRpcErrorCode.RateLimited);
-    expect(error.data).toMatchObject({ reason: 'ncbi_rate_limited', retryAfter });
+    expect(error.data).toMatchObject({ reason: 'ncbi_rate_limited', retryAfter: 120 });
     const { hint } = error.data.recovery;
     expect(hint).toContain('NCBI_API_KEY');
     expect(hint).toContain('E-utilities ceiling');
-    expect(hint).toContain('HTTP date');
-    expect(hint).not.toMatch(/NCBI's ceiling|number of seconds in `retryAfter`/);
+    expect(hint).toContain('number of seconds in `retryAfter`');
+    expect(hint).not.toMatch(/NCBI's ceiling/);
 
     const text = readCommonMark(
       textBlocks(result.content)
@@ -453,6 +460,7 @@ describe('pubmed_convert_ids throttled by the ID Converter', () => {
     );
     expect(text).toContain(`Recovery: ${hint}`);
     expect(text).toContain('reason ncbi_rate_limited');
+    expect(text).toContain('retry after 120 s');
     expect(error.data).not.toHaveProperty('body');
     expect(JSON.stringify(result)).not.toContain(sentinel);
     expect(converterRequests()).toHaveLength(1);

@@ -89,7 +89,7 @@ function classifyHttpError(error: McpError): McpError {
         {
           reason: 'openalex_budget_exceeded',
           retryable: false,
-          ...(retryAfter !== undefined && retryAfter !== '' && { retryAfter }),
+          ...(retryAfter !== undefined && { retryAfter }),
         },
         { cause: error },
       );

@@ -152,15 +152,21 @@ describe('NCBI 429 cooldown gate (issue #157)', () => {
     expect(starts).toEqual([0, 1000, 1050]);
   });
 
-  it('waits the Retry-After window NCBI names when it is longer than the cooldown', async () => {
-    stubFetch([{ status: 429, retryAfter: '3' }, { status: 200 }]);
-    const service = await buildService({ delayMs: 50, deadlineMs: 60_000, maxRetries: 0 });
+  it.each([
+    ['a count of seconds', '3'],
+    ['an HTTP date', new Date(T0 + 3000).toUTCString()],
+  ])(
+    'waits a Retry-After window longer than the cooldown, sent as %s',
+    async (_form, retryAfter) => {
+      stubFetch([{ status: 429, retryAfter }, { status: 200 }]);
+      const service = await buildService({ delayMs: 50, deadlineMs: 60_000, maxRetries: 0 });
 
-    await driveUntilSettled(track(search(service, 'a')));
-    await driveUntilSettled(track(search(service, 'b')));
+      await driveUntilSettled(track(search(service, 'a')));
+      await driveUntilSettled(track(search(service, 'b')));
 
-    expect(starts).toEqual([0, 3000]);
-  });
+      expect(starts).toEqual([0, 3000]);
+    },
+  );
 
   it('caps an oversized Retry-After at the cooldown ceiling', async () => {
     stubFetch([{ status: 429, retryAfter: '120' }, { status: 200 }]);
@@ -265,7 +271,7 @@ describe('a throttled retry loop that stops before its deadline fires', () => {
       error: {
         code: JsonRpcErrorCode.RateLimited,
         message: 'NCBI returned HTTP 429.',
-        data: { reason: 'ncbi_rate_limited', status: 429, retryAfter: '3', endpoint: 'esearch' },
+        data: { reason: 'ncbi_rate_limited', status: 429, retryAfter: 3, endpoint: 'esearch' },
       },
     });
     expect((outcome as { error: McpError }).error.data).not.toHaveProperty('attempts');
@@ -310,7 +316,7 @@ describe('a throttled retry loop that stops before its deadline fires', () => {
       error: {
         code: JsonRpcErrorCode.RateLimited,
         message: 'NCBI returned HTTP 429. (failed after 2 attempts)',
-        data: { reason: 'ncbi_rate_limited', endpoint: 'esearch', attempts: 2, retryAfter: '1' },
+        data: { reason: 'ncbi_rate_limited', endpoint: 'esearch', attempts: 2, retryAfter: 1 },
       },
     });
     expect(starts).toEqual([0, 1000]);

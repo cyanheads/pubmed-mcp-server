@@ -1,9 +1,9 @@
 /**
  * @fileoverview How a caller's PubMed query is read, sent, and reported on:
  * whether it carries a search term, the text ESearch receives, and the notice
- * sentences for what PubMed did with it — a NOT it dropped, field tags it
- * ignored, phrases it matched nothing for, and quoted phrases it searched as
- * words. Shared by `pubmed_search_articles` and `pubmed_find_related`.
+ * sentences for what PubMed did with it — words it cannot read, a NOT it dropped,
+ * field tags it ignored, phrases it matched nothing for, and quoted phrases it
+ * searched as words. Shared by `pubmed_search_articles` and `pubmed_find_related`.
  * @module src/mcp-server/tools/definitions/_pubmed-query
  */
 
@@ -17,7 +17,7 @@ import {
 } from '@/services/ncbi/field-tags.js';
 import { decodeHtmlEntities } from '@/services/ncbi/parsing/text-helpers.js';
 import type { ESearchResult } from '@/services/ncbi/types.js';
-import { pubmedSpelling } from './_letters.js';
+import { greekWords, pubmedSpelling, readableText } from './_letters.js';
 import { markdownCodeSpan } from './_text.js';
 import { hasVisibleText } from './_visible-text.js';
 
@@ -113,7 +113,7 @@ export async function carriesSearchTerm(query: string): Promise<boolean> {
  * Renders a diagnostic list as comma-separated code spans, each fenced past any
  * backtick run in its clause so it reads back whole. (#263)
  */
-export function quoteClauses(clauses: string[]): string {
+export function quoteClauses(clauses: readonly string[]): string {
   return clauses.map(markdownCodeSpan).join(', ');
 }
 
@@ -469,25 +469,100 @@ export function droppedNegation({ warningList }: Pick<ESearchResult, 'warningLis
 const DROPPED_NEGATION_NOTICE =
   'PubMed applies a NOT only between two terms, so it dropped one from this search: what follows `AND NOT`, `OR NOT`, or a NOT that opens the query was searched for, not excluded. Write an exclusion as `a NOT b`, or `all[sb] NOT b` when nothing comes before it.';
 
+/** An operator PubMed reads, as a word of its own. */
+const OPERATOR = /^(?:AND|OR|NOT)$/i;
+
 /**
- * The notice sentences for what PubMed did with the query it ran, in this
- * order: a NOT it dropped, field tags it did not recognize, clauses it matched
- * nothing for, quoted phrases it searched as words, and quoted phrases whose
- * handling was not determined. `unmatched` is true when a clause matched nothing, which
- * explains an empty result better than general advice does. `languages` holds each
- * name in the search's `language` filter, which ESearch reports one by one. (#363)
+ * Whether `text` holds a NOT that PubMed drops while searching for what follows it:
+ * one with a word after it and only an operator, a parenthesis, or nothing before it.
+ * Read once the words PubMed cannot read are out of a query, since a NOT that lost
+ * its word is reported dropped as well (`cancer NOT 癌症`). Linear in `text`.
+ */
+function negatesNothing(text: string): boolean {
+  let opens = true;
+  let negated = false;
+  for (const [token] of text.replace(/\[[^[\]]*\]/g, ' ').matchAll(/[\p{L}\p{N}]+|\(/gu)) {
+    if (token === '(') {
+      opens = true;
+    } else if (OPERATOR.test(token)) {
+      negated = opens && token.toUpperCase() === 'NOT';
+      opens = true;
+    } else {
+      if (negated) return true;
+      opens = false;
+    }
+  }
+  return false;
+}
+
+/** The sentences for the words PubMed cannot read in the caller's query and in its filters. (#377) */
+function droppedWordsNotice(inQuery: readonly string[], inFilters: readonly string[]): string {
+  const words = [...new Set([...inQuery, ...inFilters])];
+  return [
+    `PubMed drops letters that are neither Latin nor Greek, so it did not search for ${quoteClauses(words)}.`,
+    ...(inFilters.length > 0
+      ? ['A filter value holding such a word was searched for the rest of it.']
+      : []),
+    ...(inQuery.length > 0
+      ? [
+          'An operator or field tag beside such a word in `query` can act on something else: write it in Latin letters.',
+        ]
+      : []),
+  ].join(' ');
+}
+
+/** What was sent to PubMed, for {@link queryNotices} to read beside ESearch's report. */
+export interface SearchedText {
+  /** Each filter value sent beside the query. */
+  filters?: readonly string[];
+  /** Each name in the `language` filter, which ESearch reports one by one. (#363) */
+  languages?: readonly string[];
+  /** The caller's query; none for a search on filters alone. */
+  query?: string | undefined;
+  /** Whether the caller gets ESearch's translation too, as `queryTranslation`. */
+  showsTranslation?: boolean;
+}
+
+/**
+ * The notice sentences for what PubMed did with the search it ran, in this order:
+ * words it cannot read, a NOT it dropped, field tags it did not recognize, words in
+ * Greek letters it found nothing for, clauses it matched nothing for, quoted phrases
+ * it searched as words, and quoted phrases whose handling was not determined.
+ *
+ * A word PubMed cannot read leaves its field tag and operators behind, which ESearch
+ * then reports as an unknown tag or a phrase it did not find. With such a word in the
+ * search, a real field tag and a bare operator are left out of those sentences: the
+ * first one explains them. (#377)
+ *
+ * `unmatched` is true when a clause matched nothing or a word of the query was not
+ * searched, which explains an empty result better than general advice does.
  */
 export function queryNotices(
   result: Pick<ESearchResult, 'errorList' | 'queryTranslation' | 'warningList'>,
-  languages: readonly string[] = [],
+  { filters = [], languages = [], query = '', showsTranslation = false }: SearchedText,
 ): { notices: string[]; unmatched: boolean } {
   const { errorList, queryTranslation, warningList } = result;
-  const notices: string[] = droppedNegation(result) ? [DROPPED_NEGATION_NOTICE] : [];
+  const { dropped, left } = readableText(query);
+  const droppedInFilters = filters.flatMap((value) => readableText(value).dropped);
+  const anyDropped = dropped.length > 0 || droppedInFilters.length > 0;
+
+  const notices: string[] = [];
+  if (anyDropped) {
+    const sentence = droppedWordsNotice(dropped, droppedInFilters);
+    notices.push(
+      showsTranslation && queryTranslation
+        ? `${sentence} \`queryTranslation\` shows what ran.`
+        : sentence,
+    );
+  }
+  if (droppedNegation(result) && (dropped.length === 0 || negatesNothing(left))) {
+    notices.push(DROPPED_NEGATION_NOTICE);
+  }
 
   const ignoredFields = [
     ...(errorList?.FieldNotFound ?? []),
     ...(warningList?.FieldNotFound ?? []),
-  ];
+  ].filter((tag) => !(anyDropped && fieldTagKind(tag)));
   if (ignoredFields.length > 0) {
     notices.push(
       `PubMed did not recognize the field tag(s) ${quoteClauses(ignoredFields)} and searched those terms as free text, so these results are not restricted by that field. Correct the tag or drop it.`,
@@ -507,10 +582,31 @@ export function queryNotices(
     ...(errorList?.PhraseNotFound ?? []),
     ...(warningList?.PhraseNotFound ?? []),
     ...matchedNothing,
-  ];
-  notices.push(...unmatchedClauseNotices(unmatchedPhrases, languages));
+  ].filter((phrase) => !(anyDropped && OPERATOR.test(phrase)));
+
+  // ESearch reports a Greek word as the names of its letters, which the caller never
+  // wrote, so it is named as written. A quoted phrase holding one keeps its own
+  // sentence as well, for its field's advice.
+  const reported = new Set(
+    unmatchedPhrases.flatMap((phrase) => phrase.toLowerCase().split(/[^a-z]+/)),
+  );
+  const unmatchedGreek = greekWords([query, ...filters].join(' ')).filter((word) =>
+    reported.has(pubmedSpelling(word)),
+  );
+  if (unmatchedGreek.length > 0) {
+    notices.push(
+      `PubMed spells Greek letters out by name and found nothing that way for ${quoteClauses(unmatchedGreek)}. Write a Greek word in Latin letters.`,
+    );
+  }
+  const greekSpellings = new Set(unmatchedGreek.map(pubmedSpelling));
+  notices.push(
+    ...unmatchedClauseNotices(
+      unmatchedPhrases.filter((phrase) => !greekSpellings.has(phrase.toLowerCase())),
+      languages,
+    ),
+  );
   if (searchedAsWords.length > 0) notices.push(searchedAsWordsNotice(searchedAsWords));
   if (undetermined) notices.push(undeterminedPhrasesNotice(undetermined));
 
-  return { notices, unmatched: unmatchedPhrases.length > 0 };
+  return { notices, unmatched: unmatchedPhrases.length > 0 || dropped.length > 0 };
 }

@@ -10,11 +10,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  CACHE_ENTRY_OVERHEAD_BYTES,
   CITED_BY_CACHE_MAX_BYTES,
   CITED_BY_CACHE_TTL_MS,
   type CitingList,
-  CitingListCache,
+  createListCache,
   mergeCitingLists,
   pmidWindow,
   SingleFlight,
@@ -84,10 +83,13 @@ describe('pmidWindow', () => {
   });
 });
 
-describe('CitingListCache', () => {
+describe('createListCache', () => {
   afterEach(() => {
     vi.useRealTimers();
   });
+
+  /** What an entry counts beside its PMIDs and its text, the cache's own share included. */
+  const CACHE_ENTRY_OVERHEAD_BYTES = 512;
 
   /** A list of `count` PMIDs: `count * 4` bytes, plus the entry overhead. */
   const listOf = (count: number, source: CitingList['source'] = 'icite'): CitingList => ({
@@ -98,7 +100,7 @@ describe('CitingListCache', () => {
   const entryBytes = (count: number) => count * 4 + CACHE_ENTRY_OVERHEAD_BYTES + 2;
 
   it('returns the list cached for a PMID, and nothing for one never cached', () => {
-    const cache = new CitingListCache(1_000_000, 60_000);
+    const cache = createListCache(1_000_000, 60_000);
     const list = listOf(3, 'ncbi');
     cache.set('14907713', list);
     expect(cache.get('14907713')).toBe(list);
@@ -107,7 +109,7 @@ describe('CitingListCache', () => {
 
   it('serves a list until it expires, then drops it', () => {
     vi.useFakeTimers({ toFake: ['Date'], now: 0 });
-    const cache = new CitingListCache(1_000_000, 60_000);
+    const cache = createListCache(1_000_000, 60_000);
     cache.set('1', listOf(3));
     vi.setSystemTime(59_999);
     expect(cache.get('1')).toBeDefined();
@@ -117,7 +119,7 @@ describe('CitingListCache', () => {
 
   it('frees an expired list’s bytes for the lists after it', () => {
     vi.useFakeTimers({ toFake: ['Date'], now: 0 });
-    const cache = new CitingListCache(entryBytes(100) * 2, 60_000);
+    const cache = createListCache(entryBytes(100) * 2, 60_000);
     cache.set('1', listOf(100));
     vi.setSystemTime(30_000);
     cache.set('2', listOf(100));
@@ -130,7 +132,7 @@ describe('CitingListCache', () => {
   });
 
   it('evicts the least recently used list when a new one would pass the byte bound', () => {
-    const cache = new CitingListCache(entryBytes(100) * 2, 60_000);
+    const cache = createListCache(entryBytes(100) * 2, 60_000);
     cache.set('1', listOf(100));
     cache.set('2', listOf(100));
     cache.set('3', listOf(100));
@@ -140,7 +142,7 @@ describe('CitingListCache', () => {
   });
 
   it('counts a read as a use, so the list read last outlives one read before it', () => {
-    const cache = new CitingListCache(entryBytes(100) * 2, 60_000);
+    const cache = createListCache(entryBytes(100) * 2, 60_000);
     cache.set('1', listOf(100));
     cache.set('2', listOf(100));
     cache.get('1');
@@ -150,7 +152,7 @@ describe('CitingListCache', () => {
   });
 
   it('evicts as many lists as a large one needs', () => {
-    const cache = new CitingListCache(entryBytes(100) * 3, 60_000);
+    const cache = createListCache(entryBytes(100) * 3, 60_000);
     for (const pmid of ['1', '2', '3']) cache.set(pmid, listOf(100));
     cache.set('4', listOf(250));
     expect(['1', '2', '3'].map((pmid) => cache.get(pmid) !== undefined)).toEqual([
@@ -162,7 +164,7 @@ describe('CitingListCache', () => {
   });
 
   it('serves no list larger than the whole bound from the cache, and evicts nothing for it', () => {
-    const cache = new CitingListCache(entryBytes(100), 60_000);
+    const cache = createListCache(entryBytes(100), 60_000);
     cache.set('1', listOf(100));
     cache.set('2', listOf(101));
     expect(cache.get('2')).toBeUndefined();
@@ -170,20 +172,20 @@ describe('CitingListCache', () => {
   });
 
   it('caches a list exactly the size of the bound', () => {
-    const cache = new CitingListCache(entryBytes(100), 60_000);
+    const cache = createListCache(entryBytes(100), 60_000);
     cache.set('1', listOf(100));
     expect(cache.get('1')).toBeDefined();
   });
 
   it('counts the entry overhead, so lists of no citers still fill the bound', () => {
-    const cache = new CitingListCache(CACHE_ENTRY_OVERHEAD_BYTES * 2, 60_000);
+    const cache = createListCache(CACHE_ENTRY_OVERHEAD_BYTES * 2, 60_000);
     for (const pmid of ['1', '2', '3']) cache.set(pmid, listOf(0));
     expect(cache.get('1')).toBeUndefined();
     expect(cache.get('3')).toBeDefined();
   });
 
   it('counts a replaced list once, not beside the list it replaced', () => {
-    const cache = new CitingListCache(entryBytes(100) * 2, 60_000);
+    const cache = createListCache(entryBytes(100) * 2, 60_000);
     cache.set('1', listOf(100));
     cache.set('1', listOf(100, 'ncbi'));
     cache.set('2', listOf(100));
@@ -205,10 +207,10 @@ describe('CitingListCache', () => {
     };
     const { key, list } = filtered(10_000);
     // 10,000 characters at two bytes each, whichever string holds them.
-    const roomy = new CitingListCache(CACHE_ENTRY_OVERHEAD_BYTES + 20_002, 60_000);
+    const roomy = createListCache(CACHE_ENTRY_OVERHEAD_BYTES + 20_002, 60_000);
     roomy.set(key, list);
     expect(roomy.get(key)).toBe(list);
-    const tight = new CitingListCache(CACHE_ENTRY_OVERHEAD_BYTES + 19_999, 60_000);
+    const tight = createListCache(CACHE_ENTRY_OVERHEAD_BYTES + 19_999, 60_000);
     tight.set(key, list);
     expect(tight.get(key)).toBeUndefined();
   });

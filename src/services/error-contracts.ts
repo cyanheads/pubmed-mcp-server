@@ -1,7 +1,7 @@
 /**
  * @fileoverview Canonical error contracts: the failure modes the NCBI, Europe
- * PMC, OpenAlex, and NIH iCite services throw and tools declare in `errors[]`,
- * plus the input rejections some tools raise before any upstream call. Unpaywall
+ * PMC, OpenAlex, NIH iCite, and PMC open-data services throw and tools declare in
+ * `errors[]`, plus the input rejections some tools raise before any upstream call. Unpaywall
  * has no array here: its one caller, `pubmed_fetch_fulltext`, catches every
  * Unpaywall failure and reports it as a tier outcome, so no Unpaywall reason
  * reaches a caller as an error.
@@ -59,7 +59,7 @@ export const NCBI_SERVICE_ERRORS = [
     code: JsonRpcErrorCode.RateLimited,
     when: 'NCBI answered HTTP 429 (too many requests) and the call stopped on it — retries ran out, the next backoff would overrun the total deadline, or the Retry-After NCBI named outlasts the time left or the 30-second backoff cap.',
     recovery:
-      "Wait as long as `retryAfter` says when present (a number of seconds or an HTTP date), otherwise a few seconds, then retry; NCBI is throttling this server's requests. If the server runs without NCBI_API_KEY, setting it raises the E-utilities ceiling from about 3 to about 10 requests per second and shortens the default gap between requests — an operator setting in the server's environment, not a tool input.",
+      "Wait the number of seconds in `retryAfter` when present, otherwise a few seconds, then retry; NCBI is throttling this server's requests. If the server runs without NCBI_API_KEY, setting it raises the E-utilities ceiling from about 3 to about 10 requests per second and shortens the default gap between requests — an operator setting in the server's environment, not a tool input.",
     retryable: true,
     thrownBy: 'service',
   },
@@ -112,7 +112,7 @@ export const NCBI_QUERY_ERRORS = [
   {
     reason: 'ncbi_query_refused',
     code: JsonRpcErrorCode.ValidationError,
-    when: 'NCBI refused to run the query, so nothing was searched: it holds `#` and a number standing as a word, such as `#1` or `"patient #1"`, which NCBI reads as a reference to an earlier search, or the term sent to PubMed is over a limit: 204,800 UTF-8 bytes, 2,048 Boolean operators, or the number of search terms PubMed takes.',
+    when: 'NCBI refused to run the query, so nothing was searched: it holds `#` and a number standing as a word, such as `#1` or `"patient #1"`, which NCBI reads as a reference to an earlier search, or the term sent to PubMed is over a limit: 200,000 characters or 204,800 UTF-8 bytes, 2,048 Boolean operators, 256 `*` wildcards, or the number of search terms PubMed takes.',
     recovery:
       'Rewrite the query: write a number without its `#`, or shorten a query past a limit; NCBI will refuse the same query again.',
     retryable: false,
@@ -301,7 +301,7 @@ export const EUROPEPMC_SERVICE_ERRORS = [
     code: JsonRpcErrorCode.RateLimited,
     when: 'Europe PMC answered HTTP 429 (too many requests) and the call stopped on it — retries ran out, the next backoff would overrun the total deadline, or the Retry-After Europe PMC named outlasts the time left or the 30-second backoff cap.',
     recovery:
-      "Wait as long as `retryAfter` says when present (a number of seconds or an HTTP date), otherwise a few seconds, then retry; Europe PMC is throttling this server's requests.",
+      "Wait the number of seconds in `retryAfter` when present, otherwise a few seconds, then retry; Europe PMC is throttling this server's requests.",
     retryable: true,
     thrownBy: 'service',
   },
@@ -321,6 +321,42 @@ export const EUROPEPMC_SERVICE_ERRORS = [
     recovery:
       "Fix the rejected input before retrying — the query, the sort, or the cursorMark (pass the previous response's `nextCursorMark` verbatim, or `*` to restart); the same input will most likely be rejected again.",
     retryable: false,
+    thrownBy: 'service',
+  },
+] as const;
+
+/**
+ * Failure modes PMC's open-data bucket service can surface. Only
+ * `pubmed_save_article` spreads these: `pubmed_fetch_fulltext` reads the bucket
+ * beside its main answer and catches them all. A tool that does adds
+ * `data.pdfUrl` or `data.pmcUrl` to the failure, which the hints below name.
+ */
+export const PMC_FILES_SERVICE_ERRORS = [
+  {
+    reason: 'pmc_files_unreachable',
+    code: JsonRpcErrorCode.ServiceUnavailable,
+    when: "PMC's open-data bucket did not serve the article's file list or its PDF: no connection, a connection dropped mid-download, no file list within 5 seconds, or an HTTP error. It says nothing about whether the article has a PDF, except that a `pdfUrl` in the error means PMC lists one.",
+    recovery:
+      'Retry after a brief delay; if it fails again, give the user `error.data.pdfUrl`, a direct download link, or `error.data.pmcUrl`, the article page, when there is no `pdfUrl`.',
+    retryable: true,
+    thrownBy: 'service',
+  },
+  {
+    reason: 'pmc_files_deadline_exceeded',
+    code: JsonRpcErrorCode.Timeout,
+    when: "The tool call's deadline ran out before PMC's open-data bucket had sent the article's file list or the whole PDF. `deadlineMs` is the deadline's length; for a PDF that exists but was still downloading, `receivedBytes` and `totalBytes` say how far it got.",
+    recovery:
+      'Retry once, which starts over; if time runs out again, give the user `error.data.pdfUrl`, a direct download link, or `error.data.pmcUrl`, the article page, when there is no `pdfUrl`.',
+    retryable: true,
+    thrownBy: 'service',
+  },
+  {
+    reason: 'pmc_files_invalid_response',
+    code: JsonRpcErrorCode.SerializationError,
+    when: "PMC's open-data bucket answered with a file list that could not be read: not JSON, JSON of another shape, or a file address in an unknown form.",
+    recovery:
+      'Retry after a brief delay; if it fails again, give the user `error.data.pmcUrl`, the article page.',
+    retryable: true,
     thrownBy: 'service',
   },
 ] as const;

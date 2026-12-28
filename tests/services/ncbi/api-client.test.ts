@@ -4,23 +4,20 @@
  * @module tests/services/ncbi/api-client.test
  */
 
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { brotliCompressSync, deflateSync, gzipSync, zstdCompressSync } from 'node:zlib';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
-import {
-  createPacer,
-  fetchWithTimeout,
-  getMeter,
-  logger,
-  type RequestContext,
-} from '@cyanheads/mcp-ts-core/utils';
+import { createPacer, getMeter, logger, type RequestContext } from '@cyanheads/mcp-ts-core/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NcbiApiClient, type NcbiApiClientConfig } from '@/services/ncbi/api-client.js';
 import { NcbiService } from '@/services/ncbi/ncbi-service.js';
 import { NcbiResponseHandler } from '@/services/ncbi/response-handler.js';
-import { NCBI_EUTILS_BASE_URL, NCBI_PMC_IDCONV_URL } from '@/services/ncbi/types.js';
+import { NCBI_PMC_IDCONV_URL } from '@/services/ncbi/types.js';
 
-// Every request goes out through plain `globalThis.fetch`, which the suites spy.
-// httpErrorFromResponse stays real (via `...actual`) so status→code classification
-// is exercised, not mocked. The context stub keeps its operation and fields, so a test can
+// Every request goes out through the framework's `fetchWithTimeout`, which stays real and
+// calls the `globalThis.fetch` the suites spy. httpErrorFromResponse stays real too (via
+// `...actual`), so status→code classification is exercised, not mocked. The context stub keeps its operation and fields, so a test can
 // read what each log record carries.
 vi.mock('@cyanheads/mcp-ts-core/utils', async () => {
   const actual = await vi.importActual<typeof import('@cyanheads/mcp-ts-core/utils')>(
@@ -48,10 +45,9 @@ const baseConfig: NcbiApiClientConfig = {
 
 /**
  * Every histogram created in this file, in creation order, with the points recorded on
- * it. No meter provider is registered under test, so the framework's `createHistogram` —
- * the one the client calls and the one `fetchWithTimeout` calls — takes its instrument
- * from the OTel API's no-op meter, a single shared instance; spying on that meter
- * captures both. Installed before any test runs, because each caller creates its
+ * it. No meter provider is registered under test, so `fetchWithTimeout` takes its
+ * instrument from the OTel API's no-op meter, a single shared instance, which this
+ * spies on. Installed before any test runs, because the framework creates the
  * instrument once, on first use, and keeps it.
  */
 const histograms: {
@@ -93,7 +89,7 @@ describe('NcbiApiClient', () => {
     expect(url).toContain('db=pubmed');
     expect(url).toContain('term=cancer');
     expect(url).toContain('tool=test-tool');
-    // GET path: plain fetch with no method on the init.
+    // GET path: no method on the init.
     const init = fetchSpy.mock.calls[0]?.[1] as RequestInit | undefined;
     expect(init?.method).toBeUndefined();
   });
@@ -128,16 +124,6 @@ describe('NcbiApiClient', () => {
 
     const init = fetchSpy.mock.calls[0]?.[1] as RequestInit;
     expect(init.method).toBe('POST');
-  });
-
-  it('re-throws an McpError surfaced by fetch as-is', async () => {
-    const { JsonRpcErrorCode } = await import('@cyanheads/mcp-ts-core/errors');
-    const surfaced = new McpError(JsonRpcErrorCode.InvalidRequest, 'bad request');
-    fetchSpy.mockRejectedValueOnce(surfaced);
-
-    const client = new NcbiApiClient(baseConfig);
-    await expect(client.makeRequest('esearch', { db: 'pubmed' })).rejects.toBe(surfaced);
-    expect(fetchSpy).toHaveBeenCalledOnce();
   });
 
   it('throws RateLimited for HTTP 429', async () => {
@@ -220,6 +206,61 @@ describe('NcbiApiClient', () => {
     expect(error).toBeInstanceOf(McpError);
     // Exact, so a request URL added to the data fails here.
     expect((error as McpError).data).toEqual({ reason: 'ncbi_unreachable', endpoint: 'esearch' });
+  });
+
+  it('keeps the first 500 bytes of a longer error body, where an eutils body opens its <ERROR>', async () => {
+    const opening = '<eFetchResult><ERROR>proxy_stream(): 502</ERROR>';
+    const body = `${opening}${'x'.repeat(3_000)}</eFetchResult>`;
+    fetchSpy.mockResolvedValueOnce(new Response(body, { status: 400 }));
+
+    const error = await new NcbiApiClient(baseConfig)
+      .makeRequest('efetch', { db: 'pubmed' })
+      .catch((e: unknown) => e);
+
+    expect((error as McpError).data?.body).toBe(`${body.slice(0, 500)}…`);
+  });
+
+  it('names NCBI, the status, and Retry-After on a refused request, and adds nothing of the transport’s', async () => {
+    fetchSpy.mockResolvedValueOnce(
+      new Response('busy', {
+        status: 429,
+        statusText: 'Too Many Requests',
+        headers: { 'Retry-After': '7' },
+      }),
+    );
+
+    const error = (await new NcbiApiClient(baseConfig)
+      .makeRequest('esearch', { db: 'pubmed' })
+      .catch((e: unknown) => e)) as McpError;
+
+    expect(error.message).toBe('NCBI returned HTTP 429 Too Many Requests.');
+    expect(error.data).toMatchObject({ endpoint: 'esearch', status: 429, retryAfter: 7 });
+    expect(Object.keys(error.data ?? {}).sort()).toEqual([
+      'body',
+      'endpoint',
+      'responseBody',
+      'retryAfter',
+      'status',
+      'statusCode',
+      'statusText',
+    ]);
+  });
+
+  it.each([
+    ['a redirect loop', 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi'],
+    ['a redirect off HTTP', 'ftp://ftp.ncbi.nlm.nih.gov/'],
+  ])('%s is ncbi_unreachable, as any answer that never came', async (_label, location) => {
+    fetchSpy.mockImplementation(() =>
+      Promise.resolve(new Response(null, { status: 302, headers: { Location: location } })),
+    );
+
+    const error = (await new NcbiApiClient(baseConfig)
+      .makeRequest('esearch', { db: 'pubmed' })
+      .catch((e: unknown) => e)) as McpError;
+
+    const { JsonRpcErrorCode } = await import('@cyanheads/mcp-ts-core/errors');
+    expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(error.data).toEqual({ reason: 'ncbi_unreachable', endpoint: 'esearch' });
   });
 
   it('wrapped non-McpError on external request also carries reason', async () => {
@@ -329,6 +370,21 @@ describe('NcbiApiClient request lifetime', () => {
         message: 'NCBI request failed: caller cancelled',
       });
       expect((error as McpError).cause).toBe(reason);
+    },
+    1000,
+  );
+
+  it.each(paths)(
+    '%s: a caller abort whose reason is an McpError is rethrown as that error',
+    async (_path, send) => {
+      const { JsonRpcErrorCode } = await import('@cyanheads/mcp-ts-core/errors');
+      const caller = new AbortController();
+      const reason = new McpError(JsonRpcErrorCode.Timeout, 'deadline', { reason: 'spent' });
+
+      const pending = send(new NcbiApiClient(baseConfig), caller.signal).catch((e: unknown) => e);
+      caller.abort(reason);
+
+      expect(await pending).toBe(reason);
     },
     1000,
   );
@@ -446,6 +502,51 @@ describe('NcbiApiClient keeps URLs out of log records and error data', () => {
       data: { endpoint: 'esearch', status: 503, body: 'busy' },
     });
   });
+
+  /**
+   * The records `fetchWithTimeout` writes itself go to the framework's own logger, which
+   * the module mock above leaves alone. The service retries a refused or failed attempt and
+   * logs what it gives up on, so one attempt is never an `error` record.
+   */
+  it.each([
+    ['a 429', () => Promise.resolve(new Response('slow down', { status: 429 }))],
+    ['a 503', () => Promise.resolve(new Response('busy', { status: 503 }))],
+    [
+      'a network failure',
+      () =>
+        Promise.reject(
+          new TypeError(
+            'failed fetching "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?email=ops%40example.org&api_key=sk-ncbi-secret"',
+          ),
+        ),
+    ],
+  ])(
+    '%s leaves no error record and no credential in the framework’s records',
+    async (_label, reply) => {
+      const { logger: frameworkLogger } = await vi.importActual<
+        typeof import('@cyanheads/mcp-ts-core/utils')
+      >('@cyanheads/mcp-ts-core/utils');
+      const levels = (['debug', 'info', 'warning', 'error'] as const).map(
+        (level) => [level, vi.spyOn(frameworkLogger, level)] as const,
+      );
+      try {
+        fetchSpy.mockImplementation(reply);
+        await new NcbiApiClient(config).makeRequest('esearch', { db: 'pubmed' }).catch(() => {});
+
+        const written = levels.map(([level, spy]) => [level, spy.mock.calls] as const);
+        expect(written.flatMap(([, calls]) => calls).length).toBeGreaterThan(0);
+        expect(written.filter(([level]) => level === 'error' || level === 'warning')).toEqual([
+          ['warning', []],
+          ['error', []],
+        ]);
+        for (const secret of ['sk-ncbi-secret', 'ops@example.org', 'ops%40example.org']) {
+          expect(JSON.stringify(written)).not.toContain(secret);
+        }
+      } finally {
+        for (const [, spy] of levels) spy.mockRestore();
+      }
+    },
+  );
 
   it('makeExternalRequest requests the full URL but logs only the host and the caller’s params', async () => {
     const params = { ids: 'PMC3531190,PMC1', format: 'json', idtype: 'pmcid' };
@@ -637,18 +738,19 @@ describe('NcbiApiClient keeps URLs out of log records and error data', () => {
       .catch((e: unknown) => e);
 
     const mcp = error as McpError;
-    expect(mcp.message).toBe(
-      'NCBI request failed: failed fetching https://eutils.ncbi.nlm.nih.gov/…?…',
+    expect(mcp.message).toMatch(
+      /^NCBI request failed: .*failed fetching https:\/\/eutils\.ncbi\.nlm\.nih\.gov\/…\?…$/,
     );
+    expectNoUrlQuery(mcp.message);
     expectNoUrlQuery(String(mcp.cause));
   });
 });
 
 /**
  * Each HTTP attempt records one point on the framework's `http.client.request.duration`
- * histogram, measured the way `fetchWithTimeout` measures every other upstream: from the
- * fetch to the response headers, plus the error-body capture on a non-2xx, with a status
- * only when a response arrived. `performance.now` reads the fake clock and the stubbed
+ * histogram, as `fetchWithTimeout` measures every upstream: from the fetch to the
+ * response headers, plus the error-body capture on a non-2xx, with a status only when a
+ * response arrived. `performance.now` reads the fake clock and the stubbed
  * upstream takes its time on fake timers, so every duration is exact. (#281)
  */
 describe('NcbiApiClient records each request on http.client.request.duration (#281)', () => {
@@ -771,7 +873,7 @@ describe('NcbiApiClient records each request on http.client.request.duration (#2
   it.each(requests)(
     '%s: records one point from the fetch to the response headers, the 2xx body read excluded',
     async (_label, send, attributes) => {
-      fetchSpy.mockImplementation(answerAfter(300, 200, '<ok/>', 5_000));
+      fetchSpy.mockImplementation(answerAfter(300, 200, '<ok/>', 4_000));
 
       expect(await settle(send(new NcbiApiClient(baseConfig)))).toBe('<ok/>');
       expect(durationPoints()).toEqual([
@@ -795,34 +897,14 @@ describe('NcbiApiClient records each request on http.client.request.duration (#2
     },
   );
 
-  /**
-   * The client restates the instrument because the framework exports no recorder for a
-   * caller that keeps plain `fetch`; a unit or description that drifted from the
-   * framework's would register a second, conflicting stream under the same name.
-   */
-  it('records on the instrument fetchWithTimeout registers, with the attributes it records for the same request', async () => {
+  it('registers one http.client.request.duration instrument, in seconds', async () => {
     fetchSpy.mockImplementation(() => Promise.resolve(new Response(EINFO, { status: 200 })));
 
     await new NcbiApiClient(baseConfig).makeRequest('einfo', { db: 'pubmed' });
-    const framework = await fetchWithTimeout(
-      `${NCBI_EUTILS_BASE_URL}/einfo.fcgi?db=pubmed`,
-      5_000,
-      { requestId: 'test' } as RequestContext,
-    );
-    await framework.text();
 
     const registered = histograms.filter((h) => h.name === 'http.client.request.duration');
-    expect(registered).toHaveLength(2);
-    const [clientInstrument, frameworkInstrument] = registered;
-    expect(clientInstrument?.options).toEqual(frameworkInstrument?.options);
-    expect(clientInstrument?.options).toMatchObject({ unit: 's' });
-    const attributes = {
-      'http.request.method': 'GET',
-      'server.address': EUTILS,
-      'http.response.status_code': 200,
-    };
-    expect(clientInstrument?.points.map((p) => p.attributes)).toEqual([attributes]);
-    expect(frameworkInstrument?.points.map((p) => p.attributes)).toEqual([attributes]);
+    expect(registered).toHaveLength(1);
+    expect(registered[0]?.options).toMatchObject({ unit: 's' });
   });
 
   it.each([
@@ -969,5 +1051,153 @@ describe('NcbiApiClient records each request on http.client.request.duration (#2
 
     expect(fetchSpy).toHaveBeenCalledOnce();
     expect(statuses()).toEqual([200]);
+  });
+});
+
+/**
+ * A compressed reply cut off while its HTTP message ends normally: `Content-Length` names
+ * the bytes sent, and the coding inside them stops halfway. Bun 1.5's `fetch` resolves
+ * such a body with whatever decoded, where Bun 1.4's rejected it. Each request goes to a
+ * loopback server through the runtime's own `fetch`, so the runtime's decoding is under
+ * test, not a stub's.
+ *
+ * Node's `fetch` resolves a cut-off gzip, deflate, or Brotli body short and has no switch
+ * for it, so only the zstd case runs there.
+ */
+describe('NcbiApiClient refuses a compressed reply that was cut off', () => {
+  type Reply = { body: Buffer; coding?: string; status?: number };
+
+  const EINFO = `<eInfoResult><DbList>${'<DbName>pubmed</DbName>'.repeat(400)}</DbList></eInfoResult>`;
+  const ENCODERS = {
+    gzip: gzipSync,
+    deflate: deflateSync,
+    br: brotliCompressSync,
+    zstd: zstdCompressSync,
+  } as const;
+  type Coding = keyof typeof ENCODERS;
+  const onBun = process.versions.bun !== undefined;
+  const codings = (Object.keys(ENCODERS) as Coding[]).filter((c) => onBun || c === 'zstd');
+
+  const whole = (coding: Coding, text: string): Reply => ({
+    body: Buffer.from(ENCODERS[coding](Buffer.from(text))),
+    coding,
+  });
+  const cutOff = (coding: Coding, text: string): Reply => {
+    const { body } = whole(coding, text);
+    return { body: body.subarray(0, Math.floor(body.length / 2)), coding };
+  };
+
+  let server: Server;
+  let replies: Reply[];
+  let requests: number;
+  let fetchSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(async () => {
+    replies = [];
+    requests = 0;
+    server = createServer((_request, response) => {
+      const reply = replies[Math.min(requests++, replies.length - 1)] as Reply;
+      response.writeHead(reply.status ?? 200, {
+        'Content-Length': reply.body.length,
+        ...(reply.coding && { 'Content-Encoding': reply.coding }),
+      });
+      response.end(reply.body);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    const runtimeFetch = globalThis.fetch;
+    fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(((_url: unknown, init?: RequestInit) =>
+        runtimeFetch(`http://127.0.0.1:${port}/`, init)) as typeof fetch);
+  });
+
+  afterEach(async () => {
+    fetchSpy.mockRestore();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  const sends: [string, (client: NcbiApiClient) => Promise<string>, Record<string, string>][] = [
+    [
+      'eutils GET',
+      (client) => client.makeRequest('einfo', { db: 'pubmed' }),
+      { endpoint: 'einfo' },
+    ],
+    [
+      'eutils POST',
+      (client) => client.makeRequest('efetch', { db: 'pubmed' }, { usePost: true }),
+      { endpoint: 'efetch' },
+    ],
+    [
+      'external GET',
+      (client) => client.makeExternalRequest(NCBI_PMC_IDCONV_URL, { ids: 'PMC1' }),
+      { host: 'pmc.ncbi.nlm.nih.gov' },
+    ],
+  ];
+
+  it.each(sends)(
+    '%s: every coding cut in half fails as ncbi_unreachable, and whole it reads back',
+    async (_label, send, where) => {
+      for (const coding of codings) {
+        replies = [cutOff(coding, EINFO)];
+        requests = 0;
+        const error = await send(new NcbiApiClient(baseConfig)).catch((e: unknown) => e);
+        expect(error, coding).toBeInstanceOf(McpError);
+        expect(error, coding).toMatchObject({ code: JsonRpcErrorCode.ServiceUnavailable });
+        expect((error as McpError).message, coding).toMatch(/^NCBI request failed: ./);
+        expect((error as McpError).data, coding).toEqual({ reason: 'ncbi_unreachable', ...where });
+
+        replies = [whole(coding, EINFO)];
+        requests = 0;
+        expect(await send(new NcbiApiClient(baseConfig)), coding).toBe(EINFO);
+      }
+    },
+  );
+
+  it('a non-2xx reply with a compressed body keeps its text for the <ERROR> readers', async () => {
+    const envelope =
+      '<eFetchResult><ERROR>ID list is empty! Possibly it has no correct IDs.</ERROR></eFetchResult>';
+    replies = [{ ...whole('gzip', envelope), status: 400 }];
+
+    await expect(
+      new NcbiApiClient(baseConfig).makeRequest('efetch', { db: 'pubmed', id: '0' }),
+    ).rejects.toMatchObject({
+      code: JsonRpcErrorCode.InvalidParams,
+      data: { endpoint: 'efetch', status: 400, body: envelope },
+    });
+  });
+
+  it('a citation list cut off mid-reply fails instead of being read as an answer', async () => {
+    // ECitMatch answers in plain text, so nothing after the client notices a missing half:
+    // its lines would read as not found, and the row cut inside its PMID as another article.
+    const rows = Array.from(
+      { length: 40 },
+      (_, i) => `proc natl acad sci u s a|1991|88|${3248 + i}||${i}|${20142480 + i * 7919}`,
+    ).join('\n');
+    replies = [cutOff(onBun ? 'gzip' : 'zstd', rows)];
+    const service = new NcbiService(
+      new NcbiApiClient(baseConfig),
+      createPacer({ name: 'ncbi-test' }),
+      new NcbiResponseHandler(),
+      0,
+      60_000,
+    );
+
+    await expect(
+      service.eCitMatch(
+        Array.from({ length: 40 }, (_, i) => ({
+          key: `c${i}`,
+          journal: 'proc natl acad sci u s a',
+          year: '1991',
+          volume: '88',
+          firstPage: String(3248 + i),
+        })),
+      ),
+    ).rejects.toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      data: { reason: 'ncbi_unreachable', endpoint: 'ecitmatch.cgi' },
+    });
+    expect(requests).toBe(1);
   });
 });

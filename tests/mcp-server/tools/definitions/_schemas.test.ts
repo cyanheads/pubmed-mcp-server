@@ -9,7 +9,7 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { cpuMsPerCall } from '../../../_helpers.js';
@@ -87,12 +87,12 @@ describe('doiStringSchema', () => {
     ]);
   });
 
-  it('accepts exactly the strings its advertised pattern matches', () => {
+  it('accepts exactly the strings its advertised pattern matches', async () => {
     // Seeded differential over short strings built from the characters the
     // pattern branches on, after each prefix that reaches a different branch.
     const unit = fc.constantFrom('1', '0', '.', '/', ',', ' ', '\t', '\n', ' ', ' ', 'a', ':', '%');
     const prefix = fc.constantFrom('', '1', '10', '10.', '10./', '10.1', '10.1/', 'doi:10.');
-    fc.assert(
+    await fc.assert(
       fc.property(prefix, fc.string({ unit, maxLength: 10 }), (head, tail) => {
         const value = head + tail;
         expect(schemas.doiStringSchema.safeParse(value).success).toBe(DOI_PATTERN.test(value));
@@ -144,8 +144,8 @@ describe('normalizePmid', () => {
     expect(schemas.normalizePmid(input)).toBe(expected);
   });
 
-  it('returns the canonical decimal form of the number any accepted PMID spells', () => {
-    fc.assert(
+  it('returns the canonical decimal form of the number any accepted PMID spells', async () => {
+    await fc.assert(
       fc.property(fc.stringMatching(/^\d{1,30}$/), (pmid) => {
         expect(schemas.pmidStringSchema.safeParse(pmid).success).toBe(true);
         const normalized = schemas.normalizePmid(pmid);
@@ -298,8 +298,8 @@ describe('normalizePmcid (#170, #329)', () => {
     expect(schemas.normalizePmcid(input)).toBe(expected);
   });
 
-  it('returns PMC and the canonical decimal form of the number any accepted PMC ID spells', () => {
-    fc.assert(
+  it('returns PMC and the canonical decimal form of the number any accepted PMC ID spells', async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom('', 'PMC', 'pmc', 'Pmc', 'pMc'),
         fc.stringMatching(/^\d{1,30}$/),
@@ -396,7 +396,7 @@ describe('normalizeDoi (#299)', () => {
     ]);
   });
 
-  it('returns either the value as sent or a DOI the schema accepts, and is idempotent', () => {
+  it('returns either the value as sent or a DOI the schema accepts, and is idempotent', async () => {
     const unit = fc.constantFrom(
       'https://',
       'http://',
@@ -416,7 +416,7 @@ describe('normalizeDoi (#299)', () => {
       ',',
       'a',
     );
-    fc.assert(
+    await fc.assert(
       fc.property(fc.string({ unit, maxLength: 8 }), (value) => {
         const read = normalizeDoi(value);
         if (read !== value) expect(schemas.doiStringSchema.safeParse(read).success).toBe(true);

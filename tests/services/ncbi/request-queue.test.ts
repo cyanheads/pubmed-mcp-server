@@ -338,7 +338,7 @@ describe('createNcbiRequestQueue 429 cooldown', () => {
   /** Runs `outcomes` one task at a time and returns each task's start offset. */
   async function startsFor(
     queue: Pacer,
-    outcomes: ReadonlyArray<'throttled' | 'ok' | 'failed' | { retryAfter: string }>,
+    outcomes: ReadonlyArray<'throttled' | 'ok' | 'failed' | { retryAfter: number }>,
   ): Promise<number[]> {
     const begin = Date.now();
     const starts: number[] = [];
@@ -410,12 +410,7 @@ describe('createNcbiRequestQueue 429 cooldown', () => {
     'honors a longer Retry-After and caps it at the ceiling',
     withFakeClock(async () => {
       const queue = createQueue(0, 4);
-      const starts = await startsFor(queue, [
-        { retryAfter: '3' },
-        'ok',
-        { retryAfter: '120' },
-        'ok',
-      ]);
+      const starts = await startsFor(queue, [{ retryAfter: 3 }, 'ok', { retryAfter: 120 }, 'ok']);
       expect(starts).toEqual([0, 3000, 3000, 18_000]);
     }),
   );

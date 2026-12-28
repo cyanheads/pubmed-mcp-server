@@ -12,6 +12,7 @@ import {
   authorReadAsExclusion,
   type BooleanField,
   booleanFilterClause,
+  isUnsearchablePhrase,
   quotedFilterClause,
   withoutQuotes,
 } from '@/mcp-server/tools/definitions/_filter-clauses.js';
@@ -388,6 +389,124 @@ describe('quotedFilterClause — one quoted phrase (issue #363)', () => {
   });
 });
 
+/**
+ * What PubMed does with each name as sent is ESearch's own, 2026-12-28: it drops the
+ * letters of any script but Latin and Greek, then searches for the rest.
+ */
+describe('names PubMed has nothing to search for (issue #377)', () => {
+  /** The names refused in `value`, or its clause when none is. */
+  const refused = (value: string, field: BooleanField) => {
+    const filter = booleanFilterClause(value, field);
+    if (filter.kind === 'negated') return filter.kind;
+    return filter.kind === 'clause' ? filter.clause : filter.names;
+  };
+
+  it.each<[string, string[]]>([
+    // Nothing left: `cancer AND 王[Author]` ran as `cancer AND AND[Author]`.
+    ['王', ['王']],
+    ['Иванов И', ['Иванов И']],
+    ['王伟1', ['王伟1']],
+    ['١٢٣', ['١٢٣']],
+    // Initials left: `李 J` ran as `J[Author]`, 1,165 records.
+    ['李 J', ['李 J']],
+    ['李J', ['李J']],
+    ['李, J.-K.', ['李, J.-K.']],
+    ['劉 DH', ['劉 DH']],
+    ["李 O'", ["李 O'"]],
+    ['LI 伟', ['LI 伟']],
+    ['王伟 MD', ['王伟 MD']],
+    // `et al` is no name either: `李 J et al` ran as `"J"[All Fields] AND et al[Author]`.
+    ['李 J et al.', ['李 J et al.']],
+    ['王伟, et al', ['王伟, et al']],
+    // Quoted, or with its own field tag: the rule reads the name.
+    ['"王伟"', ['"王伟"']],
+    ['“王伟”', ['"王伟"']],
+    ['李 J[au]', ['李 J']],
+    ['李 J[Author - Full]', ['李 J']],
+    ['北京大学[ad]', ['北京大学']],
+    // Any one name of a group, and every one is reported.
+    ['Kim JS OR 王伟', ['王伟']],
+    ['王伟 OR Wang W', ['王伟']],
+    ['Wang W NOT 王伟', ['王伟']],
+    ['(王伟 OR 李 J) AND (Wang W | 佐藤 T)', ['王伟', '李 J', '佐藤 T']],
+    ['(王伟 OR 李娜)[1au]', ['王伟', '李娜']],
+    // Greek letters are spelled out by name, and the author index holds none of these:
+    // `Παπαδόπουλος Κ` ran as `kappa[Author]`, 44 records.
+    ['Παπαδόπουλος', ['Παπαδόπουλος']],
+    ['Παπαδόπουλος Κ', ['Παπαδόπουλος Κ']],
+    ['Νίκος A', ['Νίκος A']],
+    ['Νι\u0301κος A[lastau]', ['Νι\u0301κος A']],
+  ])('refuses the author %j', (value, names) => {
+    expect(refused(value, 'Author')).toEqual(names);
+  });
+
+  it.each([
+    // A Latin name beside the other: 112,069 records either way, as for `Wang W`.
+    ['Wang W 王伟', 'Wang W 王伟[Author]'],
+    ['王伟/Wang W', '王伟/Wang W[Author]'],
+    ['Wang W (王伟)', 'Wang W (王伟)[Author]'],
+    ['WU Y 吴勇', 'WU Y 吴勇[Author]'],
+    ['Li 伟', 'Li 伟[Author]'],
+    ['山田 Taro', '山田 Taro[Author]'],
+    ['WHO 世界卫生组织', 'WHO 世界卫生组织[Author]'],
+    ['Wang W 王伟 OR Kim JS', '(Wang W 王伟[Author] OR Kim JS[Author])'],
+    ['Νίκος Smith', 'Νίκος Smith[Author]'],
+    // Initials alone, or a name in letters PubMed reads, are sent as before.
+    ['J', 'J[Author]'],
+    ['LI', 'LI[Author]'],
+    ['Mu\u0308ller J', 'Mu\u0308ller J[Author]'],
+    ['Oʼbrien C', 'Oʼbrien C[Author]'],
+    ['TNF-α Study Group', 'TNF-α Study Group[Author]'],
+    ['αβ', 'αβ[Author]'],
+    // Another field can hold what the author index does not. PubMed lists two
+    // records under this group, and an address by its acronym.
+    ['ΕΥΖΗΝ Study Group[cn]', 'ΕΥΖΗΝ Study Group[cn]'],
+    ['ΕΥΖΗΝ[cn]', 'ΕΥΖΗΝ[cn]'],
+    ['中国 CN[ad]', '中国 CN[ad]'],
+  ])('sends the author %j as %j', (value, clause) => {
+    expect(refused(value, 'Author')).toBe(clause);
+  });
+
+  it('refuses a NOT with nothing before it first', () => {
+    expect(refused('NOT 王伟', 'Author')).toBe('negated');
+    expect(refused('李 J OR NOT Smith J', 'Author')).toBe('negated');
+  });
+
+  it.each<[string, string | string[]]>([
+    ['中文', ['中文']],
+    ['русский, english', ['русский']],
+    ['chinese or 中文', ['中文']],
+    ['中文[la]', ['中文']],
+    ['ελληνικά', ['ελληνικά']],
+    ['chinese (中文)', 'chinese (中文)[Language]'],
+    ['español', 'español[Language]'],
+  ])('reads the language %j as %j', (value, expected) => {
+    expect(refused(value, 'Language')).toEqual(expected);
+  });
+
+  it.each([
+    ['中华医学杂志', 'Journal', true],
+    ['《柳叶刀》', 'Journal', true],
+    ['中华医学杂志[ta]', 'Journal', true],
+    ['Ιατρική', 'Journal', true],
+    ['肿瘤', 'MeSH Terms', true],
+    ['肿瘤/治疗 [mh]', 'MeSH Terms', true],
+    ['综述', 'Publication Type', true],
+    // The same count as `Lancet` alone, 15,790.
+    ['Lancet 柳叶刀', 'Journal', false],
+    ['Lancet柳叶刀', 'Journal', false],
+    ['中华医学杂志 0376-2491', 'Journal', false],
+    // Quoted, one letter is a name of its own (`"C"[Journal]`), never an initial.
+    ['C 杂志', 'Journal', false],
+    ['TNF-α', 'MeSH Terms', false],
+    ['αβγ-lactam[nm]', 'MeSH Terms', false],
+    ['ΕΥΖΗΝ[cn]', 'MeSH Terms', false],
+    ['Lancet', 'Journal', false],
+  ])('for the phrase %j under %s, refused is %s', (value, tag, expected) => {
+    expect(isUnsearchablePhrase(withoutQuotes(value), tag)).toBe(expected);
+  });
+});
+
 describe('filter clauses — linear time (issue #363)', () => {
   const fill = (text: string, n: number) => text.repeat(Math.floor(n / text.length));
 
@@ -409,6 +528,11 @@ describe('filter clauses — linear time (issue #363)', () => {
     ['accents after Not', (n) => `Not A${fill('\u0301', n)}`],
     ['Greek letters after Not', (n) => `Not A${fill('α', n)}`],
     ['curly quotes and full-width brackets', (n) => fill('“a（', n)],
+    ['one name in another script', (n) => fill('王', n)],
+    ['names in another script', (n) => `${fill('王 J|', n)}王`],
+    ['Greek words', (n) => fill('αβγ ', n)],
+    ['et after a name in another script', (n) => `王 ${fill('et ', n)}`],
+    ['spaces after et', (n) => `王 et${fill(' ', n)}x`],
     ['spaces after greek', (n) => `greek,${fill(' ', n)}x`],
     ['a long digit run', (n) => fill('1', n)],
     ['one long line ending in a break', (n) => `${fill('§1 x', n)}\ny`],
@@ -425,6 +549,7 @@ describe('filter clauses — linear time (issue #363)', () => {
         );
         booleanFilterClause(value, 'Language');
         quotedFilterClause(withoutQuotes(value), 'Journal');
+        isUnsearchablePhrase(withoutQuotes(value), 'Journal');
       };
       // Doubling from 5k, each size under the absolute bound before the next
       // runs, with the 5k baseline timed again beside it.

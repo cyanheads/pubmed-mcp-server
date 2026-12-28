@@ -34,6 +34,12 @@ export interface NcbiRequestParams {
 export interface NcbiRequestOptions {
   /** The tool call's deadline; omitted, the NCBI deadline applies alone. */
   deadline?: CallDeadline;
+  /**
+   * Name of an element removed from the response text before it is validated and
+   * parsed, for one that is most of an answer nobody reads (a GEO summary's
+   * `Samples`). Only the plain `<Name>…</Name>` form is removed. (#384)
+   */
+  omitElement?: string;
   /** Desired response format. */
   retmode?: 'xml' | 'json' | 'text';
   /** Specific return type (e.g. 'abstract', 'medline'). */
@@ -1171,6 +1177,13 @@ export interface ParsedPmcArticle {
   notices?: ParsedPmcNotice[];
   pmcId: string;
   pmcUrl: string;
+  /**
+   * The version of the article this XML is, `PMC11711298.2`, as its
+   * `<article-id pub-id-type="pmcid-ver">` names it. Absent when the XML names
+   * none, as some of Europe PMC's converted copies do not. Never returned to a
+   * caller: the tool takes it off to look up the version's files. (#381)
+   */
+  pmcVersionId?: string;
   pmid?: string;
   publicationDate?: { year?: string; month?: string; day?: string };
   pubmedUrl?: string;
@@ -1228,9 +1241,10 @@ export interface ParsedPmcAsset {
    */
   enclosing?: ParsedPmcSection[];
   /**
-   * The `<graphic>`/`<media>` `@xlink:href`, verbatim. A deposit-relative
-   * filename (`MOL2-20-1253-g001.jpg`), not a fetchable URL — no absolute form
-   * of it resolves. Use `pmcUrl` for the rendered article.
+   * The `<graphic>`/`<media>` `@xlink:href`, verbatim: a filename
+   * (`MOL2-20-1253-g001.jpg`), not a URL. PMC's open-data bucket serves the file
+   * under this exact name when it lists one for the article's version, which
+   * `PmcFilesService.lookup` answers. (#381)
    */
   href?: string;
   /** The `id` attribute, when the deposit carries one. */
@@ -1277,13 +1291,20 @@ export interface ParsedPmcJournal {
 export interface ParsedPmcSection {
   label?: string;
   /**
-   * What the section's type attributes, or those of a footnote directly in it,
-   * declare it is about, as the names of `declaredSubjects`. Set only on a
-   * section with no title in the deposit, for the `sections` filter to read, and
-   * never returned to a caller. (#374)
+   * What the section is about, as the names of `sectionSubjects`: what its
+   * deposited title names, else what its type attributes, or those of a footnote
+   * directly in it, declare. Absent when neither names a subject. For the
+   * `sections` filter to read, and never returned to a caller. (#374, #379)
    */
   subjects?: string[];
   subsections?: ParsedPmcSection[];
+  /**
+   * Set on a statement read from the article's metadata that prints no heading: its
+   * `title` is the usual name of its subject. The `sections` filter reads such a title
+   * only after the subjects, so it hides no section the article heads another way; it
+   * is never returned to a caller. (#380)
+   */
+  suppliedTitle?: boolean;
   text: string;
   title?: string;
 }
@@ -1398,6 +1419,12 @@ export interface ECitMatchResult {
 
 // ─── PMC ID Converter Types ──────────────────────────────────────────────────
 
+/** Options of `NcbiService.idConvert`. */
+export interface IdConvertOptions extends NcbiCallOptions {
+  /** Ask for each article's {@link IdConvertRecord.versions}. */
+  versions?: boolean;
+}
+
 /**
  * One record of a PMC ID Converter answer. Every record carries the
  * `requested-id` it answers, matched or not; an unmatched one adds `status:
@@ -1420,10 +1447,25 @@ const IdConvertRecordSchema = z.looseObject({
   errmsg: nullAsAbsent(z.string()),
   /** Record-level status: present only on error records */
   status: nullAsAbsent(z.string()),
+  /** `false` on an article PMC has accepted but not released; absent, never `true`, on the rest */
+  live: nullAsAbsent(z.boolean()),
+  /** The day PMC releases an article that is not {@link live} yet, `YYYY-MM-DD` */
+  'release-date': nullAsAbsent(z.string()),
+  /**
+   * Every version PMC holds, sent only when `versions` was asked for. The highest number
+   * is not always the current one: an ahead-of-print copy can be numbered after the
+   * version of record.
+   */
+  versions: nullAsAbsent(
+    z.array(z.looseObject({ pmcid: z.string(), current: nullAsAbsent(z.boolean()) })),
+  ),
 });
 
 /** Single record from the PMC ID Converter API response. */
 export type IdConvertRecord = z.infer<typeof IdConvertRecordSchema>;
+
+/** The `errmsg` of a record whose ID names no article in PMC, one PubMed knows included. */
+export const NOT_IN_PMC_ERRMSG = /^identifier not found in pmc$/i;
 
 /**
  * A PMC ID Converter JSON answer, parsed once at the service boundary: a

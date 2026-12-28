@@ -33,6 +33,12 @@ import { type CallDeadline, upstreamBound } from '@/services/call-deadline.js';
 import { NcbiApiClient } from './api-client.js';
 import { fieldTagKind } from './field-tags.js';
 import {
+  GEO_SERIES_MAX,
+  type GeoSeriesLookup,
+  readSeriesLinks,
+  readSeriesSummaries,
+} from './parsing/geo-series.js';
+import {
   childrenOf,
   findOne,
   isTextNode,
@@ -62,6 +68,7 @@ import {
   type ESpellSkippedCheck,
   type ESummaryResponseContainer,
   type ESummaryResult,
+  type IdConvertOptions,
   type IdConvertRecord,
   IdConvertResponseSchema,
   NCBI_PMC_IDCONV_URL,
@@ -704,6 +711,48 @@ export class NcbiService {
   }
 
   /**
+   * The GEO series NCBI links to PubMed articles, up to {@link GEO_SERIES_MAX} for the
+   * whole call; past that only their count, with nothing described. (#384)
+   *
+   * Two requests, one when nothing is linked or too much is. ELink takes every PMID in
+   * one `id`, which merges their links: one `id` per PMID would keep them apart and take
+   * several times as long. ESummary then describes the series as XML, since its JSON
+   * form refuses more than 500 UIDs. An answer that cannot be complete rejects, so an
+   * empty list always means NCBI links none.
+   */
+  async geoSeries(pmids: readonly string[], options?: NcbiCallOptions): Promise<GeoSeriesLookup> {
+    const links = await this.performRequest<unknown>(
+      'elink',
+      {
+        dbfrom: 'pubmed',
+        db: 'gds',
+        // NCBI answers an unknown `linkname` as it answers an article with no links.
+        linkname: 'pubmed_gds',
+        cmd: 'neighbor',
+        id: pmids.join(','),
+        retmode: 'xml',
+      },
+      { ...options, retmode: 'xml' },
+    );
+    const uids = readSeriesLinks(links, pmids);
+    if (uids.length > GEO_SERIES_MAX) return { status: 'over-limit', seriesCount: uids.length };
+    if (uids.length === 0) {
+      return {
+        status: 'described',
+        byPmid: new Map(pmids.map((pmid) => [pmid, []])),
+        undescribed: [],
+      };
+    }
+
+    const summaries = await this.performRequest<unknown>(
+      'esummary',
+      { db: 'gds', version: '2.0', id: uids.join(','), retmode: 'xml' },
+      { ...options, retmode: 'xml', omitElement: 'Samples' },
+    );
+    return { status: 'described', ...readSeriesSummaries(summaries, uids, pmids) };
+  }
+
+  /**
    * ESpell's correction of a PubMed query, rebuilt over the caller's text
    * ({@link spelledReplacements}) with each replacement checked against PubMed
    * ({@link checkReplacements}). A query ESpell leaves as written costs this one
@@ -1022,13 +1071,14 @@ export class NcbiService {
   /**
    * Convert between article identifiers (DOI, PMID, PMCID) using the PMC ID Converter API.
    * Accepts up to 200 IDs in a single request. Only works for articles in PMC.
-   * Every field of a returned record is a string, `pmid` included: the exact digits
-   * the converter sent, however long. (#322)
+   * Every ID in a returned record is a string, `pmid` included: the exact digits
+   * the converter sent, however long. (#322) With `versions`, each record also lists
+   * the article's versions and marks the one PMC serves.
    */
   async idConvert(
     ids: string[],
     idtype?: string,
-    options?: NcbiCallOptions,
+    options?: IdConvertOptions,
   ): Promise<IdConvertRecord[]> {
     // A comma is the ID Converter's list delimiter in every encoding, so an
     // element carrying one is indistinguishable from two submitted IDs: the
@@ -1059,6 +1109,7 @@ export class NcbiService {
       ids: normalizedIds.join(','),
       format: 'json',
       ...(idtype && { idtype }),
+      ...(options?.versions && { versions: 'yes' }),
     };
 
     let text: string;

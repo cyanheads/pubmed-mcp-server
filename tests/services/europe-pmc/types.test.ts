@@ -1,7 +1,8 @@
 /**
  * @fileoverview Tests for the Europe PMC hit rules both Europe PMC tools share:
  * full-text availability, `epmcFullTextId()`, which the Europe PMC tier of
- * `pubmed_fetch_fulltext` also uses, the journal name, `epmcJournal()`, a
+ * `pubmed_fetch_fulltext` also uses, that tier's own rules for a Bookshelf
+ * record, `epmcBookId()` and `epmcBookshelfUrl()`, the journal name, `epmcJournal()`, a
  * preprint's server, `epmcPreprintServer()`, its links to its published
  * version, `epmcVersionLinks()`, and the retraction, erratum, and
  * expression-of-concern notices linked to a record, `epmcNotices()`; and the
@@ -16,6 +17,8 @@ import {
   EuropePmcLinksResponseSchema,
   type EuropePmcSearchHit,
   EuropePmcSearchResponseSchema,
+  epmcBookId,
+  epmcBookshelfUrl,
   epmcFullTextId,
   epmcJournal,
   epmcNotices,
@@ -108,6 +111,62 @@ describe('epmcFullTextId', () => {
     ],
   ])('%s', (_label, hit, expected) => {
     expect(epmcFullTextId(hit as EuropePmcSearchHit)).toBe(expected);
+  });
+});
+
+describe('a Bookshelf record (#382)', () => {
+  const CHAPTER = { id: '28613623', source: 'MED', hasBook: 'Y', bookid: 'NBK430873' };
+  const PAGE = 'https://www.ncbi.nlm.nih.gov/books/NBK430873/';
+
+  /** Each hit with the id its `bookXML` is requested under, and its Bookshelf page. */
+  it.each<
+    [string, Partial<EuropePmcSearchHit>, { bookId?: string; fullTextId?: string; page?: string }]
+  >([
+    [
+      'open access, by its PMID',
+      { ...CHAPTER, isOpenAccess: 'Y' },
+      { bookId: '28613623', page: PAGE },
+    ],
+    [
+      'open access, by its accession when PubMed has no record of it',
+      { ...CHAPTER, id: 'NBK5191', source: 'NBK', bookid: 'NBK5191', isOpenAccess: 'Y' },
+      { bookId: 'NBK5191', page: 'https://www.ncbi.nlm.nih.gov/books/NBK5191/' },
+    ],
+    ['outside the open-access subset', { ...CHAPTER, isOpenAccess: 'N' }, { page: PAGE }],
+    ['of no reported open-access status', { ...CHAPTER }, { page: PAGE }],
+    [
+      'with a full-text id of its own, which wins',
+      { ...CHAPTER, isOpenAccess: 'Y', ...ids('PMC42') },
+      { fullTextId: 'PMC42', page: PAGE },
+    ],
+    [
+      'whose full-text id list is empty',
+      { ...CHAPTER, isOpenAccess: 'Y', ...ids() },
+      { bookId: '28613623', page: PAGE },
+    ],
+    [
+      'that names no accession',
+      { ...CHAPTER, bookid: undefined, isOpenAccess: 'Y' },
+      { bookId: '28613623' },
+    ],
+    [
+      'not flagged as a book, whatever else names one',
+      { ...CHAPTER, hasBook: 'N', isOpenAccess: 'Y' },
+      {},
+    ],
+    ['with no book flag at all', { ...CHAPTER, hasBook: undefined, isOpenAccess: 'Y' }, {}],
+  ])('%s', (_label, fields, expected) => {
+    const hit = fields as EuropePmcSearchHit;
+
+    expect({
+      bookId: epmcBookId(hit),
+      fullTextId: epmcFullTextId(hit),
+      page: epmcBookshelfUrl(hit),
+    }).toEqual({
+      bookId: expected.bookId,
+      fullTextId: expected.fullTextId,
+      page: expected.page,
+    });
   });
 });
 
@@ -535,6 +594,8 @@ describe('Europe PMC schemas read a null optional field as absent (#334)', () =>
           isOpenAccess: 'Y',
           citedByCount: 3,
           fullTextIdList: { fullTextId: ['PPR1'] },
+          hasBook: 'Y',
+          bookid: 'NBK1',
           bookOrReportDetails: { publisher: 'bioRxiv' },
           journalInfo: { journal: { medlineAbbreviation: 'J Abbr', title: 'Journal' } },
           commentCorrectionList: {
@@ -550,6 +611,8 @@ describe('Europe PMC schemas read a null optional field as absent (#334)', () =>
 
   /** Every reader the tools run on a hit. */
   const readAll = (hit: EuropePmcSearchHit) => ({
+    bookId: epmcBookId(hit),
+    bookshelfUrl: epmcBookshelfUrl(hit),
     fullTextId: epmcFullTextId(hit),
     journal: epmcJournal(hit),
     preprintServer: epmcPreprintServer(hit),
@@ -581,6 +644,8 @@ describe('Europe PMC schemas read a null optional field as absent (#334)', () =>
       [...HIT_PATH, 'citedByCount'],
       [...HIT_PATH, 'fullTextIdList'],
       [...HIT_PATH, 'fullTextIdList', 'fullTextId'],
+      [...HIT_PATH, 'hasBook'],
+      [...HIT_PATH, 'bookid'],
       [...HIT_PATH, 'bookOrReportDetails'],
       [...HIT_PATH, 'bookOrReportDetails', 'publisher'],
       [...HIT_PATH, 'journalInfo'],

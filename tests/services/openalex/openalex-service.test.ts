@@ -1444,7 +1444,7 @@ describe('OPENALEX_API_KEY, redaction, and budget/auth error classification (#34
       expect(err.data).toEqual({
         reason: 'openalex_budget_exceeded',
         retryable: false,
-        retryAfter: '24078',
+        retryAfter: 24078,
       });
       expect(err.message).not.toContain(CANARY_KEY);
       expect(JSON.stringify(err.data)).not.toContain(CANARY_KEY);
@@ -1487,14 +1487,16 @@ describe('OPENALEX_API_KEY, redaction, and budget/auth error classification (#34
         async () => new Response(body, { status: 429, headers: { 'retry-after': '1' } }),
       );
 
-      const { error } = await settleTimed(keyedService(2).similar('31295471', 10));
+      const { error, settledAfterMs } = await settleTimed(keyedService(2).similar('31295471', 10));
       const err = error as McpError;
 
       expect(fetchStub).toHaveBeenCalledTimes(3);
+      // The named 1 s before each retry; the backoff would wait 1 s, then 2 s.
+      expect(settledAfterMs).toBe(2_000);
       expect(err).toBeInstanceOf(McpError);
       expect(err.code).toBe(JsonRpcErrorCode.RateLimited);
       expect(err.data?.reason).toBeUndefined();
-      expect(err.data?.retryAfter).toBe('1');
+      expect(err.data?.retryAfter).toBe(1);
       expect(err.data?.attempts).toBe(3);
     });
 
@@ -1594,7 +1596,7 @@ describe('OPENALEX_API_KEY, redaction, and budget/auth error classification (#34
       expect(budgetErr.data).toEqual({
         reason: 'openalex_budget_exceeded',
         retryable: false,
-        retryAfter: '1200',
+        retryAfter: 1200,
       });
 
       fetchStub.mockReset();

@@ -1174,9 +1174,10 @@ describe('searchArticlesTool', () => {
      * PubMed reads parentheses, brackets, and double quotes as query syntax, so
      * a filter of only those carries no term: `asthma AND ()[Author]` answers
      * with every `asthma` match and a notice that the Author tag went
-     * unrecognized. Each value is tried on every filter the check covers.
+     * unrecognized. Any other mark alone is dropped, and `-[Author]` runs as
+     * `AND[Author]`. Each value is tried on every filter the check covers.
      */
-    const syntaxOnlyRows = ['()', '[]', '""', '( )'].flatMap(
+    const syntaxOnlyRows = ['()', '[]', '""', '( )', '-', '*', '★', '…'].flatMap(
       (value): [string, Record<string, unknown>, string[]][] => [
         [`author of ${value}`, { author: value }, ['author']],
         [`journal of ${value}`, { journal: value }, ['journal']],
@@ -1352,6 +1353,17 @@ describe('searchArticlesTool', () => {
 
       expect(result.term).toBe('asthma AND "<i class=a>Lancet</i>"[Journal]');
       expect(result.appliedFilters).toEqual({ journal: '<i class=a>Lancet</i>' });
+    });
+
+    // PubMed drops the micro sign and searches `5 \u00b5g` as `5 g`; the Greek letter it
+    // looks the same as is read as `mu`.
+    it('sends the micro sign as the Greek letter mu, in the query and in a filter', async () => {
+      const result = await sent({ query: '5 \u00b5g[tiab]', meshTerms: ['Receptors, \u00b5'] });
+
+      const term = '5 \u03bcg[tiab] AND ("Receptors, \u03bc"[MeSH Terms])';
+      expect(result.term).toBe(term);
+      expect(result.effectiveQuery).toBe(term);
+      expect(result.appliedFilters).toEqual({ meshTerms: ['Receptors, \u03bc'] });
     });
 
     // PubMed searches markup as text: `<i>Staphylococcus aureus</i>[tiab]`
@@ -4309,26 +4321,28 @@ describe('searchArticlesTool against a failing NCBI backend (issue #174)', () =>
     {
       path: 'retries are spent',
       env: { NCBI_MAX_RETRIES: '1' },
-      retryAfter: '1',
+      header: '1',
+      retryAfter: 1,
       message: 'NCBI returned HTTP 429. (failed after 2 attempts)',
       fetches: 2,
     },
     {
       path: 'its Retry-After outlasts the backoff cap',
       env: {},
-      retryAfter: '40',
+      header: '40',
+      retryAfter: 40,
       message: 'NCBI returned HTTP 429.',
       fetches: 1,
     },
   ])(
     'reports a throttled NCBI as ncbi_rate_limited with its hint when $path',
-    async ({ env, retryAfter, message, fetches }) => {
+    async ({ env, header, retryAfter, message, fetches }) => {
       vi.spyOn(Math, 'random').mockReturnValue(0.5);
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() =>
         Promise.resolve(
           new Response(RATE_LIMIT_BODY, {
             status: 429,
-            headers: { 'content-type': 'application/json', 'retry-after': retryAfter },
+            headers: { 'content-type': 'application/json', 'retry-after': header },
           }),
         ),
       );
@@ -4358,6 +4372,7 @@ describe('searchArticlesTool against a failing NCBI backend (issue #174)', () =>
       expect(text).toContain(message);
       expect(text).toContain(hint);
       expect(text).toContain('reason ncbi_rate_limited');
+      expect(text).toContain(`retry after ${header} s`);
       expect(fetchSpy).toHaveBeenCalledTimes(fetches);
     },
   );
@@ -5167,6 +5182,291 @@ describe('searchArticlesTool names PubMed maps to its own (issue #371)', () => {
     for (const field of ['effectiveQuery', 'appliedFilters', 'notice'] as const) {
       expect(enrichment?.[field].description, field).toContain('PubMed maps it to');
     }
+  });
+});
+
+describe('searchArticlesTool text in letters PubMed does not read (issue #377)', () => {
+  beforeEach(() => {
+    mockESearch.mockReset();
+  });
+
+  const run = async (args: Record<string, unknown>) => {
+    const result = await runToolContract(searchArticlesTool, { maxResults: 0, ...args } as never);
+    return {
+      result,
+      structured: result.structuredContent as Record<string, unknown> & { notice?: string },
+      text: readCommonMark(contractText(result)),
+    };
+  };
+
+  // Every form of a name is tabled at `booleanFilterClause` and `isUnsearchablePhrase`.
+  it.each<[Record<string, unknown>, string[], string]>([
+    [{ author: '李 J' }, ['author'], '`李 J` in `author`'],
+    [{ author: 'Kim JS OR 王伟' }, ['author'], '`王伟` in `author`'],
+    [{ author: 'Νίκος A' }, ['author'], '`Νίκος A` in `author`'],
+    [{ journal: '"中华医学杂志"' }, ['journal'], '`中华医学杂志` in `journal`'],
+    [{ meshTerms: ['', 'Neoplasms', ' 肿瘤 '] }, ['meshTerms.2'], '`肿瘤` in `meshTerms.2`'],
+    [
+      { publicationTypes: ['综述', 'Review'] },
+      ['publicationTypes.0'],
+      '`综述` in `publicationTypes.0`',
+    ],
+    [{ language: '中文' }, ['language'], '`中文` in `language`'],
+    [
+      {
+        author: '王伟 OR Wang W OR 李 J',
+        journal: '柳叶刀',
+        meshTerms: ['肿瘤', '心脏病'],
+        publicationTypes: ['Review', '综述'],
+        language: 'русский',
+      },
+      ['author', 'journal', 'meshTerms.0', 'meshTerms.1', 'publicationTypes.1', 'language'],
+      '`王伟`, `李 J` in `author`, `柳叶刀` in `journal`, `肿瘤` in `meshTerms.0`, `心脏病` in `meshTerms.1`, `综述` in `publicationTypes.1`, `русский` in `language`',
+    ],
+  ])('rejects %j without calling NCBI, naming each value', async (filters, fields, named) => {
+    const { result, structured, text } = await run({ query: 'cancer', ...filters });
+
+    expect(result.isError).toBe(true);
+    expect(structured).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.ValidationError,
+        data: { reason: 'non_latin_filter', retryable: false, fields },
+      },
+    });
+    expect(text).toContain(
+      `PubMed cannot search for ${named}. It reads these filters in Latin letters only`,
+    );
+    expect(text).toContain('Recovery: Write each named value in Latin letters');
+    expect(mockESearch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['blank_filter', { author: '王伟', journal: '   ' }],
+    ['negated_filter', { author: 'NOT 王伟', journal: '柳叶刀' }],
+  ])('reports %s first', async (reason, filters) => {
+    const { structured } = await run({ query: 'cancer', ...filters });
+    expect(structured).toMatchObject({ error: { data: { reason } } });
+    expect(mockESearch).not.toHaveBeenCalled();
+  });
+
+  it('promises no match for the Latin spelling', () => {
+    const entry = searchArticlesTool.errors?.find(({ reason }) => reason === 'non_latin_filter');
+    expect(entry?.retryable).toBe(false);
+    expect(`${entry?.when} ${entry?.recovery}`).not.toMatch(/\bfinds?\b|\bmatch(?:es)?\b/);
+  });
+
+  // ESearch's own counts and translations, 2026-12-28.
+  it.each<[Record<string, unknown>, number, string, string, string]>([
+    [{ author: 'Wang W 王伟' }, 112_069, 'wang w[Author]', 'Wang W 王伟[Author]', '王伟'],
+    [
+      { query: 'cancer', journal: 'Lancet 柳叶刀' },
+      15_790,
+      '"cancer"[All Fields] AND "Lancet"[Journal]',
+      'cancer AND "Lancet 柳叶刀"[Journal]',
+      '柳叶刀',
+    ],
+  ])('searches %j as before, naming what was dropped', async (args, count, ran, sent, word) => {
+    mockESearch.mockResolvedValue(eSearchResultOf(eSearchXml(count, ran)));
+    const { structured, text } = await run(args);
+
+    expect(mockESearch).toHaveBeenCalledTimes(1);
+    expect(mockESearch.mock.calls[0]?.[0]?.term).toBe(sent);
+    expect(structured).toMatchObject({ totalCount: count, effectiveQuery: sent });
+    expect(structured.notice).toMatch(
+      new RegExp(
+        `^PubMed drops letters that are neither Latin nor Greek, so it did not search for \`${word}\`\\. A filter value holding such a word was searched for the rest of it\\.`,
+      ),
+    );
+    expect(text).toContain(`so it did not search for ⟨code_inline:${word}⟩.`);
+  });
+
+  it.each([
+    ['cancer AND 癌症[tiab]', eSearchXml(301_094, '"cancer and"[Title/Abstract]'), '癌症'],
+    [
+      '王伟[au] AND cancer',
+      eSearchXml(
+        5_773_394,
+        '"cancer"[All Fields]',
+        '<ErrorList><FieldNotFound>au</FieldNotFound></ErrorList>',
+      ),
+      '王伟',
+    ],
+    [
+      '癌症',
+      eSearchXml(
+        0,
+        '      ',
+        '<WarningList><OutputMessage>No items found.</OutputMessage></WarningList>',
+      ),
+      '癌症',
+    ],
+  ])('sends the query %j as written and says only what was dropped', async (query, xml, word) => {
+    mockESearch.mockResolvedValue(eSearchResultOf(xml));
+    const { structured, text } = await run({ query });
+
+    expect(mockESearch.mock.calls[0]?.[0]?.term).toBe(query);
+    expect(structured.notice).toContain(`it did not search for \`${word}\`.`);
+    expect(structured.notice).toContain('write it in Latin letters.');
+    expect(structured.notice).not.toMatch(/field tag\(s\)|matched nothing for|spell_check/);
+    expect(text).toContain(`it did not search for ⟨code_inline:${word}⟩.`);
+  });
+
+  it('keeps the empty-result advice when only a filter lost a word', async () => {
+    mockESearch.mockResolvedValue(eSearchResultOf(eSearchXml(0, 'x')));
+    const { structured } = await run({ query: 'asthmma', author: 'Wang W 王伟' });
+    expect(structured.notice).toMatch(/it did not search for `王伟`\..* pubmed_spell_check/);
+  });
+
+  it.each([
+    'Müller J',
+    'Mu\u0308ller J',
+    'Øster K',
+    'Łukasz M',
+    'Şahin E',
+    'Đorđević A',
+    'Nguyễn VA',
+    'Weiß A',
+    'Işık M',
+    'Ｓｍｉｔｈ Ｊ',
+    'Oʼbrien C',
+    'TNF-α Study Group',
+  ])('searches the author %j with no notice', async (author) => {
+    mockESearch.mockResolvedValue(eSearchResultOf(eSearchXml(1, 'x')));
+    const { structured } = await run({ author, query: 'αβγ T cell' });
+    expect(structured).toMatchObject({ totalCount: 1, appliedFilters: { author } });
+    expect(structured).not.toHaveProperty('notice');
+  });
+});
+
+describe('searchArticlesTool queryTranslation, the search PubMed ran (issue #383)', () => {
+  beforeEach(() => {
+    mockESearch.mockReset();
+  });
+
+  /** The field on each surface; `rendered` is what the trailer's code span reads back as. */
+  const run = async (args: Record<string, unknown>) => {
+    const result = await runToolContract(searchArticlesTool, { maxResults: 0, ...args } as never);
+    const [, rendered] =
+      /⟨strong⟩PubMed Searched:⟨\/strong⟩ ⟨code_inline:([^\n]*)⟩(?:\n|$)/.exec(
+        readCommonMark(contractText(result)),
+      ) ?? [];
+    return {
+      structured: result.structuredContent as Record<string, unknown>,
+      raw: contractText(result),
+      rendered,
+    };
+  };
+
+  // ESearch's answers, 2026-12-28.
+  it('returns how PubMed mapped untagged words, the same text on both surfaces', async () => {
+    const translation =
+      '("semaglutide"[Supplementary Concept] OR "semaglutide"[All Fields] OR "semaglutide"[MeSH Terms]) AND ("aged"[MeSH Terms] OR "aged"[All Fields] OR "elderly"[All Fields] OR "elderlies"[All Fields] OR "elderly s"[All Fields] OR "elderlys"[All Fields])';
+    mockESearch.mockResolvedValue(eSearchResultOf(eSearchXml(1463, translation)));
+    const { structured, raw, rendered } = await run({ query: 'semaglutide elderly' });
+
+    expect(structured).toMatchObject({
+      totalCount: 1463,
+      effectiveQuery: 'semaglutide elderly',
+      queryTranslation: translation,
+    });
+    expect(raw).toContain(
+      `**Effective Query:** \`semaglutide elderly\`\n**PubMed Searched:** \`${translation}\`\n`,
+    );
+    expect(rendered).toBe(translation);
+    expect(structured).not.toHaveProperty('notice');
+  });
+
+  it.each([
+    ['wildcards and brackets', '"neoplas*"[All Fields] AND "metasta*"[Title/Abstract]'],
+    ['a backtick', '"5` utr"[All Fields]'],
+    ['backticks at each end', '``x`` OR y`'],
+    ['underscores and an HTML tag', '_a_ "<i>x</i>"[All Fields] &amp;'],
+    ['a field tag alone', '[au]'],
+  ])('renders %s exactly as PubMed wrote it', async (_label, translation) => {
+    mockESearch.mockResolvedValue({
+      ...eSearchResultOf(eSearchXml(1, 'x')),
+      queryTranslation: translation,
+    });
+    const { structured, rendered } = await run({ query: 'x' });
+    expect(structured.queryTranslation).toBe(translation);
+    expect(rendered).toBe(translation);
+  });
+
+  // 45 untagged words run to 11,274 characters; PubMed takes a query of up to 200,000.
+  it.each([11_274, 200_000, 1_000_000])('returns %i characters whole', async (length) => {
+    const clause = '"b`lymphocyte*"[MeSH Terms] OR ';
+    const translation = clause.repeat(Math.ceil(length / clause.length)).slice(0, length);
+    mockESearch.mockResolvedValue({
+      ...eSearchResultOf(eSearchXml(1, 'x')),
+      queryTranslation: translation,
+    });
+    const { structured, raw } = await run({ query: 'x' });
+    expect(structured.queryTranslation).toBe(translation);
+    expect(raw).toContain(`**PubMed Searched:** \`\`${translation}\`\`\n`);
+  });
+
+  it('has no key when PubMed reports a blank translation', async () => {
+    // ESearch answers `癌症` with a translation of spaces alone.
+    mockESearch.mockResolvedValue(eSearchResultOf(eSearchXml(0, '      ')));
+    const { structured, raw } = await run({ query: '癌症' });
+    expect(structured).not.toHaveProperty('queryTranslation');
+    expect(structured.notice).not.toContain('queryTranslation');
+    expect(raw).not.toContain('PubMed Searched');
+  });
+
+  it('is what the notice points at beside a word PubMed did not search', async () => {
+    mockESearch.mockResolvedValue(
+      eSearchResultOf(eSearchXml(301_094, '"cancer and"[Title/Abstract]')),
+    );
+    const { structured, rendered } = await run({ query: 'cancer AND 癌症[tiab]' });
+    expect(structured.notice).toMatch(/`queryTranslation` shows what ran\.$/);
+    expect(rendered).toBe('"cancer and"[Title/Abstract]');
+  });
+
+  describe('when a name is searched again under PubMed’s own', () => {
+    const FIRST = 'cancer AND "NEJM"[Journal]';
+    const LOOKUP = '(NEJM[Journal])';
+    const RERUN = 'cancer AND "n engl j med"[Journal]';
+    const down = () =>
+      new McpError(JsonRpcErrorCode.ServiceUnavailable, 'down', { reason: 'ncbi_unreachable' });
+    const answers = (byTerm: ReadonlyMap<string, object | Error>) =>
+      mockESearch.mockImplementation(async ({ term }: { term: string }) => {
+        const value = byTerm.get(term);
+        if (value instanceof Error) throw value;
+        return value;
+      });
+    const FIRST_ANSWER = [
+      FIRST,
+      eSearchResultOf(eSearchXml(0, FIRST, quotedMiss('"NEJM"[Journal]'))),
+    ] as const;
+    const LOOKUP_ANSWER = [
+      LOOKUP,
+      eSearchResultOf(eSearchXml(88_686, '"n engl j med"[Journal]')),
+    ] as const;
+
+    it('is the second search’s, never the first’s or the lookup’s', async () => {
+      const ran = '("neoplasms"[MeSH Terms] OR "cancer"[All Fields]) AND "n engl j med"[Journal]';
+      answers(
+        new Map<string, object>([
+          FIRST_ANSWER,
+          LOOKUP_ANSWER,
+          [RERUN, eSearchResultOf(eSearchXml(14_239, ran))],
+        ]),
+      );
+      const { structured, rendered } = await run({ query: 'cancer', journal: 'NEJM' });
+      expect(structured).toMatchObject({ effectiveQuery: RERUN, queryTranslation: ran });
+      expect(rendered).toBe(ran);
+    });
+
+    it.each<[string, (readonly [string, object | Error])[]]>([
+      ['lookup', [[LOOKUP, down()]]],
+      ['second search', [LOOKUP_ANSWER, [RERUN, down()]]],
+    ])('is the first search’s when the %s fails', async (_step, later) => {
+      answers(new Map<string, object | Error>([FIRST_ANSWER, ...later]));
+      const { structured, rendered } = await run({ query: 'cancer', journal: 'NEJM' });
+      expect(structured).toMatchObject({ effectiveQuery: FIRST, queryTranslation: FIRST });
+      expect(rendered).toBe(FIRST);
+    });
   });
 });
 

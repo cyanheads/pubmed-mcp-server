@@ -15,7 +15,12 @@ import {
   tagNameOf,
   textOf,
 } from '@/services/ncbi/parsing/pmc-xml-helpers.js';
-import { flattenInlineMarkup, NcbiResponseHandler } from '@/services/ncbi/response-handler.js';
+import {
+  dropElement,
+  flattenInlineMarkup,
+  NcbiResponseHandler,
+} from '@/services/ncbi/response-handler.js';
+import { cpuMsPerCall } from '../../_helpers.js';
 
 vi.mock('@cyanheads/mcp-ts-core/utils', () => ({
   logger: {
@@ -1107,6 +1112,107 @@ describe('an ESummary notice’s RefSource and Note are exempt from numeric coer
 
     expect(references[0]?.PMID).toBe(0);
     expect(summary.Note).toBe(7);
+  });
+});
+
+// ─── An element dropped before parsing (#384) ────────────────────────────────
+
+describe('dropElement (#384)', () => {
+  it.each([
+    ['the element, wherever it stands', '<a><X>1</X><b/><X>2</X></a>', '<a><b/></a>'],
+    ['an empty one', '<a><X></X>t</a>', '<a>t</a>'],
+    ['one spanning lines', '<a>\n<X>\n<c>1</c>\r\n</X>\n</a>', '<a>\n\n</a>'],
+    ['the whole text', '<X>1</X>', ''],
+    ['nothing from a text without it', '<a><b>1</b></a>', '<a><b>1</b></a>'],
+    ['nothing from an empty text', '', ''],
+    ['no self-closing one', '<a><X/><X />t</a>', '<a><X/><X />t</a>'],
+    ['no element with attributes', '<a><X n="1">1</X></a>', '<a><X n="1">1</X></a>'],
+    ['no element whose name only starts with it', '<a><Xs>1</Xs></a>', '<a><Xs>1</Xs></a>'],
+    ['no opener cut off from its closer', '<a><X>1</X><X>2', '<a><X>2'],
+    ['no opener cut off inside its closer', '<a><X>2</X', '<a><X>2</X'],
+  ])('removes %s', (_label, xml, expected) => {
+    expect(dropElement(xml, 'X')).toBe(expected);
+  });
+
+  it('leaves a self-closing or attributed element to be parsed, and the text around it whole', () => {
+    const parse = (samples: string) =>
+      createHandler().parseAndHandleResponse<{ r: Record<string, unknown> }>(
+        `<r>${samples}<n>1</n></r>`,
+        'esummary',
+        { retmode: 'xml', omitElement: 'Samples' },
+      ).r;
+    expect(parse('<Samples><n>7</n></Samples>')).toEqual({ n: 1 });
+    expect(parse('')).toEqual({ n: 1 });
+    expect(parse('<Samples/>')).toEqual({ Samples: '', n: 1 });
+    expect(parse('<Samples k="v"><s>7</s></Samples>')).toEqual({
+      Samples: { '@_k': 'v', s: 7 },
+      n: 1,
+    });
+  });
+
+  it('keeps a body cut off inside the element invalid', () => {
+    for (const cut of ['<r><n>1</n><Samples>', '<r><Samples>1</Samples><Samples><s>2</s>']) {
+      expect(() =>
+        createHandler().parseAndHandleResponse(cut, 'esummary', {
+          retmode: 'xml',
+          omitElement: 'Samples',
+        }),
+      ).toThrow('Received invalid XML from NCBI.');
+    }
+  });
+
+  it('removes nothing unless asked to', () => {
+    expect(
+      createHandler().parseAndHandleResponse('<r><Samples>1</Samples></r>', 'esummary', {
+        retmode: 'xml',
+      }),
+    ).toEqual({ r: { Samples: 1 } });
+  });
+
+  it.each<[string, (n: number) => string]>([
+    ['openers with no closer', (n) => '<X>'.repeat(n / 3)],
+    ['openers with one closer', (n) => `${'<X>'.repeat(n / 3)}</X>`],
+    ['closers with no opener', (n) => '</X>'.repeat(n / 4)],
+    ['empty elements', (n) => '<X></X>'.repeat(n / 7)],
+    ['openers cut before their end', (n) => '<X'.repeat(n / 2)],
+    ['closers cut before their end', (n) => `<X>${'</X'.repeat(n / 3)}`],
+    ['a long digit run in one element', (n) => `<X>${'1'.repeat(n)}</X>`],
+    ['one long line ending in a break', (n) => `<X>${'§1 x'.repeat(n / 4)}\n</X>`],
+    ['line breaks throughout', (n) => `<X>${'  \r\n'.repeat(n / 4)}`],
+  ])(
+    'scales linearly from 5k to 320k characters: %s',
+    (_label, build) => {
+      // Each size is checked before the next runs, with the 5k baseline timed again
+      // beside it so a core switch between readings cannot skew the ratio.
+      const base = build(5_000);
+      const baselines: number[] = [];
+      let largest = 0;
+      for (let n = 5_000; n <= 320_000; n *= 2) {
+        const xml = build(n);
+        baselines.push(cpuMsPerCall(5_000, () => dropElement(base, 'X')));
+        largest = cpuMsPerCall(n, () => dropElement(xml, 'X'));
+        expect(largest).toBeLessThan(200);
+      }
+      // Linear work grows 64× across the span; quadratic grows 4096×.
+      expect(largest / Math.max(...baselines, 0.0005)).toBeLessThan(256);
+    },
+    0,
+  );
+});
+
+describe('a GEO record’s title is exempt from numeric coercion (#384)', () => {
+  const title = (tag: string) =>
+    createHandler().parseAndHandleResponse<{
+      eSummaryResult: { DocumentSummarySet: { DocumentSummary: Record<string, unknown> } };
+    }>(
+      `<eSummaryResult><DocumentSummarySet status="OK"><DocumentSummary uid="1"><${tag}>007</${tag}></DocumentSummary></DocumentSummarySet></eSummaryResult>`,
+      'esummary',
+      { retmode: 'xml' },
+    ).eSummaryResult.DocumentSummarySet.DocumentSummary[tag];
+
+  it('keeps `title` as text and leaves a PubMed summary’s `Title` coerced as before', () => {
+    expect(title('title')).toBe('007');
+    expect(title('Title')).toBe(7);
   });
 });
 

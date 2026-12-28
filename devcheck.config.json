@@ -6,13 +6,14 @@
       "typescript",
       "tsc-alias",
       "@cyanheads/mcp-ts-core",
+      "@opentelemetry/api",
       "depcheck",
       "@socketsecurity/bun-security-scanner"
     ],
     "ignorePatterns": []
   },
   "outdated": {
-    "allowlist": ["fast-check"]
+    "allowlist": ["@opentelemetry/api"]
   },
   "lint": {},
   "packaging": {

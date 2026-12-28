@@ -51,13 +51,14 @@ function xmlResponse(body: string, init: ResponseInit = {}) {
  * status-mapped `McpError` carrying `errorSource: 'FetchHttpError'`, never
  * resolves with the failing `Response`. `expectedStatuses` only lowers the log
  * severity. Mocking a resolved 404/503 `Response` models a state the real helper
- * cannot produce, and certifies branches that never execute. (#90)
+ * cannot produce, and certifies branches that never execute. (#90) `retryAfter`
+ * is the header read as whole seconds, whichever form it was sent in.
  */
 function httpErrorRejection(
   status: number,
   code: JsonRpcErrorCode,
   body = '',
-  retryAfter?: string,
+  retryAfter?: number,
 ) {
   return new McpError(code, `Fetch failed for <upstream>. Status: ${status}`, {
     status,
@@ -805,11 +806,11 @@ describe('EuropePmcService.search — upstream failures and empty envelopes (#15
 
     it('carries a 503 Retry-After through to the terminal error', async () => {
       mockFetchWithTimeout.mockRejectedValue(
-        httpErrorRejection(503, JsonRpcErrorCode.ServiceUnavailable, 'down', '9'),
+        httpErrorRejection(503, JsonRpcErrorCode.ServiceUnavailable, 'down', 9),
       );
       await expect(service().search({ query: 'cancer' })).rejects.toMatchObject({
         code: JsonRpcErrorCode.ServiceUnavailable,
-        data: { reason: 'europepmc_unreachable', retryAfter: '9' },
+        data: { reason: 'europepmc_unreachable', retryAfter: 9 },
       });
     });
 
@@ -845,12 +846,12 @@ describe('EuropePmcService.search — upstream failures and empty envelopes (#15
 
     it('ends an exhausted 429 as europepmc_rate_limited, keeping its retryAfter', async () => {
       mockFetchWithTimeout.mockRejectedValue(
-        httpErrorRejection(429, JsonRpcErrorCode.RateLimited, '', '7'),
+        httpErrorRejection(429, JsonRpcErrorCode.RateLimited, '', 7),
       );
       const err = (await service()
         .search({ query: 'cancer' })
         .catch((e: unknown) => e)) as McpError;
-      expect(err.data?.retryAfter).toBe('7');
+      expect(err.data?.retryAfter).toBe(7);
       expectSpent(err, JsonRpcErrorCode.RateLimited, 'europepmc_rate_limited', 'search');
       expect(mockFetchWithTimeout).toHaveBeenCalledTimes(EXHAUSTED);
     });
@@ -859,6 +860,7 @@ describe('EuropePmcService.search — upstream failures and empty envelopes (#15
       ['citations', 'citations(31295471)', (s: Svc) => s.citations('31295471', 25, 1)],
       ['references', 'references(31295471)', (s: Svc) => s.references('31295471', 25, 1)],
       ['fullTextXml', 'fullTextXml(PMC8371605)', (s: Svc) => s.fullTextXml('PMC8371605', 'PMC')],
+      ['bookXml', 'bookXml(28613623)', (s: Svc) => s.bookXml('28613623', 'MED')],
     ] as const)(
       'ends an exhausted request timeout on %s as europepmc_timed_out (#315)',
       async (_endpoint, label, call) => {
@@ -2083,7 +2085,7 @@ describe('EuropePmcService request pacing', () => {
     recordStarts(() => {
       if (failed) return Promise.resolve(results());
       failed = true;
-      return Promise.reject(httpErrorRejection(429, JsonRpcErrorCode.RateLimited, '', '3'));
+      return Promise.reject(httpErrorRejection(429, JsonRpcErrorCode.RateLimited, '', 3));
     });
     const service = makeService({ maxRetries: 3 });
 
@@ -2092,6 +2094,40 @@ describe('EuropePmcService request pacing', () => {
 
     await expect(call).resolves.toMatchObject({ hitCount: 1 });
     expect(starts).toEqual([0, 3_000]);
+  });
+
+  /**
+   * The wait read from the header Europe PMC sends, through the real
+   * `fetchWithTimeout`: every retry starts 3 s after the last, where the backoff
+   * would wait 1 s and then 2 s, and the seconds reach the caller as a number.
+   */
+  it.each([
+    ['a count of seconds', () => '3'],
+    ['an HTTP date', () => new Date(Date.now() + 3_000).toUTCString()],
+  ])('waits a Retry-After header naming %s, and reports it in seconds', async (_form, header) => {
+    vi.setSystemTime(new Date('2026-12-28T12:00:00Z'));
+    const start = Date.now();
+    const fetchStub = vi.fn(async () => {
+      starts.push(Date.now() - start);
+      return new Response('busy', { status: 429, headers: { 'retry-after': header() } });
+    });
+    vi.stubGlobal('fetch', fetchStub);
+    mockFetchWithTimeout.mockImplementation(realFetchWithTimeout);
+
+    try {
+      const outcome = expect(
+        makeService({ maxRetries: 2 }).search({ query: 'a' }),
+      ).rejects.toMatchObject({
+        code: JsonRpcErrorCode.RateLimited,
+        data: { reason: 'europepmc_rate_limited', attempts: 3, retryAfter: 3 },
+      });
+      await vi.advanceTimersByTimeAsync(20_000);
+      await outcome;
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(starts).toEqual([0, 3_000, 6_000]);
   });
 
   it('paces the first-page probe for a 503 cursor through the queue like any request (#180)', async () => {
@@ -2164,8 +2200,8 @@ describe('EuropePmcService request pacing', () => {
    * `europepmc_rate_limited` with the attempt's own message and `retryAfter`. (#315)
    */
   it.each([
-    ['exceeds the 30 s backoff cap', '120', DEADLINE_MS],
-    ['outlasts the time left of a 5 s deadline', '10', 5_000],
+    ['exceeds the 30 s backoff cap', 120, DEADLINE_MS],
+    ['outlasts the time left of a 5 s deadline', 10, 5_000],
   ])(
     'fails fast as europepmc_rate_limited when the 429 Retry-After %s',
     async (_case, retryAfter, totalDeadlineMs) => {
@@ -2197,7 +2233,7 @@ describe('EuropePmcService request pacing', () => {
       'a search 503 whose Retry-After exceeds the 30 s backoff cap',
       503,
       'europepmc_unreachable',
-      '120',
+      120,
       DEADLINE_MS,
       'search',
       (s: InstanceType<typeof EuropePmcService>) => s.search({ query: 'a' }),
@@ -2206,7 +2242,7 @@ describe('EuropePmcService request pacing', () => {
       'a search 504 whose Retry-After outlasts the time left of a 5 s deadline',
       504,
       'europepmc_timed_out',
-      '10',
+      10,
       5_000,
       'search',
       (s: InstanceType<typeof EuropePmcService>) => s.search({ query: 'a' }),
@@ -2215,7 +2251,7 @@ describe('EuropePmcService request pacing', () => {
       'a fullTextXml 503 whose Retry-After exceeds the 30 s backoff cap',
       503,
       'europepmc_unreachable',
-      '120',
+      120,
       DEADLINE_MS,
       'fullTextXml(PMC1)',
       (s: InstanceType<typeof EuropePmcService>) => s.fullTextXml('PMC1', 'PMC'),
@@ -2224,7 +2260,7 @@ describe('EuropePmcService request pacing', () => {
       'a references 504 whose Retry-After exceeds the 30 s backoff cap',
       504,
       'europepmc_timed_out',
-      '120',
+      120,
       DEADLINE_MS,
       'references(1)',
       (s: InstanceType<typeof EuropePmcService>) => s.references('1', 10, 1),
@@ -2374,6 +2410,7 @@ describe('EuropePmcService total deadline (#305)', () => {
       (s: Service) => s.fetchRecords([{ source: 'MED', epmcId: '9500320' }]),
     ],
     ['fullTextXml', 'fullTextXml(PMC8371605)', (s: Service) => s.fullTextXml('PMC8371605', 'PMC')],
+    ['bookXml', 'bookXml(28613623)', (s: Service) => s.bookXml('28613623', 'MED')],
     ['citations', 'citations(9500320)', (s: Service) => s.citations('9500320', 25, 1)],
   ] as const)(
     'ends a %s against a Europe PMC that never answers at the deadline, aborting the request in flight then',
@@ -2685,6 +2722,11 @@ describe('EuropePmcService total deadline (#305)', () => {
         'fullTextXml(PMC8371605)',
         (s: Service, deadline: CallDeadline) =>
           s.fullTextXml('PMC8371605', 'PMC', undefined, deadline),
+      ],
+      [
+        'bookXml',
+        'bookXml(28613623)',
+        (s: Service, deadline: CallDeadline) => s.bookXml('28613623', 'MED', undefined, deadline),
       ],
       [
         'citations',
@@ -3033,6 +3075,128 @@ describe('EuropePmcService.fullTextXml', () => {
     const url = mockFetchWithTimeout.mock.calls[0]?.[0] as string;
     expect(url).toMatch(/\/PPR123\/fullTextXML$/);
     expect(url).not.toContain('/PPR/PPR123/');
+  });
+});
+
+describe('EuropePmcService.bookXml (#382)', () => {
+  const CHAPTER = '<book-part-wrapper><book-part book-part-type="chapter"/></book-part-wrapper>';
+  /** Europe PMC's own body for an HTTP 500 on this endpoint. */
+  const HTTP_500 =
+    '{"timestamp":"2026-12-28T16:13:37.537+00:00","status":500,"error":"Internal Server Error","path":"/europepmc/webservices/rest/30234940/bookXML"}';
+
+  beforeEach(() => {
+    mockFetchWithTimeout.mockReset();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('requests the record by its own id and returns the body as sent', async () => {
+    mockFetchWithTimeout.mockResolvedValue(xmlResponse(CHAPTER));
+
+    expect(await makeService().bookXml('28613623', 'MED')).toEqual({
+      kind: 'found',
+      xml: CHAPTER,
+      epmcId: '28613623',
+      source: 'MED',
+    });
+    expect(sentRoutes()).toEqual([`GET ${EPMC_REST}/28613623/bookXML`]);
+  });
+
+  it('returns `not-available` for a 404 alone, without retrying', async () => {
+    mockFetchWithTimeout.mockRejectedValue(
+      httpErrorRejection(404, JsonRpcErrorCode.NotFound, 'nope'),
+    );
+
+    expect(await makeService({ maxRetries: 3 }).bookXml('1', 'MED')).toEqual({
+      kind: 'not-available',
+      reason: 'EPMC has no bookXML for this record',
+    });
+    expect(mockFetchWithTimeout).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands an empty 200 body on, so its parse fails rather than reading as no text', async () => {
+    mockFetchWithTimeout.mockResolvedValue(xmlResponse(' '));
+    const service = makeService();
+
+    const result = await service.bookXml('28613623', 'MED');
+
+    expect(result).toMatchObject({ kind: 'found', xml: ' ' });
+    expect(() => service.parseBookXml(' ')).toThrowError(/invalid XML from Europe PMC/i);
+  });
+
+  it('retries an HTTP 500 and returns what the next attempt gets', async () => {
+    vi.useFakeTimers();
+    mockFetchWithTimeout.mockImplementation(realFetchWithTimeout);
+    const fetched = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(HTTP_500, { status: 500 }))
+      .mockResolvedValueOnce(xmlResponse(CHAPTER));
+
+    const call = makeService({ maxRetries: 3 }).bookXml('30234940', 'MED');
+    await vi.runAllTimersAsync();
+
+    expect(await call).toMatchObject({ kind: 'found', xml: CHAPTER });
+    expect(fetched).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails an HTTP 500 that every attempt draws', async () => {
+    vi.useFakeTimers();
+    mockFetchWithTimeout.mockImplementation(realFetchWithTimeout);
+    const fetched = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => new Response(HTTP_500, { status: 500 }));
+
+    const failure = expect(
+      makeService({ maxRetries: 3 }).bookXml('30234940', 'MED'),
+    ).rejects.toThrowError(/Status: 500 \(failed after 4 attempts\)$/);
+    await vi.runAllTimersAsync();
+
+    await failure;
+    expect(fetched).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('EuropePmcService.parseBookXml (#382)', () => {
+  /** Europe PMC's answer, under HTTP 200, for a record it holds no text for. */
+  const REFUSAL =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><ns4:fullTextXMLBean xmlns:ns4="http://webservice.cdb.ebi.ac.uk/"><fullTextXML><message>Article is not either Open Access article or a valid NBK/PM ID</message></fullTextXML></ns4:fullTextXMLBean>';
+
+  it.each([
+    [
+      'book-part-wrapper',
+      '<?xml version="1.0"?><!DOCTYPE book-part-wrapper PUBLIC "-//NLM//DTD BITS Book Interchange DTD v2.0 20151225//EN" "BITS-book2.dtd"><book-part-wrapper><book-part/></book-part-wrapper>',
+    ],
+    ['book-part', '<?xml version="1.0"?><book-part book-part-type="chapter"><body/></book-part>'],
+  ])('returns the <%s> root of a book', (root, xml) => {
+    expect(makeService().parseBookXml(xml)).toHaveProperty(root);
+  });
+
+  it('returns nothing for the refusal Europe PMC sends in its place', () => {
+    expect(makeService().parseBookXml(REFUSAL)).toBeUndefined();
+  });
+
+  it.each([
+    ['a body cut short', '<book-part-wrapper><book-part>', /invalid XML from Europe PMC/i],
+    ['an empty body', '', /invalid XML from Europe PMC/i],
+    ['JSON', '{"message":"x"}', /invalid XML from Europe PMC/i],
+    [
+      'a web page',
+      '<html><body><p>Down for maintenance</p></body></html>',
+      /neither a book nor a refusal/,
+    ],
+    ['an article', '<article><body/></article>', /neither a book nor a refusal/],
+  ])('fails on %s, which says nothing about the record', (_label, body, message) => {
+    const parse = () => makeService().parseBookXml(body);
+
+    expect(parse).toThrowError(message);
+    expect(parse).toThrowError(
+      expect.objectContaining({
+        code: JsonRpcErrorCode.SerializationError,
+        data: expect.objectContaining({ reason: 'europepmc_invalid_response' }),
+      }),
+    );
   });
 });
 
@@ -3642,6 +3806,7 @@ describe('a body read failure keeps the request URL out of its message', () => {
   it.each([
     ['search', () => client().search({ query: 'asthma' })],
     ['fullTextXml', () => client().fullTextXml('PMC1')],
+    ['bookXml', () => client().bookXml('28613623')],
     ['citations', () => client().citations('31295471', 10, 1)],
   ])('%s', async (_label, call) => {
     const url =

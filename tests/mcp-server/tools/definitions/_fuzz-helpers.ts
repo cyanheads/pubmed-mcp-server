@@ -34,7 +34,7 @@ import {
   zodToArbitrary,
 } from '@cyanheads/mcp-ts-core/testing/fuzz';
 import type { AnyToolDefinition } from '@cyanheads/mcp-ts-core/tools';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import type { Mock } from 'vitest';
 import { vi } from 'vitest';
 
@@ -67,6 +67,7 @@ export interface MockNcbiService {
   eSearch: Mock;
   eSpell: Mock;
   eSummary: Mock;
+  geoSeries: Mock;
   idConvert: Mock;
 }
 
@@ -80,6 +81,9 @@ export interface MockNcbiService {
  * articles), everything else returns a `PubmedArticleSet` holding two
  * `PubmedArticle`s and one `PubmedBookArticle`, the mixed shape a real EFetch
  * batch can return.
+ *
+ * `geoSeries` lists two series for the first article asked about, one of them with
+ * no field but its accession, and none for the rest. (#384)
  */
 export function createMockNcbiService(): MockNcbiService {
   return {
@@ -102,6 +106,27 @@ export function createMockNcbiService(): MockNcbiService {
       hasSuggestion: false,
     }),
     eInfo: vi.fn().mockResolvedValue({}),
+    geoSeries: vi.fn().mockImplementation(async (pmids: readonly string[]) => ({
+      status: 'described',
+      byPmid: new Map(
+        pmids.map((pmid, i) => [
+          pmid,
+          i === 0
+            ? [
+                {
+                  accession: 'GSE159114',
+                  title: 'Series [RNA-Seq]',
+                  types: ['Other'],
+                  organisms: ['Homo sapiens'],
+                  sampleCount: 12,
+                },
+                { accession: 'GSE1' },
+              ]
+            : [],
+        ]),
+      ),
+      undescribed: [],
+    })),
     eCitMatch: vi.fn().mockResolvedValue([]),
     idConvert: vi.fn().mockResolvedValue([]),
   };
@@ -290,14 +315,13 @@ export async function fuzzToolStrict(
   if (seed !== undefined) fcParams.seed = seed;
 
   /** The first generated input the schema accepts: the base the single-field probes vary. */
-  const accepted = fc
-    .sample(validArb, { numRuns: 20, ...(seed !== undefined && { seed }) })
+  const accepted = (await fc.sample(validArb, { numRuns: 20, ...(seed !== undefined && { seed }) }))
     .map((raw) => mapInput(raw))
     .find((input) => def.input.safeParse(input).success);
 
   // Phase 1 — valid inputs (pre-parsed through schema)
   await fc.assert(
-    fc.asyncProperty(validArb, async (raw) => {
+    fc.property(validArb, async (raw) => {
       report.totalRuns++;
       const parsed = def.input.safeParse(mapInput(raw));
       if (!parsed.success) return; // Arbitrary missed a constraint; Zod rejected. Skip.
@@ -334,7 +358,7 @@ export async function fuzzToolStrict(
         )
       : wholeObject;
   await fc.assert(
-    fc.asyncProperty(advArb, async (raw) => {
+    fc.property(advArb, async (raw) => {
       report.totalRuns++;
       const parsed = def.input.safeParse(raw);
       if (!parsed.success) return;

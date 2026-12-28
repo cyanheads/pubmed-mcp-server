@@ -8,7 +8,8 @@
 
 /**
  * PubMed search field tags, lowercased: the tags in PubMed's search-field help,
- * their full names, and ESearch's own field names, each confirmed live to be
+ * their full names, ESearch's own field names, and the other names ESearch reads
+ * for the same fields, each confirmed live to be
  * read as a field tag — a bare `[pdat]` returns "No items found." PubMed searches
  * the content of any other bracket as text (`[18F]`, `[cancer]`, `[smith j]`, and
  * `[ab]` all return matches). A tag missing here fails safe: its bare form is
@@ -33,6 +34,10 @@ const PUBMED_FIELD_TAGS: ReadonlySet<string> = new Set(
     'print publication date|publication date|publication type|publisher|publisher id',
     'secondary source id|subheading|subject - personal name|supplementary concept|text word',
     'title/abstract|transliterated title',
+    'affil|author - full|author name|collective name|country|cy|date|date - entrez|date completed',
+    'date revised|ec|entrez date|fauth|first author|full investigator|grant|grant number',
+    'investigator - full|is|journal name|last author|lauth|mj|nlmid|page number|personal name',
+    'pharm action|pii|substance|substance name|text|title word|title/abstract word|uid',
   ]
     .join('|')
     .split('|'),
@@ -52,7 +57,10 @@ const FREE_TEXT_FIELD_TAGS: ReadonlySet<string> = new Set([
   'ti',
   'title',
   'titl',
+  'title word',
+  'title/abstract word',
   'tw',
+  'text',
   'text word',
   'word',
   'ot',
@@ -84,11 +92,15 @@ const FIELD_TAG_GROUPS: ReadonlyMap<string, Exclude<FieldTagGroup, 'other'>> = n
     'mesh terms',
     'majr',
     'mesh major topic',
+    'mj',
     'nm',
     'subs',
+    'substance',
+    'substance name',
     'supplementary concept',
     'pa',
     'papx',
+    'pharm action',
     'pharmacological action',
     'sh',
     'subh',
@@ -98,9 +110,26 @@ const FIELD_TAG_GROUPS: ReadonlyMap<string, Exclude<FieldTagGroup, 'other'>> = n
     'ptyp',
     'publication type',
   ].map((tag) => [tag, 'mesh'] as const),
-  ...['ta', 'jour', 'journal'].map((tag) => [tag, 'journal'] as const),
+  ...['ta', 'is', 'jour', 'journal', 'journal name', 'nlmid'].map(
+    (tag) => [tag, 'journal'] as const,
+  ),
   ...['la', 'lang', 'language'].map((tag) => [tag, 'language'] as const),
 ]);
+
+/**
+ * The field tags that search PubMed's index of authors' own names — Author, Author -
+ * First, Author - Last, and Full Author Name, by tag, full name, or ESearch field
+ * name — and no group, investigator, or subject of a record. (#377)
+ */
+const AUTHOR_NAME_FIELD_TAGS: ReadonlySet<string> = new Set(
+  [
+    'au|auth|author|author name|full|1au|author - first|faut|fauth|first author',
+    'first author name|author - last|last author|last author name|lastau|laut|lauth',
+    'author - full|fau|full author name',
+  ]
+    .join('|')
+    .split('|'),
+);
 
 /**
  * The fields PubMed runs a proximity search (`"words"[field:~N]`) in, by tag or
@@ -182,6 +211,11 @@ export function fieldTagGroup(content: string): FieldTagGroup | undefined {
   const tag = tagName(content);
   if (!PUBMED_FIELD_TAGS.has(tag)) return;
   return FIELD_TAG_GROUPS.get(tag) ?? 'other';
+}
+
+/** Whether a bracket's content names a field of authors' own names. Linear in `content`. */
+export function isAuthorNameTag(content: string): boolean {
+  return AUTHOR_NAME_FIELD_TAGS.has(tagName(content));
 }
 
 /**

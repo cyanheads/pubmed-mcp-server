@@ -125,6 +125,8 @@ async function buildService(env: Record<string, string> = {}): Promise<NcbiServi
     // The server defaults, pinned so the ladder timings above hold.
     NCBI_MAX_RETRIES: '6',
     NCBI_TOTAL_DEADLINE_MS: '50000',
+    // Past the total deadline, so a request that hangs ends on the deadline.
+    NCBI_TIMEOUT_MS: '60000',
     ...env,
   };
   for (const [name, value] of Object.entries(settings)) vi.stubEnv(name, value);

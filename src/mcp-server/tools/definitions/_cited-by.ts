@@ -8,6 +8,8 @@
  * @module src/mcp-server/tools/definitions/_cited-by
  */
 
+import { BoundedCache } from '@cyanheads/mcp-ts-core/utils';
+
 /** Largest value a merged list holds: PMIDs are stored as unsigned 32-bit integers. */
 const MAX_STORED_PMID = 0xffff_ffff;
 
@@ -82,33 +84,26 @@ export interface CitingList {
   readonly source: 'icite' | 'ncbi';
 }
 
-/** One cached list with the bytes it counts against the bound and its expiry (`Date.now()`). */
-interface CachedList {
-  readonly expiresAt: number;
-  readonly list: CitingList;
-  readonly sizeBytes: number;
-}
-
 /**
- * Heap one cache entry holds beside its list's and its text's own bytes — the map slot,
- * the entry and list objects, and the typed array's header — measured at 237 bytes
- * on Bun and 365 on Node for an empty list, and counted with margin, so a list of no
- * citers still costs room and an unbounded number of them cannot pile up.
+ * Heap a cached list holds beside its PMIDs and its text — the list object and the
+ * typed array's header — on top of the 200 bytes `BoundedCache` counts for every entry.
+ * An entry with an empty list measured 237 bytes on Bun and 365 on Node, and the two
+ * count 512, so a list of no citers still costs room and an unbounded number of them
+ * cannot pile up.
  */
-export const CACHE_ENTRY_OVERHEAD_BYTES = 512;
+const LIST_OVERHEAD_BYTES = 312;
 
 /** Most bytes one character of a held string takes: strings are stored as UTF-16 at widest. */
 const BYTES_PER_CHAR = 2;
 
 /**
- * The bytes an entry counts: its list's, {@link CACHE_ENTRY_OVERHEAD_BYTES}, and its
- * text's. A filtered list's key holds the caller's query and its notices quote it, so
- * neither has a fixed length.
+ * The bytes a list counts beside its key's, which `BoundedCache` counts itself. A
+ * filtered list's notices quote the caller's query, so they have no fixed length.
  */
-function entryBytes(key: string, list: CitingList): number {
-  let chars = key.length;
+function listBytes(list: CitingList): number {
+  let chars = 0;
   for (const notice of list.filter?.notices ?? []) chars += notice.length;
-  return list.pmids.byteLength + CACHE_ENTRY_OVERHEAD_BYTES + chars * BYTES_PER_CHAR;
+  return list.pmids.byteLength + LIST_OVERHEAD_BYTES + chars * BYTES_PER_CHAR;
 }
 
 /**
@@ -122,51 +117,13 @@ export const CITED_BY_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 export const CITED_BY_CACHE_TTL_MS = 60 * 60 * 1000;
 
 /**
- * Lists by key — a merged `cited_by` list by its source PMID, a filtered list by
- * `filteredListKey` — held for `ttlMs` and bounded by the bytes they hold (`maxBytes`,
- * counted by {@link entryBytes}): the least recently used lists are evicted to make
- * room, and a list larger than the whole bound is not cached at all.
+ * A cache of lists by key — a merged `cited_by` list by its source PMID, a filtered
+ * list by `filteredListKey` — held for `ttlMs` and bounded by the bytes they hold
+ * (`maxBytes`, counted by {@link listBytes}): the least recently used lists are evicted
+ * to make room, and a list larger than the whole bound is not cached at all.
  */
-export class CitingListCache {
-  readonly #entries = new Map<string, CachedList>();
-  readonly #maxBytes: number;
-  #sizeBytes = 0;
-  readonly #ttlMs: number;
-
-  constructor(maxBytes: number, ttlMs: number) {
-    this.#maxBytes = maxBytes;
-    this.#ttlMs = ttlMs;
-  }
-
-  /** The list cached for `key` while it is fresh, now the most recently used. */
-  get(key: string): CitingList | undefined {
-    const entry = this.#entries.get(key);
-    if (!entry) return;
-    this.#remove(key, entry);
-    if (entry.expiresAt <= Date.now()) return;
-    this.#entries.set(key, entry);
-    this.#sizeBytes += entry.sizeBytes;
-    return entry.list;
-  }
-
-  /** Caches `list` for `key`, replacing any list cached for it. */
-  set(key: string, list: CitingList): void {
-    const held = this.#entries.get(key);
-    if (held) this.#remove(key, held);
-    const sizeBytes = entryBytes(key, list);
-    if (sizeBytes > this.#maxBytes) return;
-    for (const [oldest, entry] of this.#entries) {
-      if (this.#sizeBytes + sizeBytes <= this.#maxBytes) break;
-      this.#remove(oldest, entry);
-    }
-    this.#entries.set(key, { list, sizeBytes, expiresAt: Date.now() + this.#ttlMs });
-    this.#sizeBytes += sizeBytes;
-  }
-
-  #remove(key: string, entry: CachedList): void {
-    this.#entries.delete(key);
-    this.#sizeBytes -= entry.sizeBytes;
-  }
+export function createListCache(maxBytes: number, ttlMs: number): BoundedCache<CitingList> {
+  return new BoundedCache({ name: 'related-lists', maxBytes, ttlMs, sizeOf: listBytes });
 }
 
 /** One of the two `cited_by` sources that did not answer, as the provider chain records it. */
@@ -223,6 +180,10 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
  * waiting and rejects with its own abort reason while the load runs on for the
  * others. Only when every waiting call has been cancelled is the load aborted, and
  * the next call for the key starts a new one.
+ *
+ * `BoundedCache.getOrLoad` shares a load the same way and caches what it resolves to.
+ * This one is for a load whose result says more than the list a later page may be
+ * served: a {@link CitedByLoad} also names the source that did not answer.
  */
 export class SingleFlight<T> {
   readonly #flights = new Map<string, Flight<T>>();
@@ -258,10 +219,7 @@ export class SingleFlight<T> {
 }
 
 /** The merged `cited_by` lists and the filtered lists this process keeps for later pages. */
-export const citedByCache = new CitingListCache(CITED_BY_CACHE_MAX_BYTES, CITED_BY_CACHE_TTL_MS);
+export const citedByCache = createListCache(CITED_BY_CACHE_MAX_BYTES, CITED_BY_CACHE_TTL_MS);
 
 /** The `cited_by` loads in progress, by source PMID. */
 export const citedByFlights = new SingleFlight<CitedByLoad>();
-
-/** The filters in progress, by `filteredListKey`, apart from the loads of the lists they filter. */
-export const filterFlights = new SingleFlight<CitingList>();

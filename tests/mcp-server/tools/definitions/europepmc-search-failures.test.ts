@@ -125,7 +125,7 @@ function stubFetch(replies: Reply[]) {
 type ErrorEnvelope = {
   code: number;
   message: string;
-  data?: { reason?: string; retryAfter?: string; retryable?: boolean; recovery?: { hint: string } };
+  data?: { reason?: string; retryAfter?: number; retryable?: boolean; recovery?: { hint: string } };
 };
 
 /**
@@ -283,7 +283,7 @@ describe.each([
 
   /**
    * A 429 keeps RateLimited and the `retryAfter` it named, and carries the shared
-   * recovery — wait as long as `retryAfter` says — rather than this tool's outage
+   * recovery — wait the seconds in `retryAfter` — rather than this tool's outage
    * route, which says to retry after a brief delay. (#152, #315)
    */
   it('ends a persistent 429 as europepmc_rate_limited with its retryAfter on both paths', async () => {
@@ -291,16 +291,16 @@ describe.each([
     const { error, text } = errorOf(await run());
 
     expect(error.code).toBe(JsonRpcErrorCode.RateLimited);
-    expect(error.data?.retryAfter).toBe('5');
+    expect(error.data?.retryAfter).toBe(5);
     expect(error.data?.reason).toBe('europepmc_rate_limited');
     expect(error.data?.recovery?.hint).toBe(RATE_LIMITED_HINT);
     expect(error.data?.retryable).toBe(true);
     expect(error.message).toMatch(
       new RegExp(`Status: 429.*\\(failed after ${EXHAUSTED} attempts\\)$`),
     );
-    // The framework's closing line carries the wait too, as a code span.
+    // The framework's closing line carries the wait too, with its unit.
     expect(text).toBe(
-      `Error: ${error.message}\n\nRecovery: ${RATE_LIMITED_HINT}\n\n(reason europepmc_rate_limited · retryable · retry after ⟨code_inline:5⟩)`,
+      `Error: ${error.message}\n\nRecovery: ${RATE_LIMITED_HINT}\n\n(reason europepmc_rate_limited · retryable · retry after 5 s)`,
     );
     expect(text).not.toContain(unreachableHint);
     expect(fetchSpy).toHaveBeenCalledTimes(EXHAUSTED);
