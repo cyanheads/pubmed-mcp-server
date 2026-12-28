@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [2.13.0](changelog/2.13.x/2.13.0.md) — 2026-12-28 · ⚠️ Breaking
+
+The new pubmed_save_article saves an article's PDF to a local folder. pubmed_fetch_fulltext now returns NCBI Bookshelf chapters and links to each article's PDF and files, and article searches show the query PubMed ran.
+
 ## [2.12.10](changelog/2.12.x/2.12.10.md) — 2026-12-26
 
 Vancouver citations name a non-English article's languages, a full-text sections filter finds statements deposited without a heading, and more author names opening with Not that PubMed splits are rejected.

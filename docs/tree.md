@@ -1,6 +1,6 @@
 # pubmed-mcp-server - Directory Structure
 
-Generated on: 2026-12-26 14:08:37
+Generated on: 2026-12-28 19:47:44
 
 ```text
 pubmed-mcp-server/
@@ -29,6 +29,7 @@ pubmed-mcp-server/
 │   ├── 2.10.x/
 │   ├── 2.11.x/
 │   ├── 2.12.x/
+│   ├── 2.13.x/
 │   ├── 2.2.x/
 │   ├── 2.3.x/
 │   ├── 2.4.x/
@@ -155,7 +156,6 @@ pubmed-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -178,6 +178,16 @@ pubmed-mcp-server/
 │   │           ├── _concepts.ts
 │   │           ├── _europepmc-record.ts
 │   │           ├── _filter-clauses.ts
+│   │           ├── _fulltext-budget.ts
+│   │           ├── _fulltext-file-links.ts
+│   │           ├── _fulltext-filter.ts
+│   │           ├── _fulltext-format.ts
+│   │           ├── _fulltext-identifiers.ts
+│   │           ├── _fulltext-names.ts
+│   │           ├── _fulltext-notices.ts
+│   │           ├── _fulltext-schemas.ts
+│   │           ├── _fulltext-tiers.ts
+│   │           ├── _geo-series.ts
 │   │           ├── _letters.ts
 │   │           ├── _notices.ts
 │   │           ├── _outline-shares.ts
@@ -185,6 +195,7 @@ pubmed-mcp-server/
 │   │           ├── _pubmed-query.ts
 │   │           ├── _related-filter.ts
 │   │           ├── _retryable-failure.ts
+│   │           ├── _save-filename.ts
 │   │           ├── _schemas.ts
 │   │           ├── _summary-row.ts
 │   │           ├── _term-mapping.ts
@@ -200,6 +211,7 @@ pubmed-mcp-server/
 │   │           ├── lookup-mesh.tool.ts
 │   │           ├── pubmed-europepmc-fetch.tool.ts
 │   │           ├── pubmed-europepmc-search.tool.ts
+│   │           ├── save-article.tool.ts
 │   │           ├── search-articles.tool.ts
 │   │           └── spell-check.tool.ts
 │   ├── services/
@@ -218,10 +230,13 @@ pubmed-mcp-server/
 │   │   │   │   └── language-names.ts
 │   │   │   ├── parsing/
 │   │   │   │   ├── article-parser.ts
+│   │   │   │   ├── book-chapter-parser.ts
 │   │   │   │   ├── esummary-parser.ts
+│   │   │   │   ├── geo-series.ts
 │   │   │   │   ├── ordered-xml-parser-options.ts
 │   │   │   │   ├── pmc-article-parser.ts
 │   │   │   │   ├── pmc-associated-data.ts
+│   │   │   │   ├── pmc-front-statements.ts
 │   │   │   │   ├── pmc-xml-helpers.ts
 │   │   │   │   ├── section-subjects.ts
 │   │   │   │   ├── text-helpers.ts
@@ -237,6 +252,8 @@ pubmed-mcp-server/
 │   │   │   ├── api-client.ts
 │   │   │   ├── openalex-service.ts
 │   │   │   └── types.ts
+│   │   ├── pmc-files/
+│   │   │   └── pmc-files-service.ts
 │   │   ├── unpaywall/
 │   │   │   ├── html-extraction.ts
 │   │   │   ├── html-extraction.worker.ts
@@ -247,7 +264,8 @@ pubmed-mcp-server/
 │   │   ├── error-contracts.ts
 │   │   ├── fetch-redaction.ts
 │   │   ├── markdown-escape.ts
-│   │   └── null-as-absent.ts
+│   │   ├── null-as-absent.ts
+│   │   └── save-file.ts
 │   └── index.ts
 ├── tests/
 │   ├── config/
@@ -361,6 +379,7 @@ pubmed-mcp-server/
 │   │           ├── _cited-by.test.ts
 │   │           ├── _filter-clauses.test.ts
 │   │           ├── _fuzz-helpers.ts
+│   │           ├── _geo-series.test.ts
 │   │           ├── _letters.test.ts
 │   │           ├── _mesh-esummary-fixtures.ts
 │   │           ├── _outline-shares.test.ts
@@ -368,6 +387,7 @@ pubmed-mcp-server/
 │   │           ├── _pubmed-query.test.ts
 │   │           ├── _related-filter.test.ts
 │   │           ├── _retryable-failure.test.ts
+│   │           ├── _save-filename.test.ts
 │   │           ├── _schemas.test.ts
 │   │           ├── _summary-row.test.ts
 │   │           ├── _term-mapping.test.ts
@@ -379,6 +399,8 @@ pubmed-mcp-server/
 │   │           ├── fetch-articles.record-fields.test.ts
 │   │           ├── fetch-articles.tool.test.ts
 │   │           ├── fetch-citation-metrics.tool.test.ts
+│   │           ├── fetch-fulltext-book-chapters.test.ts
+│   │           ├── fetch-fulltext-file-links.test.ts
 │   │           ├── fetch-fulltext-jats-sections.test.ts
 │   │           ├── fetch-fulltext-jats-text.test.ts
 │   │           ├── fetch-fulltext-routing.test.ts
@@ -396,6 +418,7 @@ pubmed-mcp-server/
 │   │           ├── pubmed-europepmc-fetch.tool.test.ts
 │   │           ├── pubmed-europepmc-search.tool.test.ts
 │   │           ├── refused-query.test.ts
+│   │           ├── save-article.tool.test.ts
 │   │           ├── search-articles-count-only.test.ts
 │   │           ├── search-articles.tool.test.ts
 │   │           ├── security.test.ts
@@ -437,6 +460,7 @@ pubmed-mcp-server/
 │   │   │   │   ├── _coi-suppl-mesh-fixtures.ts
 │   │   │   │   ├── _comments-corrections-fixtures.ts
 │   │   │   │   ├── _entity-fixtures.ts
+│   │   │   │   ├── _geo-fixtures.ts
 │   │   │   │   ├── _investigator-fixtures.ts
 │   │   │   │   ├── _language-fixtures.ts
 │   │   │   │   ├── _notice-fixtures.ts
@@ -447,9 +471,12 @@ pubmed-mcp-server/
 │   │   │   │   ├── _suffix-fixtures.ts
 │   │   │   │   ├── _title-date-fixtures.ts
 │   │   │   │   ├── article-parser.test.ts
+│   │   │   │   ├── book-chapter-parser.test.ts
 │   │   │   │   ├── esummary-parser.test.ts
+│   │   │   │   ├── geo-series.test.ts
 │   │   │   │   ├── pmc-article-parser.test.ts
 │   │   │   │   ├── pmc-associated-data.test.ts
+│   │   │   │   ├── pmc-front-statements.test.ts
 │   │   │   │   ├── pmc-xml-helpers.test.ts
 │   │   │   │   ├── section-subjects.test.ts
 │   │   │   │   ├── text-helpers.test.ts
@@ -477,15 +504,28 @@ pubmed-mcp-server/
 │   │   │   │   ├── work-sparse.json
 │   │   │   │   └── work.json
 │   │   │   └── openalex-service.test.ts
+│   │   ├── pmc-files/
+│   │   │   ├── fixtures/
+│   │   │   │   ├── PMC11222129.1.json
+│   │   │   │   ├── PMC11711298.2.json
+│   │   │   │   ├── PMC11790012.1.json
+│   │   │   │   ├── PMC4818075.1.json
+│   │   │   │   └── PMC6910084.1.json
+│   │   │   ├── _bucket-fixtures.ts
+│   │   │   ├── _lookup-stub.ts
+│   │   │   ├── pmc-files-download.test.ts
+│   │   │   └── pmc-files-service.test.ts
 │   │   ├── unpaywall/
 │   │   │   ├── fixtures/
 │   │   │   │   └── extraction-fixture.worker.ts
+│   │   │   ├── _dns-stub.ts
 │   │   │   ├── html-extraction.test.ts
 │   │   │   └── unpaywall-service.test.ts
 │   │   ├── call-deadline.test.ts
 │   │   ├── error-contracts.test.ts
 │   │   ├── markdown-escape.test.ts
-│   │   └── retry-gate.test.ts
+│   │   ├── retry-gate.test.ts
+│   │   └── save-file.test.ts
 │   ├── tools/
 │   ├── _helpers.test.ts
 │   ├── _helpers.ts
