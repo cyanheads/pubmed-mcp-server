@@ -3,9 +3,10 @@
  * including the abstract, other-language abstracts and plain-language summaries,
  * authors, journal info, languages and the original-language title, MeSH terms,
  * supplementary concepts and substances, MEDLINE indexing and publication status,
- * databank accessions, the conflict-of-interest statement, and linked retraction and
- * correction notices. A zero-padded PMID is fetched and matched as the PMID it
- * spells; `ids` is accepted as an alias for `pmids`, and `idType` only as `"pmid"`.
+ * databank accessions, the conflict-of-interest statement, linked retraction and
+ * correction notices, and on request the GEO series NCBI links to each article. A
+ * zero-padded PMID is fetched and matched as the PMID it spells; `ids` is accepted as
+ * an alias for `pmids`, and `idType` only as `"pmid"`.
  * @module src/mcp-server/tools/definitions/fetch-articles.tool
  */
 
@@ -23,6 +24,13 @@ import {
   EDAM_PUBMED_ID,
   SCHEMA_SCHOLARLY_ARTICLE,
 } from './_concepts.js';
+import {
+  findGeoSeries,
+  GEO_SERIES_DESCRIPTION,
+  GeoSeriesSchema,
+  geoSeriesLines,
+  INCLUDE_GEO_SERIES_DESCRIPTION,
+} from './_geo-series.js';
 import { noticeLines, noticeLinks } from './_notices.js';
 import { normalizePmid, pmidInputSchema } from './_schemas.js';
 import {
@@ -494,8 +502,9 @@ const FetchedArticleSchema = z
       .array(DataBankSchema)
       .optional()
       .describe(
-        "Trial registrations and data deposits the record lists, from NCBI's `DataBankList`, in NCBI's order and uncapped — a ClinicalTrials.gov NCT ID, GenBank and PDB accessions, Dryad and figshare DOIs. To find other PubMed records citing an accession, search `pubmed_search_articles` for `<accession>[si]` (e.g. `NCT03951753[si]`). Counted with the rest of the record under `maxResponseCharacters`. Absent when the record lists none, and never set on `book-chapter` or `book` records.",
+        "Trial registrations and data deposits the record lists, from NCBI's `DataBankList`, in NCBI's order and uncapped — a ClinicalTrials.gov NCT ID, GenBank and PDB accessions, Dryad and figshare DOIs. To find other PubMed records citing an accession, search `pubmed_search_articles` for `<accession>[si]` (e.g. `NCT03951753[si]`). Most GEO deposits are not listed here; set `includeGeoSeries` to get those NCBI links. Counted with the rest of the record under `maxResponseCharacters`. Absent when the record lists none, and never set on `book-chapter` or `book` records.",
       ),
+    geoSeries: z.array(GeoSeriesSchema).optional().describe(GEO_SERIES_DESCRIPTION),
     coiStatement: z
       .string()
       .optional()
@@ -546,7 +555,7 @@ export const FETCH_ARTICLES_MAX_PMIDS = 200;
 
 export const fetchArticlesTool = tool('pubmed_fetch_articles', {
   description:
-    'Fetch full article metadata by PubMed IDs. Returns detailed article information including the abstract, other-language abstracts and plain-language summaries, authors, journal, language and original-language title, MeSH terms, supplementary concepts, and indexed substances, MEDLINE indexing status and method, publication status (ahead of print or published), linked retraction, erratum, and comment notices, databank accessions such as trial registration IDs, and the conflict-of-interest statement; grants and the members of a collective author are opt-in (`includeGrants`, `includeInvestigators`). Set `maxResponseCharacters` to bound the whole response: articles past the ceiling are deferred whole and listed in `deferred.ids` for a follow-up call.',
+    'Fetch full article metadata by PubMed IDs. Returns detailed article information including the abstract, other-language abstracts and plain-language summaries, authors, journal, language and original-language title, MeSH terms, supplementary concepts, and indexed substances, MEDLINE indexing status and method, publication status (ahead of print or published), linked retraction, erratum, and comment notices, databank accessions such as trial registration IDs, and the conflict-of-interest statement; grants, the members of a collective author, and the GEO series NCBI links to an article are opt-in (`includeGrants`, `includeInvestigators`, `includeGeoSeries`). Set `maxResponseCharacters` to bound the whole response: articles past the ceiling are deferred whole and listed in `deferred.ids` for a follow-up call.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   _meta: conceptMeta([SCHEMA_SCHOLARLY_ARTICLE, EDAM_DATA_RETRIEVAL, EDAM_PUBMED_ID]),
   sourceUrl:
@@ -595,6 +604,7 @@ export const fetchArticlesTool = tool('pubmed_fetch_articles', {
       .describe(
         'Include `investigators`: the members NCBI lists for a collective author such as "TGU Investigators". Off by default because the list is unbounded: consortium trials name thousands, at about 60 characters of JSON each — PMID 33933206 lists 6,349, adding about 372,000 characters to its record. Under `maxResponseCharacters` they count toward the size of their article, which is deferred whole when it no longer fits.',
       ),
+    includeGeoSeries: z.boolean().default(false).describe(INCLUDE_GEO_SERIES_DESCRIPTION),
     maxResponseCharacters: z
       .number()
       .int()
@@ -621,15 +631,16 @@ export const fetchArticlesTool = tool('pubmed_fetch_articles', {
     deferred: DeferredSchema.optional(),
   }),
 
-  // Recovery guidance for two cases — no articles returned at all, and articles
-  // the whole-response budget deferred (#99). Agent-facing context surfaced via
-  // ctx.enrich to both structuredContent and content[]; absent on a plain success.
+  // Guidance for three cases — no articles returned at all, articles the
+  // whole-response budget deferred (#99), and a GEO lookup that did not answer in
+  // full (#384). Agent-facing context surfaced via ctx.enrich to both
+  // structuredContent and content[]; absent on a plain success.
   enrichment: {
     notice: z
       .string()
       .optional()
       .describe(
-        'Optional guidance when no articles were returned — points to discovery tools — or when `maxResponseCharacters` deferred articles, naming how to retrieve them. Absent on successful unbudgeted fetches.',
+        'Optional guidance when no articles were returned — points to discovery tools — when `maxResponseCharacters` deferred articles, naming how to retrieve them, or when `includeGeoSeries` was set and NCBI did not answer for every series, naming why. Absent when the call has none of these to report.',
       ),
     truncated: z
       .boolean()
@@ -664,7 +675,7 @@ export const fetchArticlesTool = tool('pubmed_fetch_articles', {
     // Reads both members of the set. Taking `PubmedArticleSet.PubmedArticle`
     // alone discards every NCBI Bookshelf record, whose PMIDs then surface as
     // unavailable even though PubMed returned them. (#114)
-    const articles = parseArticleSet(xmlData.PubmedArticleSet, {
+    const records = parseArticleSet(xmlData.PubmedArticleSet, {
       includeMesh: input.includeMesh,
       includeGrants: input.includeGrants,
       includeInvestigators: input.includeInvestigators,
@@ -675,6 +686,17 @@ export const fetchArticlesTool = tool('pubmed_fetch_articles', {
         pmcUrl: pmcArticleUrl(parsed.pmcId),
       }),
     }));
+
+    // Attached before the budget below measures the records, which count it. A
+    // Bookshelf record is never asked about, so it never carries the field. (#384)
+    const geoPmids = input.includeGeoSeries
+      ? records.filter((a) => a.recordType === 'journal-article' && a.pmid).map((a) => a.pmid)
+      : [];
+    const geo = geoPmids.length > 0 ? await findGeoSeries(geoPmids, ctx, deadline) : undefined;
+    const articles = records.map((record) => {
+      const geoSeries = geo?.byPmid.get(record.pmid);
+      return geoSeries ? { ...record, geoSeries } : record;
+    });
 
     const returnedPmids = new Set(articles.map((a) => a.pmid).filter(Boolean));
     const unavailable = input.pmids.filter((id) => !returnedPmids.has(normalizePmid(id)));
@@ -707,16 +729,18 @@ export const fetchArticlesTool = tool('pubmed_fetch_articles', {
       returned: returned.length,
       ...(deferred && { deferred: deferred.deferredCount }),
     });
+    // `ctx.enrich.notice` keeps only its last call, so every notice goes out joined.
+    const notices: string[] = [];
     // Keyed on what resolved, not on what the budget kept: a batch emptied by a
     // small ceiling is a budget outcome, not a batch of invalid PMIDs.
     if (articles.length === 0) {
-      ctx.enrich.notice(
+      notices.push(
         'No articles were returned: PubMed matched no record to any of these PMIDs. It omits a PMID it does not recognize silently, without an error or a reason, so nothing more than that is known here. Try pubmed_search_articles to discover PMIDs that resolve.',
       );
     }
     if (deferred) {
       ctx.enrich({ truncated: true });
-      ctx.enrich.notice(
+      notices.push(
         buildDeferralNotice(deferred, {
           noun: 'article',
           ids: deferred.ids.join(', '),
@@ -724,6 +748,8 @@ export const fetchArticlesTool = tool('pubmed_fetch_articles', {
         }),
       );
     }
+    if (geo?.notice) notices.push(geo.notice);
+    if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
     return {
       articles: returned,
       totalReturned: returned.length,
@@ -1018,6 +1044,7 @@ export const fetchArticlesTool = tool('pubmed_fetch_articles', {
           );
         }
       }
+      if (a.geoSeries) lines.push(...geoSeriesLines(a.geoSeries));
       if (a.coiStatement) {
         lines.push(
           `\n#### Conflict of Interest Statement\n${escapeMarkdownBlock(a.coiStatement, 'plain')}`,
