@@ -1,9 +1,10 @@
 /**
  * @fileoverview PubMed search tool. Searches PubMed with full query syntax,
  * field-specific filters, date ranges, pagination, and optional brief summaries.
- * The query and each filter value are sent as written, attribute-less inline
- * formatting tags (`<i>`, `<b>`) and their closers aside; a sanitized copy
- * only decides whether a value carries a term. Each filter value acts inside its
+ * The query and each filter value are sent as written, except that attribute-less
+ * inline formatting tags (`<i>`, `<b>`) and their closers are removed and the micro
+ * sign becomes the Greek letter it looks like (`_letters.ts`); a sanitized copy only
+ * decides whether a value carries a term. Each filter value acts inside its
  * own clause (`_filter-clauses.ts`): operators in `author` and `language` apply
  * within one group, and `journal`, `meshTerms`, and `publicationTypes` lose
  * their double quotes. A `journal` or `meshTerms` value that matches nothing
@@ -541,7 +542,7 @@ export const searchArticlesTool = tool('pubmed_search_articles', {
       .string()
       .optional()
       .describe(
-        'PubMed search query (supports full NCBI syntax), sent as written apart from inline formatting tags such as `<i>`, which are removed. Omit it or pass an empty string to search on the filters alone, which needs `author`, `journal`, `meshTerms`, or `publicationTypes`; `all[sb]` selects the whole database for a slice by the other filters. A query given must carry a search term: a value that is blank once markup, bracketed field tags (`[pdat]`), parentheses, and invisible characters such as a zero-width space are disregarded is rejected rather than sent to PubMed. PubMed drops letters of any script but Latin and Greek; `notice` names the words that held them.',
+        'PubMed search query (supports full NCBI syntax), sent as written, except that inline formatting tags such as `<i>` are removed and the micro sign `µ` is sent as the Greek letter `μ`. Omit it or pass an empty string to search on the filters alone, which needs `author`, `journal`, `meshTerms`, or `publicationTypes`; `all[sb]` selects the whole database for a slice by the other filters. A query given must carry a search term: a value that is blank once markup, bracketed field tags (`[pdat]`), parentheses, and invisible characters such as a zero-width space are disregarded is rejected rather than sent to PubMed. PubMed drops letters of any script but Latin and Greek; `notice` names the words that held them.',
       ),
     maxResults: z
       .number()
@@ -665,7 +666,7 @@ export const searchArticlesTool = tool('pubmed_search_articles', {
     effectiveQuery: z
       .string()
       .describe(
-        'The term sent to PubMed: the query as written, with a clause appended for each active filter, or the filter clauses alone, joined by AND, when no query was given. Only inline formatting tags with no attributes (`<i>`, `<b>`, `<em>`, `<strong>`, `<u>` and their closers) are removed from the query; `&`, `<`, and `>` are sent as written. An `author` or `language` filter that combines names is one group in parentheses, each name with its field tag. When a journal or MeSH term was searched under the name PubMed maps it to, this is the search with that name. `queryTranslation` is what PubMed made of it.',
+        'The term sent to PubMed: the query as written, with a clause appended for each active filter, or the filter clauses alone, joined by AND, when no query was given. Only inline formatting tags with no attributes (`<i>`, `<b>`, `<em>`, `<strong>`, `<u>` and their closers) are removed from the query, and the micro sign `µ` becomes the Greek letter `μ`; `&`, `<`, and `>` are sent as written. An `author` or `language` filter that combines names is one group in parentheses, each name with its field tag. When a journal or MeSH term was searched under the name PubMed maps it to, this is the search with that name. `queryTranslation` is what PubMed made of it.',
       ),
     queryTranslation: z
       .string()
@@ -674,7 +675,7 @@ export const searchArticlesTool = tool('pubmed_search_articles', {
         'The search PubMed ran, as it reports it: `effectiveQuery` with each untagged word mapped to MeSH terms, journals, and variants, and each field tag written out. Read it when a count looks wrong, and tag a word it mapped badly (`elderly[tiab]`). Returned whole: a tagged query comes back at about its own length, one of many untagged words at ten times it or more. A term PubMed matched nothing for, which `notice` names, is left out; beside an AND or NOT it can instead bring the whole query back as sent, with nothing mapped, so words left as written there were not necessarily unmatched. Absent when PubMed reports none.',
       ),
     appliedFilters: AppliedFiltersSchema.describe(
-      'Filter values applied to the PubMed query: `author` and `language` as written, `journal`, `meshTerms`, and `publicationTypes` without double quotes, formatting tags removed from each, and dates in YYYY/MM/DD form. A journal or MeSH term searched under the name PubMed maps it to is given as that name.',
+      'Filter values applied to the PubMed query: `author` and `language` as written, `journal`, `meshTerms`, and `publicationTypes` without double quotes, formatting tags removed from each and the micro sign `µ` given as the Greek letter `μ`, and dates in YYYY/MM/DD form. A journal or MeSH term searched under the name PubMed maps it to is given as that name.',
     ),
     notice: z
       .string()
