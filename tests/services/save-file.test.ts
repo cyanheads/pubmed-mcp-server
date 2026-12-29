@@ -485,6 +485,48 @@ describe('saveNewFile', () => {
       expect(listing()).toEqual(['paper.pdf']);
     });
 
+    /** The handle that writes the copy, its `close()` running `midway`, then closing and rejecting. */
+    const closeFailing =
+      (midway: () => void = () => {}): NonNullable<typeof faults.open> =>
+      async (real, path, flags) => {
+        const handle = await real(path, flags);
+        if (String(path).endsWith('.part')) return handle;
+        const close = handle.close.bind(handle);
+        Object.defineProperty(handle, 'close', {
+          value: async () => {
+            midway();
+            await close();
+            throw fsError('EIO', 'close');
+          },
+        });
+        return handle;
+      };
+
+    it('removes its finished copy when closing it fails, so the name is free again', async () => {
+      const save = () => saveNewFile(folder, 'paper.pdf', (write) => write(bytes(twoChunks)));
+      faults.open = closeFailing();
+      await expect(save()).rejects.toMatchObject({
+        message: `Cannot save into ${folder}: its drive reported an input/output error.`,
+        data: { reason: 'save_dir_unusable' },
+      });
+      expect(listing()).toEqual([]);
+
+      faults.open = undefined;
+      await save();
+      expect(readFileSync(join(folder, 'paper.pdf'), 'utf8')).toBe(twoChunks);
+    });
+
+    it('keeps a file someone moved over the finished copy before closing it failed', async () => {
+      const path = join(folder, 'paper.pdf');
+      writeFileSync(join(folder, 'incoming.pdf'), 'mine');
+      faults.open = closeFailing(() => renameSync(join(folder, 'incoming.pdf'), path));
+      await expect(
+        saveNewFile(folder, 'paper.pdf', (write) => write(bytes(twoChunks))),
+      ).rejects.toMatchObject({ data: { reason: 'save_dir_unusable' } });
+      expect(readFileSync(path, 'utf8')).toBe('mine');
+      expect(listing()).toEqual(['paper.pdf']);
+    });
+
     it('leaves nothing when the caller cancels during the copy', async () => {
       const caller = new AbortController();
       const reason = new DOMException('The user cancelled.', 'AbortError');

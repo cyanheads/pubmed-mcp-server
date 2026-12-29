@@ -11,7 +11,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { constants, createReadStream, type Stats } from 'node:fs';
+import { type BigIntStats, constants, createReadStream, type Stats } from 'node:fs';
 import { access, link, lstat, open, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -150,21 +150,24 @@ async function removeOwn(path: string): Promise<void> {
 /**
  * Copies `source` to a `target` this call creates, for a volume without hard links.
  * Not `fs.copyFile`: whether that removes a copy cut short by a full disk depends on
- * the runtime and the platform. The part-written copy is removed only while the name
- * still leads to the file opened here, so a file someone moved over it stays. Both
- * are read at that moment: exFAT gives a file another inode with its first bytes.
+ * the runtime and the platform. After a failure the copy is removed only while the name
+ * still leads to the file opened here, so a file someone moved over it stays. Which file
+ * that is comes from its handle, read as late as it can be: exFAT gives a file another
+ * inode with its first bytes, and a handle that failed to close no longer says. (#392)
  */
 async function copyToNewName(source: string, target: string, signal?: AbortSignal): Promise<void> {
   const file = await open(target, 'wx');
+  let finished: BigIntStats | undefined;
   try {
     for await (const chunk of createReadStream(source, { ...(signal && { signal }) })) {
       await file.writeFile(chunk);
     }
     await file.sync();
+    finished = await file.stat({ bigint: true });
     await file.close();
   } catch (error: unknown) {
     const [own, holder] = await Promise.all([
-      file.stat({ bigint: true }),
+      finished ?? file.stat({ bigint: true }),
       lstat(target, { bigint: true }),
     ]).catch(() => []);
     await file.close().catch(() => undefined);
