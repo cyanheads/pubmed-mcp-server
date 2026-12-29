@@ -39,10 +39,12 @@ const respelled = (text: string, mu: string) =>
  * An amount in grams, metres, moles, or molar: a number, spaces or hyphens, and the unit.
  * Publishers' pages put a zero-width space in that gap. A number before any other unit is
  * common without the mu, so the micro sign there finds little else: of 12,020 records with
- * `20 s`, 2 in 100 print `20 µs`, and the Greek letter finds 299.
+ * `20 s`, 2 in 100 print `20 µs`, and the Greek letter finds 299. So is one before a unit
+ * that a wildcard ends: `10 µM*` runs as `10 m*`, which `10 months` and `10 mg` match, and
+ * both spellings find 654,153 records where the Greek letter finds 30,378.
  */
 const AMOUNT =
-  /\p{N}[\s\p{Pd}\p{Cf}\u2212]*[\u00b5\u03bc](?:[gG]m?|[mM](?:ol(?:es?|ar)?)?)(?!\p{L})/u;
+  /\p{N}[\s\p{Pd}\p{Cf}\u2212]*[\u00b5\u03bc](?:[gG]m?|[mM](?:ol(?:es?|ar)?)?)(?![\p{L}*])/u;
 
 /** Each {@link AMOUNT} among unquoted words, from the start of its number to the end of its unit. */
 const WHOLE_AMOUNT = new RegExp(`(?<![\\p{N}.,])[\\p{N}.,]*${AMOUNT.source}\\S*`, 'gu');

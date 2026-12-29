@@ -38,7 +38,11 @@ describe('spellQuery: an amount in quotes goes out in both spellings', () => {
       '"10 \u200b{m}g"[tiab]',
       '("10 \u200b{m}g"[tiab] OR "10 \u200b{g}g"[tiab])',
     ],
-    ['with a wildcard', '"10 {m}g*"[tiab]', '("10 {m}g*"[tiab] OR "10 {g}g*"[tiab])'],
+    [
+      'with a wildcard on a later word',
+      '"10 {m}g/mL*"[tiab]',
+      '("10 {m}g/mL*"[tiab] OR "10 {g}g/mL*"[tiab])',
+    ],
     ['in moles', '"10 {m}mol/L"[tiab]', '("10 {m}mol/L"[tiab] OR "10 {g}mol/L"[tiab])'],
     ['in square metres', '"10 {m}m2"[tiab]', '("10 {m}m2"[tiab] OR "10 {g}m2"[tiab])'],
     [
@@ -114,9 +118,9 @@ describe('spellQuery: an amount in quotes goes out in both spellings', () => {
   });
 
   it('names what else can match and the search for the Greek letter alone', () => {
-    const { notice } = spellQuery(typed('"10 {m}g/mL"[tiab] OR "5 {m}M*" OR "5 {m}M*"'));
+    const { notice } = spellQuery(typed('"10 {m}g/mL"[tiab] OR "5 {m}M dose*" OR "5 {m}M dose*"'));
     expect(shown(notice ?? '')).toBe(
-      '`"10 {m}g/mL"[tiab]`, `"5 {m}M*"` were each searched with both the micro sign `{m}`, which PubMed drops, and the Greek letter `{g}`, which it reads as `mu`, so records that print `10 g/mL`, `5 M` match too; for the Greek letter alone, search `"10 mug/mL"[tiab]`, `"5 muM*"`.',
+      '`"10 {m}g/mL"[tiab]`, `"5 {m}M dose*"` were each searched with both the micro sign `{m}`, which PubMed drops, and the Greek letter `{g}`, which it reads as `mu`, so records that print `10 g/mL`, `5 M dose` match too; for the Greek letter alone, search `"10 mug/mL"[tiab]`, `"5 muM dose*"`.',
     );
   });
 });
@@ -150,6 +154,11 @@ describe('spellQuery: any other mu goes out as the Greek letter', () => {
     ['volts, amperes', '"100 {m}V" OR "50 {m}A"', '`"100 V"`, `"50 A"` find'],
     ['ohms', '"10 {m}Ω"[tiab]', '`"10 Ω"[tiab]` finds'],
     ['a unit that starts with the letter of another', '"10 {m}mho"', '`"10 mho"` finds'],
+    // `10 m*` is `10 months` and `10 mg` too: with it `"10 {m}M*"[tiab]` matched 654,153
+    // records, and the Greek letter finds 30,378.
+    ['a unit a wildcard ends', '"10 {m}M*"[tiab]', '`"10 M*"[tiab]` finds'],
+    ['a longer one', '"10 {m}mol*"', '`"10 mol*"` finds'],
+    ['an unquoted one', '10 {m}M*[tiab]', '`10 M*[tiab]` finds'],
     // The pair's parentheses would be a second pair, and PubMed would ignore the `[ti]`.
     [
       'an amount beside parentheses whose field tag PubMed reads',
