@@ -5,7 +5,7 @@
  * spellings are ESearch's own, read from its `QueryTranslation` and
  * `QuotedPhraseNotFound` on 2026-12-26. Also which words PubMed drops letters from
  * before it searches, and what is left of them (#377), read from its translation of
- * each on 2026-12-28.
+ * each on 2026-12-28, as are the letters in another style that it drops (#393).
  * @module tests/mcp-server/tools/definitions/_letters.test
  */
 
@@ -14,6 +14,7 @@ import {
   asciiSyntax,
   greekWords,
   holdsTerm,
+  ordinaryLetters,
   plainLetters,
   pubmedSpelling,
   readableText,
@@ -36,6 +37,8 @@ describe('plainLetters', () => {
     ['Ŧahkáš', 'tahkas'],
     ['Ɓala Ɗan Ƙano Ƴar', 'bala dan kano yar'],
     ['Kɔfi Ɛwe Ɲa', 'kofi ewe na'],
+    // A capital in another style has a lower case only once it is ordinary. (#393)
+    ['𝐒𝐦𝐢𝐭𝐡 ℍ Ⅱ', 'smith h ii'],
     // Letters of another script, digits, and punctuation are left as they are.
     ['李 J', '李 j'],
     ["O'Brien-Smith 3", "o'brien-smith 3"],
@@ -78,6 +81,63 @@ describe('asciiSyntax', () => {
     ['plain "text" (a) [b]', 'plain "text" (a) [b]'],
   ])('writes %j as %j', (text, ascii) => {
     expect(asciiSyntax(text)).toBe(ascii);
+  });
+});
+
+describe('ordinaryLetters — letters in another style, which PubMed drops (issue #393)', () => {
+  it.each([
+    ['bold', '𝐒𝐦𝐢𝐭𝐡 𝐉', 'Smith J'],
+    ['italic, whose h is a letterlike symbol', '𝑆𝑚𝑖𝑡ℎ', 'Smith'],
+    ['script, with gaps filled the same way', '𝒮ℳ𝒾𝓉𝒽 ℒℯ', 'SMith Le'],
+    ['Fraktur and double-struck', '𝔖𝔪𝔦𝔱𝔥 ℭ 𝕊 ℂ', 'Smith C S C'],
+    ['sans-serif and monospace', '𝖲𝗆𝗂𝗍𝗁 𝚂𝚖𝚒𝚝𝚑', 'Smith Smith'],
+    ['Greek', '𝛽-catenin 𝝁 𝛀 𝜙X174', 'β-catenin μ Ω φX174'],
+    ['digits', '𝟏𝟎 𝟝 🯱 mg', '10 5 1 mg'],
+    ['Roman numerals', 'Type Ⅱ ⅳ Ⅻ', 'Type II iv XII'],
+    ['modifier letters', 'CD4ʰ 1ˢᵗ Vₘ TNFᵝ', 'CD4h 1st Vm TNFβ'],
+    ['squared, and white on black', '🅂🄼 🆂🅼 🅢🅜', 'SM SM SM'],
+    ['units', '10㎎ ㎍/㎖ ㏀ ㏗ ㋎ 5 ㎧ ㎨', '10mg μg/ml kΩ PH eV 5 m/s m/s2'],
+    ['degrees and liters', '25 ℃ 77 ℉ 2 ℓ', '25 °C 77 °F 2 l'],
+    ['angstrom, kelvin, and ohm signs', '\u212b \u212a k\u2126', '\u00c5 K k\u03a9'],
+    ['circled numbers past 20', '㉑ ㊿', '21 50'],
+    ['a field tag and an operator', 'a[𝐭𝐢] 𝐍𝐎𝐓 b', 'a[ti] NOT b'],
+    ['a letter of a dropped script beside them', '𝐒王', 'S王'],
+    ['a combining mark after one', '𝐨\u0308', 'o\u0308'],
+  ])('reads %s', (_label, text, ordinary) => {
+    expect(ordinaryLetters(text)).toBe(ordinary);
+  });
+
+  // PubMed reads the first four itself. The rest it drops, but none stands for a letter
+  // that belongs in the text.
+  it.each([
+    ['full-width letters', 'Ｓｍｉｔｈ ２０'],
+    ['circled digits and letters', '① ② ⑳ Ⓐ ⓑ ⒜'],
+    ['superscript and subscript digits', 'm² 10⁻⁶ H₂O'],
+    ['ligatures and the letters it reads', 'ﬁ ﬂ ﬆ ⁱ ⁿ ₐ ₑ ₒ ₓ ᵢ ᵣ ᵤ ᵥ ⱼ ℝ'],
+    ['marks', 'Herceptin™ ℠ ® № ℡ ℹ 🅫 ㏂ ㏇'],
+    ['ordinals', '1ª 2º'],
+    ['Greek variants', 'ϕX174 ϑ ϵ ϰ'],
+    ['the micro sign', '10 \u00b5g'],
+    ['a modifier letter of no script', 'Kamaʻāinana Oʼbrien'],
+    ['math that is no letter', '𝛁 𝛛 ∑ ∞'],
+    ['signs for words of another script', '㈱ ㍿ ㍻'],
+    ['other scripts', '王伟 Иванов ℵ'],
+    ['small capitals, which PubMed reads', 'ʟ-DOPA ᴅ-serine'],
+    ['plain text', 'Müller J 5 mg "a b"[tiab:~2] (x)'],
+  ])('keeps %s', (_label, text) => {
+    expect(ordinaryLetters(text)).toBe(text);
+  });
+
+  it('reads all 26 letters of an alphabet from each block that holds one in order', () => {
+    const alphabet = (first: number) =>
+      String.fromCodePoint(...Array.from({ length: 26 }, (_, i) => first + i));
+    const upper = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    for (const first of [0x1d400, 0x1d468, 0x1d5a0, 0x1d670, 0x1ccd6, 0x1f130, 0x1f150, 0x1f170]) {
+      expect(ordinaryLetters(alphabet(first))).toBe(upper);
+    }
+    for (const first of [0x1d41a, 0x1d482, 0x1d5ba, 0x1d68a]) {
+      expect(ordinaryLetters(alphabet(first))).toBe(upper.toLowerCase());
+    }
   });
 });
 
@@ -200,6 +260,8 @@ describe('letter folding — linear time', () => {
     ['one opened bracket', (n) => `[${fill('a ', n)}`],
     ['operators', (n) => fill('AND ', n)],
     ['a long digit run', (n) => fill('1', n)],
+    ['letters in another style', (n) => fill('𝐒ℎ㎎🅢', n)],
+    ['ones that are kept', (n) => fill('ⁱ㏂ℹ', n)],
     ['one long line ending in a break', (n) => `${fill('é x', n)}\ny`],
     ['line breaks throughout', (n) => fill('é \r\n', n)],
   ])(
@@ -208,6 +270,7 @@ describe('letter folding — linear time', () => {
       const run = (value: string) => {
         pubmedSpelling(value);
         asciiSyntax(value);
+        ordinaryLetters(value);
         holdsTerm(readableText(value, { noGreekWords: true }).left);
         greekWords(value);
       };

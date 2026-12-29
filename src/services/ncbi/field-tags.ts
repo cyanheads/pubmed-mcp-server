@@ -132,6 +132,23 @@ const AUTHOR_NAME_FIELD_TAGS: ReadonlySet<string> = new Set(
 );
 
 /**
+ * Every field tag whose value is the name of a person or a group: the authors' own, then
+ * Investigator, Editor, Personal Name as Subject, and Corporate Author. PubMed looks an
+ * unquoted value of any of them up as one name, and splits one it does not hold. Each is
+ * ESearch's reading, 2026-12-28. (#388)
+ */
+const NAME_FIELD_TAGS: ReadonlySet<string> = new Set([
+  ...AUTHOR_NAME_FIELD_TAGS,
+  ...[
+    'ir|fir|finv|investigator|full investigator|full investigator name|investigator - full',
+    'ed|editor|ps|personal name|personal name as subject|subject - personal name',
+    'cn|coln|corporate author|author - corporate|collective name',
+  ]
+    .join('|')
+    .split('|'),
+]);
+
+/**
  * The fields PubMed runs a proximity search (`"words"[field:~N]`) in, by tag or
  * full name: Title, Title/Abstract, and Affiliation. (NLM PubMed Help,
  * Proximity searching; #325)
@@ -216,6 +233,23 @@ export function fieldTagGroup(content: string): FieldTagGroup | undefined {
 /** Whether a bracket's content names a field of authors' own names. Linear in `content`. */
 export function isAuthorNameTag(content: string): boolean {
   return AUTHOR_NAME_FIELD_TAGS.has(tagName(content));
+}
+
+/** Whether a bracket's content names a field of people's or groups' names. Linear in `content`. */
+export function isNameTag(content: string): boolean {
+  return NAME_FIELD_TAGS.has(tagName(content));
+}
+
+/** The Affiliation field, by tag, full name, or ESearch field name. */
+const AFFILIATION_FIELD_TAGS: ReadonlySet<string> = new Set(['ad', 'affl', 'affil', 'affiliation']);
+
+/**
+ * Whether a bracket's content names a field that holds text as each record prints it: a
+ * free-text field or the authors' affiliations. NLM writes the values of every other
+ * field in one spelling. Linear in `content`. (#396)
+ */
+export function holdsRecordText(content: string): boolean {
+  return fieldTagKind(content) === 'free-text' || AFFILIATION_FIELD_TAGS.has(tagName(content));
 }
 
 /**

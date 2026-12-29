@@ -48,7 +48,7 @@ describe('booleanFilterClause — author (issue #363)', () => {
     ['Not Liu DR', 'Not Liu DR[Author]'],
     ['NOT', 'NOT[Author]'],
     ['smith<j', 'smith<j[Author]'],
-    ['(Smith J)', '(Smith J)[Author]'],
+    ['(Smith J)', 'Smith J[Author]'],
     // Always an operator to PubMed.
     ['Liu DR OR Kim JS', '(Liu DR[Author] OR Kim JS[Author])'],
     ['Liu DR or Kim JS', '(Liu DR[Author] OR Kim JS[Author])'],
@@ -310,7 +310,7 @@ describe('booleanFilterClause — language (issue #363)', () => {
   it.each([
     ['eng', 'eng[Language]'],
     ['  english  ', '  english  [Language]'],
-    ['(english)', '(english)[Language]'],
+    ['(english)', 'english[Language]'],
     ['eng>', 'eng>[Language]'],
     ['english[la]', 'english[la]'],
     ['english OR french', '(english[Language] OR french[Language])'],
@@ -368,8 +368,37 @@ describe('booleanFilterClause — language (issue #363)', () => {
     expect(booleanFilterClause(' en[la], Greek, Modern OR french ', 'Language')).toEqual({
       kind: 'clause',
       clause: '(en[la] OR Greek, Modern[Language] OR french[Language])',
+      clauses: ['en[la]', 'Greek, Modern[Language]', 'french[Language]'],
       names: ['en', 'Greek, Modern', 'french'],
     });
+  });
+});
+
+describe('booleanFilterClause — names sent in quotes (issue #388)', () => {
+  const quoting = (value: string, ...names: string[]) => {
+    const filter = booleanFilterClause(value, 'Author', new Set(names));
+    return filter.kind === 'clause' ? filter.clause : filter.kind;
+  };
+
+  it.each([
+    ['Buckbery S', ['Buckbery S'], '"Buckbery S"[Author]'],
+    [' Buckbery S. ', ['Buckbery S.'], '"Buckbery S."[Author]'],
+    ['Buckbery S[1au]', ['Buckbery S'], '"Buckbery S"[1au]'],
+    ['(O’Buckbery S[ir])', ['O’Buckbery S'], '"O’Buckbery S"[ir]'],
+    ['Buckbery S*', ['Buckbery S*'], '"Buckbery S"[Author]'],
+    ['Liu (David) R', ['Liu David R'], '"Liu David R"[Author]'],
+    ['Or QX', ['Or QX'], '"Or QX"[Author]'],
+    // Every other name, the operators, and the grouping stay.
+    ['Buckbery S OR Kim JS', ['Buckbery S'], '("Buckbery S"[Author] OR Kim JS[Author])'],
+    [
+      '((A OR Buckbery S)[1au] AND NOT Lee K[ir]) | Buckbery S',
+      ['Buckbery S'],
+      '(((A[1au] OR "Buckbery S"[1au]) NOT Lee K[ir]) OR "Buckbery S"[Author])',
+    ],
+    ['Kim JS NOT Qqqqx AB', ['Qqqqx AB'], '(Kim JS[Author] NOT "Qqqqx AB"[Author])'],
+    ['Kim JS OR Lee K', ['Buckbery S'], '(Kim JS[Author] OR Lee K[Author])'],
+  ])('sends %j with %j quoted as %j', (value, names, clause) => {
+    expect(quoting(value, ...names)).toBe(clause);
   });
 });
 
@@ -412,6 +441,8 @@ describe('names PubMed has nothing to search for (issue #377)', () => {
     ['李J', ['李J']],
     ['李, J.-K.', ['李, J.-K.']],
     ['劉 DH', ['劉 DH']],
+    ['劉 d h', ['劉 d h']],
+    ['劉 D Jr', ['劉 D Jr']],
     ["李 O'", ["李 O'"]],
     ['LI 伟', ['LI 伟']],
     ['王伟 MD', ['王伟 MD']],
@@ -444,7 +475,7 @@ describe('names PubMed has nothing to search for (issue #377)', () => {
     // A Latin name beside the other: 112,069 records either way, as for `Wang W`.
     ['Wang W 王伟', 'Wang W 王伟[Author]'],
     ['王伟/Wang W', '王伟/Wang W[Author]'],
-    ['Wang W (王伟)', 'Wang W (王伟)[Author]'],
+    ['Wang W (王伟)', 'Wang W 王伟[Author]'],
     ['WU Y 吴勇', 'WU Y 吴勇[Author]'],
     ['Li 伟', 'Li 伟[Author]'],
     ['山田 Taro', '山田 Taro[Author]'],
@@ -478,7 +509,7 @@ describe('names PubMed has nothing to search for (issue #377)', () => {
     ['chinese or 中文', ['中文']],
     ['中文[la]', ['中文']],
     ['ελληνικά', ['ελληνικά']],
-    ['chinese (中文)', 'chinese (中文)[Language]'],
+    ['chinese (中文)', 'chinese 中文[Language]'],
     ['español', 'español[Language]'],
   ])('reads the language %j as %j', (value, expected) => {
     expect(refused(value, 'Language')).toEqual(expected);

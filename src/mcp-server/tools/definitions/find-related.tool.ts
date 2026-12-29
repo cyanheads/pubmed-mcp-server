@@ -80,12 +80,14 @@ import {
   pmidWindow,
 } from './_cited-by.js';
 import { conceptMeta, EDAM_DATA_RETRIEVAL, SCHEMA_SCHOLARLY_ARTICLE } from './_concepts.js';
-import { greekMu } from './_letters.js';
+import { ordinaryLetters } from './_letters.js';
+import { runSpelled, spellQuery } from './_micro-sign.js';
 import { noticeLines } from './_notices.js';
 import { BLANK_QUERY_MESSAGE, carriesSearchTerm, withoutFormattingTags } from './_pubmed-query.js';
 import { filterByQuery, filteredListKey } from './_related-filter.js';
 import { retryableFailure } from './_retryable-failure.js';
 import { CONVERT_TO_PMID_ROUTE, normalizePmid, pmidInputSchema } from './_schemas.js';
+import { joinLoad } from './_shared-load.js';
 import { type SummaryRow, summaryRow, summaryRowSchema } from './_summary-row.js';
 import { escapeMarkdownInParagraph, escapeMarkdownLineStart } from './_text.js';
 
@@ -432,8 +434,9 @@ async function loadCitedBy(
 /**
  * The `cited_by` primary step: the merged list cached for `pmid` while it is fresh,
  * otherwise one load shared with every concurrent call for the same PMID. This
- * call waits under its own signal — its cancellation rejects it alone, never a
- * call still waiting, and never reads as a partial answer.
+ * call waits under its own signal and `deadline` ({@link joinLoad}) — its
+ * cancellation rejects it alone, never a call still waiting, and never reads as a
+ * partial answer. A list one source gave alone is an answer, whatever cut the other.
  */
 async function citedByPrimary(
   pmid: string,
@@ -442,11 +445,16 @@ async function citedByPrimary(
 ): Promise<CitedByLoad> {
   const cached = citedByCache.get(pmid);
   if (cached) return { list: cached, attempts: [], notes: [] };
-  return await citedByFlights.run(
-    pmid,
-    (signal) => loadCitedBy(pmid, ctx, signal, deadline),
-    ctx.signal,
-  );
+  return await joinLoad({
+    cutShort: (outcome) =>
+      outcome.status === 'fulfilled' &&
+      outcome.value.list === undefined &&
+      outcome.value.attempts.some(({ reason }) => reason.endsWith('_deadline_exceeded')),
+    deadline,
+    load: (signal) => loadCitedBy(pmid, ctx, signal, deadline),
+    share: (start, signal) => citedByFlights.run(pmid, start, signal),
+    signal: ctx.signal,
+  });
 }
 
 // ─── Europe PMC provider ──────────────────────────────────────────────────────
@@ -589,8 +597,9 @@ interface RelatedFilter {
  * returned with no request sent.
  *
  * A complete NCBI or merged list is the same for every caller, so concurrent calls share
- * one filter of it and the result is cached for later pages. A partial list or a
- * fallback's is filtered for this call alone, since another call may hold a fuller one.
+ * one filter of it, each on its own `deadline` ({@link joinLoad}), and the result is cached
+ * for later pages. A partial list or a fallback's is filtered for this call alone, since
+ * another call may hold a fuller one.
  */
 async function filterRelated(
   listed: ProviderResult,
@@ -608,11 +617,16 @@ async function filterRelated(
     return { pmids, filter: { notices, unfilteredCount } };
   };
   if (complete && (source === 'ncbi' || source === 'icite')) {
-    const list = await citedByCache.getOrLoad(
-      cacheKey,
-      async (loadSignal) => ({ source, ...(await run(loadSignal)) }),
-      { signal },
-    );
+    const list = await joinLoad<CitingList>({
+      cutShort: (outcome) =>
+        outcome.status === 'rejected' &&
+        outcome.reason instanceof McpError &&
+        outcome.reason.data?.reason === 'ncbi_deadline_exceeded',
+      deadline,
+      load: async (loadSignal) => ({ source, ...(await run(loadSignal)) }),
+      share: (start, waitSignal) => citedByCache.getOrLoad(cacheKey, start, { signal: waitSignal }),
+      signal,
+    });
     return resultFrom(list);
   }
   const { filter, pmids } = await run(signal);
@@ -854,7 +868,7 @@ export const findRelatedTool = tool('pubmed_find_related', {
       .max(FILTER_QUERY_MAX_CHARS)
       .optional()
       .describe(
-        'PubMed query the related articles must also match, such as `review[pt] AND 2024[dp]`, in the syntax `pubmed_search_articles` takes. The list keeps its order. Omit it or pass an empty string for no filter.',
+        'PubMed query the related articles must also match, such as `review[pt] AND 2024[dp]`, in the syntax `pubmed_search_articles` takes and sent the same way, a `µ` or `μ` and letters in another style included. The list keeps its order. Omit it or pass an empty string for no filter.',
       ),
     maxResults: z
       .number()
@@ -910,7 +924,7 @@ export const findRelatedTool = tool('pubmed_find_related', {
       .string()
       .optional()
       .describe(
-        "Guidance when results are empty, PubMed did not search words of `query` in letters it drops (any script but Latin and Greek), dropped a NOT from it, ignored a field tag in it, or did not find a phrase in it, a fallback provider answered, one of the two cited_by sources (NCBI ELink, NIH iCite) did not answer so the list is the other's alone, offset overshot, a fallback provider could not be reached or was not asked before the call's deadline ran out, upstream rows were excluded for carrying no PubMed PMID, or article metadata could not be fetched. Absent on an NCBI or iCite result page that needs none of these.",
+        "Guidance when results are empty, PubMed did not search words of `query` in letters it drops (any script but Latin and Greek), dropped a NOT from it, ignored a field tag in it, has no entry for an author name in it, or did not find a phrase in it, a `µ` or `μ` in it was searched as both characters or as the Greek letter alone, a fallback provider answered, one of the two cited_by sources (NCBI ELink, NIH iCite) did not answer so the list is the other's alone, offset overshot, a fallback provider could not be reached or was not asked before the call's deadline ran out, upstream rows were excluded for carrying no PubMed PMID, or article metadata could not be fetched. Absent on an NCBI or iCite result page that needs none of these.",
       ),
     coverageFailures: z
       .array(
@@ -959,13 +973,13 @@ export const findRelatedTool = tool('pubmed_find_related', {
     // spelling. (#161)
     const canonicalPmid = normalizePmid(input.pmid);
     const { maxResults } = input;
-    if (input.query && !(await carriesSearchTerm(input.query))) {
+    if (input.query && !(await carriesSearchTerm(ordinaryLetters(input.query)))) {
       throw ctx.fail('blank_query', BLANK_QUERY_MESSAGE);
     }
     // The query as sent to PubMed; an empty string applies no filter. (#370)
-    const query = input.query ? greekMu(withoutFormattingTags(input.query)) : undefined;
-    const filterKey =
-      query === undefined ? undefined : filteredListKey(input.relationship, canonicalPmid, query);
+    const spelled = input.query ? spellQuery(withoutFormattingTags(input.query)) : undefined;
+    const query = spelled?.text;
+    const keyOf = (sent: string) => filteredListKey(input.relationship, canonicalPmid, sent);
     // A filter reads the whole list before the page is cut, so a fallback is asked for
     // all of it rather than for the rows up to the page's end.
     const rowsNeeded = query === undefined ? input.offset + maxResults : Number.POSITIVE_INFINITY;
@@ -1019,7 +1033,7 @@ export const findRelatedTool = tool('pubmed_find_related', {
     //    failure, so it takes a share. `cited_by` asks ELink and iCite at once
     //    under that one share, or answers from the cache with no request. A list this
     //    `query` already filtered is cached whole, so its later pages ask nothing.
-    const filteredList = filterKey === undefined ? undefined : citedByCache.get(filterKey);
+    const filteredList = query === undefined ? undefined : citedByCache.get(keyOf(query));
     if (filteredList) {
       providerResult = resultFrom(filteredList);
     } else if (input.relationship === 'cited_by') {
@@ -1256,14 +1270,19 @@ export const findRelatedTool = tool('pubmed_find_related', {
     // fallback cannot run a PubMed query, and a partial or unfiltered list would read
     // as the answer. (#370)
     const listed = providerResult;
-    if (filterKey !== undefined && query !== undefined && !listed.filter) {
-      providerResult = await filterRelated(listed, {
-        cacheKey: filterKey,
-        complete: primaryNotes.length === 0,
-        deadline: shareDeadline(deadline),
-        query,
-        signal: ctx.signal,
-      });
+    let spelling = spelled?.notice;
+    if (spelled && !listed.filter) {
+      const { result, sent } = await runSpelled(spelled, (text) =>
+        filterRelated(listed, {
+          cacheKey: keyOf(text),
+          complete: primaryNotes.length === 0,
+          deadline: shareDeadline(deadline),
+          query: text,
+          signal: ctx.signal,
+        }),
+      );
+      providerResult = result;
+      spelling = sent.notice;
     }
 
     // ── Window the result set + enrich ──────────────────────────────────────────
@@ -1299,6 +1318,9 @@ export const findRelatedTool = tool('pubmed_find_related', {
       );
     }
     if (filter) notices.push(...filter.notices);
+    // Beside the list's notices rather than among them: a caller who typed both spellings
+    // of a mu shares the list with one whose single spelling was searched both ways. (#396)
+    if (spelling && rowsListed > 0) notices.push(spelling);
     if (source === 'europepmc' || source === 'openalex') {
       const providerName = PROVIDER_LABELS[source];
       const detail =

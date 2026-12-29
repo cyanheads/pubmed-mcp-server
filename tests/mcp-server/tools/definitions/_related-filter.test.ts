@@ -131,6 +131,19 @@ describe('filterByQuery past 9,999 matches', () => {
     });
   });
 
+  // A second pair of parentheses turns a field tag after the first off: `heart failure` was
+  // then searched in every field.
+  it.each([
+    ['(heart failure)[ti]', '(heart failure)[ti] AND 42986446[uid]'],
+    ['gout OR (heart failure)[ti]', 'gout OR (heart failure)[ti] AND 42986446[uid]'],
+    ['(gout OR heart failure)[ti]', '((gout OR heart failure)[ti]) AND 42986446[uid]'],
+    ['(gout)[ti] OR (croup)[ti]', '((gout)[ti] OR (croup)[ti]) AND 42986446[uid]'],
+  ])('keeps a field tag PubMed reads after the parentheses of %s', async (query, term) => {
+    broadThen((chunk) => answer(chunk));
+    await filterByQuery(['42986446'], query, options());
+    expect(mockESearch.mock.calls[1]?.[0]?.term).toBe(term);
+  });
+
   it.each([
     [1, [1]],
     [9_999, [9_999]],

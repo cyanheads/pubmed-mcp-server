@@ -20,6 +20,7 @@ import {
   type ESpellSkippedCheck,
 } from '@/services/ncbi/types.js';
 import { conceptMeta, SCHEMA_SEARCH_ACTION } from './_concepts.js';
+import { ordinaryLetters } from './_letters.js';
 import { markdownCodeSpan } from './_text.js';
 import { hasVisibleText } from './_visible-text.js';
 
@@ -88,7 +89,11 @@ export const spellCheckTool = tool('pubmed_spell_check', {
   }),
 
   output: z.object({
-    original: z.string().describe('Original query'),
+    original: z
+      .string()
+      .describe(
+        'Original query, with letters in another style (`𝐀`, `Ⅱ`, `㎎`) as the ordinary letters.',
+      ),
     corrected: z
       .string()
       .describe(
@@ -112,17 +117,19 @@ export const spellCheckTool = tool('pubmed_spell_check', {
 
   async handler(input, ctx) {
     const deadline = startCallDeadline();
-    ctx.log.info('Executing pubmed_spell_check tool', { query: input.query });
+    // PubMed drops a letter in another style, and ESpell reads no word that holds one. (#393)
+    const query = ordinaryLetters(input.query);
+    ctx.log.info('Executing pubmed_spell_check tool', { query });
     // `min(2)` counts the spaces, so a whitespace-only query passes the schema.
     // ESpell answers a blank term with an empty `<ERROR/>` element the response
     // handler does not detect, and the tool would report the blank input as
     // spell-checked. Reject before the call — invisible characters such as a
     // zero-width space included. (#133, #176)
-    if (!hasVisibleText(input.query)) {
+    if (!hasVisibleText(query)) {
       throw ctx.fail('blank_query', 'The `query` is blank — there is nothing to spell-check.');
     }
     const result = await getNcbiService().eSpell(
-      { db: 'pubmed', term: input.query },
+      { db: 'pubmed', term: query },
       { signal: ctx.signal, deadline },
     );
     if (result.skippedChecks) ctx.enrich.notice(skippedChecksNotice(result.skippedChecks));
@@ -147,7 +154,7 @@ export const spellCheckTool = tool('pubmed_spell_check', {
     return [
       {
         type: 'text',
-        text: `No correction applied — query ${markdownCodeSpan(result.original)} is returned as written.`,
+        text: `No correction applied to query ${markdownCodeSpan(result.original)}.`,
       },
     ];
   },

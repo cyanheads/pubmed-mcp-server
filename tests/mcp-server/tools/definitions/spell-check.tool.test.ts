@@ -281,7 +281,7 @@ describe('spellCheckTool', () => {
           hasSuggestion: false,
         });
         expect(textBlocks(result.content as ContentBlock[])[0]?.text).toBe(
-          `No correction applied — query \`${query}\` is returned as written.`,
+          `No correction applied to query \`${query}\`.`,
         );
       },
     );
@@ -445,7 +445,7 @@ describe('spellCheckTool', () => {
         notice,
       });
       expect(textBlocks(result.content as ContentBlock[]).map((b) => b.text)).toEqual([
-        'No correction applied — query `tirzepatid` is returned as written.',
+        'No correction applied to query `tirzepatid`.',
         `\n\n> ${notice}`,
       ]);
     });
@@ -541,9 +541,7 @@ describe('spellCheckTool', () => {
       )[0]?.text;
 
       expect(renderedText(suggestion ?? '')).toBe(`Suggestion: ${corrected} (original: ${query})`);
-      expect(renderedText(none ?? '')).toBe(
-        `No correction applied — query ${query} is returned as written.`,
-      );
+      expect(renderedText(none ?? '')).toBe(`No correction applied to query ${query}.`);
     });
   });
 
@@ -642,7 +640,7 @@ describe('spellCheckTool', () => {
         hasSuggestion: false,
       }),
     );
-    expect(blocks[0]?.text).toBe('No correction applied — query `cancer` is returned as written.');
+    expect(blocks[0]?.text).toBe('No correction applied to query `cancer`.');
   });
 });
 

@@ -248,8 +248,13 @@ describe('queryNotices — words in Greek letters (issue #377)', () => {
       errorList: { PhraseNotFound: ['pialphapialphadeltapiomicronupsilonlambdaomicronsigma'] },
     };
     const expected = { notices: [NOT_FOUND('`Παπαδόπουλος`')], unmatched: true };
-    expect(queryNotices(report, { query: 'Παπαδόπουλος Κ[au]' })).toEqual(expected);
+    expect(queryNotices(report, { query: 'Παπαδόπουλος Κ[ti]' })).toEqual(expected);
     expect(queryNotices(report, { filters: ['Παπαδόπουλος Smith'] })).toEqual(expected);
+    // As a name, its 44 records are those of every author with that initial. (#388)
+    expect(queryNotices(report, { query: 'Παπαδόπουλος Κ[au]' }).notices).toEqual([
+      expect.stringContaining('it dropped `Παπαδόπουλος` and searched for the name `Κ` instead'),
+      NOT_FOUND('`Παπαδόπουλος`'),
+    ]);
   });
 
   it('keeps the advice for the field of a quoted phrase that holds one', () => {
@@ -841,4 +846,61 @@ describe('partitionQuotedPhrases — a phrase ESearch mapped to an author or inv
       matchedNothing: ['"zzqxw yyqzv"'],
     });
   });
+});
+
+describe('queryNotices — a field tag PubMed reports as not found', () => {
+  const NONE = { queryTranslation: '"x"[All Fields]' };
+  const ignored = (tags: string, fields: string) =>
+    `PubMed ignored the ${tags} after a closing parenthesis, so the terms inside were not limited to ${fields}. Put a tag on each term, as in \`(a[tiab] OR b[tiab])\`.`;
+  const unknown = (tags: string) =>
+    `PubMed did not recognize the field tag(s) ${tags} and searched those terms as free text, so these results are not restricted by that field. Correct the tag or drop it.`;
+
+  // Each query with the tags ESearch reported for it, 2026-12-28.
+  it.each([
+    ['(cancer AND tumor)[ti]', ['ti'], [ignored('field tag `[ti]`', 'that field')]],
+    ['(cancer OR tumor) [Title]', ['Title'], [ignored('field tag `[Title]`', 'that field')]],
+    ['((heart failure))[ti]', ['ti'], [ignored('field tag `[ti]`', 'that field')]],
+    [
+      '(cancer OR tumor)[tiab] AND (english OR french)[la]',
+      ['tiab', 'la'],
+      [ignored('field tags `[tiab]`, `[la]`', 'those fields')],
+    ],
+    ['aspirin[foo]', ['foo'], [unknown('`foo`')]],
+    ['(aspirin)[foo]', ['foo'], [unknown('`foo`')]],
+    [
+      'aspirin[foo] AND (cancer OR tumor)[ti]',
+      ['foo', 'ti'],
+      [unknown('`foo`'), ignored('field tag `[ti]`', 'that field')],
+    ],
+  ])('says why %s was not limited to a field', (query, FieldNotFound, expected) => {
+    const { notices, unmatched } = queryNotices(
+      { ...NONE, errorList: { FieldNotFound } },
+      { query },
+    );
+    expect(notices).toEqual(expected);
+    // An empty result still gets the general advice: no word of the query went unsearched.
+    expect(unmatched).toBe(false);
+  });
+
+  it('says nothing of a tag after one term in parentheses, which PubMed applies', () => {
+    expect(queryNotices(NONE, { query: '(heart failure)[ti] AND asthma' }).notices).toEqual([]);
+  });
+
+  it('scales linearly with the length of the query, from 5k to 320k characters', () => {
+    const report = { ...NONE, errorList: { FieldNotFound: ['ti'] } };
+    for (const text of [')', ')[', '(a OR b)[ti] ', ')  \r\n']) {
+      const build = (n: number) => `${text.repeat(Math.floor(n / text.length))}\ny`;
+      const base = build(5_000);
+      const baselines: number[] = [];
+      let largest = 0;
+      for (let n = 5_000; n <= 320_000; n *= 2) {
+        const query = build(n);
+        baselines.push(cpuMsPerCall(5_000, () => queryNotices(report, { query: base })));
+        largest = cpuMsPerCall(n, () => queryNotices(report, { query }));
+        expect(largest).toBeLessThan(1_000);
+      }
+      // Linear work grows 64× across the span; quadratic grows 4096×.
+      expect(largest / Math.max(...baselines, 0.0005)).toBeLessThan(256);
+    }
+  }, 0);
 });

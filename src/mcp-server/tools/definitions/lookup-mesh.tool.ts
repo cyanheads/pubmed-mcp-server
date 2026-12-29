@@ -29,7 +29,7 @@ import {
   SCHEMA_DEFINED_TERM,
   SCHEMA_DEFINED_TERM_SET,
 } from './_concepts.js';
-import { greekMu, greekWords, holdsTerm, readableText } from './_letters.js';
+import { greekMu, greekWords, holdsTerm, ordinaryLetters, readableText } from './_letters.js';
 import { pageSizeCeiling, pageSizeClampNotice } from './_page-size.js';
 import { quoteClauses } from './_pubmed-query.js';
 import { retryableFailure } from './_retryable-failure.js';
@@ -344,7 +344,7 @@ export const lookupMeshTool = tool('pubmed_lookup_mesh', {
       .string()
       .min(1)
       .describe(
-        'MeSH term (a heading, supplementary concept, or qualifier name), MeSH unique ID (e.g. "D006333"), or free-text term to look up. MeSH is searched in Latin letters: a term in another script (`肿瘤`) matches nothing. Must carry a term: a value of only whitespace or invisible characters, such as a zero-width space, is rejected rather than searched.',
+        'MeSH term (a heading, supplementary concept, or qualifier name), MeSH unique ID (e.g. "D006333"), or free-text term to look up. MeSH is searched in Latin letters: a term in another script (`肿瘤`) matches nothing, and letters in another style (`𝐀`, `Ⅱ`) are read as the ordinary ones. Must carry a term: a value of only whitespace or invisible characters, such as a zero-width space, is rejected rather than searched.',
       ),
     maxResults: z
       .number()
@@ -372,7 +372,11 @@ export const lookupMeshTool = tool('pubmed_lookup_mesh', {
   }),
 
   output: z.object({
-    query: z.string().describe('Original search query'),
+    query: z
+      .string()
+      .describe(
+        'Search query as looked up: letters in another style (`𝐀`, `Ⅱ`) as the ordinary letters, and the micro sign `µ` as the Greek letter `μ`.',
+      ),
     offset: z.number().describe('Result offset this page was read from'),
     nextOffset: z
       .number()
@@ -486,7 +490,7 @@ export const lookupMeshTool = tool('pubmed_lookup_mesh', {
   async handler(input, ctx) {
     const deadline = startCallDeadline();
     const { offset, includeDetails } = input;
-    const query = greekMu(input.query);
+    const query = greekMu(ordinaryLetters(input.query));
     // A `maxResults` past the cap is served at the cap rather than rejected, and
     // the ranked ESearch window is sized from this applied value. (#232)
     const maxResults = Math.min(input.maxResults, MAX_RESULTS_CAP);

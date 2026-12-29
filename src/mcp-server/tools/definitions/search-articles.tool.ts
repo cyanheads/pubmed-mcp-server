@@ -2,14 +2,18 @@
  * @fileoverview PubMed search tool. Searches PubMed with full query syntax,
  * field-specific filters, date ranges, pagination, and optional brief summaries.
  * The query and each filter value are sent as written, except that attribute-less
- * inline formatting tags (`<i>`, `<b>`) and their closers are removed and the micro
- * sign becomes the Greek letter it looks like (`_letters.ts`); a sanitized copy only
+ * inline formatting tags (`<i>`, `<b>`) and their closers are removed, letters in
+ * another style (`𝐀`, `Ⅱ`) become ordinary ones (`_letters.ts`), and a micro sign
+ * becomes the Greek letter it looks like, or both for an amount in quotes in the query
+ * (`_micro-sign.ts`); a sanitized copy only
  * decides whether a value carries a term. Each filter value acts inside its
  * own clause (`_filter-clauses.ts`): operators in `author` and `language` apply
  * within one group, and `journal`, `meshTerms`, and `publicationTypes` lose
  * their double quotes. A `journal` or `meshTerms` value that matches nothing
  * quoted is looked up once through PubMed's own mapping (`_term-mapping.ts`),
- * and the search is rerun when every such value maps to one name. A query with
+ * and the search is rerun when every such value maps to one name. An `author`
+ * PubMed would search the initials alone of is rerun in double quotes, in the same
+ * second search (`_author-names.ts`). A query with
  * no search term (`_pubmed-query.ts`) is rejected before NCBI is called, as is a
  * filter value with no term once sanitized (`"   "`, `"()"`), an `author` or
  * `language` NOT with nothing before it, a filter value with nothing left to search
@@ -43,6 +47,13 @@ import { getNcbiService } from '@/services/ncbi/ncbi-service.js';
 import { extractBriefSummaries } from '@/services/ncbi/parsing/esummary-parser.js';
 import type { ESearchResult } from '@/services/ncbi/types.js';
 import {
+  type AuthorReading,
+  canSplit,
+  nameReport,
+  readAuthorNames,
+  withoutNameMarks,
+} from './_author-names.js';
+import {
   conceptMeta,
   EDAM_DATABASE_SEARCH,
   EDAM_PUBMED_ID,
@@ -56,7 +67,8 @@ import {
   quotedFilterClause,
   withoutQuotes,
 } from './_filter-clauses.js';
-import { greekMu } from './_letters.js';
+import { greekMu, ordinaryLetters } from './_letters.js';
+import { runSpelled, spellQuery } from './_micro-sign.js';
 import { noticeLines } from './_notices.js';
 import { pageSizeCeiling, pageSizeClampNotice } from './_page-size.js';
 import {
@@ -70,7 +82,6 @@ import {
 } from './_pubmed-query.js';
 import { type SummaryRow, summaryRow, summaryRowSchema } from './_summary-row.js';
 import {
-  type FilterTerm,
   type MappedTerm,
   mappedName,
   mappedTermNotices,
@@ -183,10 +194,11 @@ const FILTER_TERM = /(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}]/u;
  * `"()"`, `"-"`): sent as written, it would put a field clause with no term in the
  * query PubMed runs, and PubMed answers `asthma AND ()[Author]` with every `asthma`
  * match (#176) and `-[Author]` as `AND[Author]`. A value that passes is returned as written, syntax characters
- * included, but for its formatting tags ({@link withoutFormattingTags}) and the
- * micro sign ({@link greekMu}); the sanitized copy decides blankness and nothing
- * else (#260). An exactly-empty string sets no filter — form clients send one for
- * a field left untouched (#14) — so it returns `undefined`, like an omitted field.
+ * included, but for its formatting tags ({@link withoutFormattingTags}), its letters
+ * in another style ({@link ordinaryLetters}), and the micro sign ({@link greekMu}); the
+ * sanitized copy decides blankness and nothing else (#260). An exactly-empty string sets
+ * no filter — form clients send one for a field left untouched (#14) — so it returns
+ * `undefined`, like an omitted field.
  */
 async function filterValue(
   value: string | undefined,
@@ -194,8 +206,9 @@ async function filterValue(
   blank: string[],
 ): Promise<string | undefined> {
   if (!value) return;
-  const sanitized = await sanitization.sanitizeString(value, { context: 'text' });
-  if (FILTER_TERM.test(sanitized)) return greekMu(withoutFormattingTags(value));
+  const text = ordinaryLetters(value);
+  const sanitized = await sanitization.sanitizeString(text, { context: 'text' });
+  if (FILTER_TERM.test(sanitized)) return greekMu(withoutFormattingTags(text));
   blank.push(path);
   return;
 }
@@ -288,6 +301,7 @@ function windowNotice(unreachable: number): string {
  * - Words in letters PubMed does not read, in the query or a filter (#377)
  * - A NOT PubMed dropped, so what it should exclude was searched for (#370)
  * - Field tags PubMed did not recognize (results silently unrestricted)
+ * - Author names PubMed does not hold, searched in quotes or as another name (#388)
  * - Phrases PubMed matched nothing for, advised by each clause's field (#294),
  *   with a proximity search for a tagged phrase that takes one (#325)
  * - Quoted phrases PubMed searched as separate words, so the results are not
@@ -295,6 +309,7 @@ function windowNotice(unreachable: number): string {
  *   them a phrase it mapped to an author or investigator (#335)
  * - Quoted phrases outside the phrase index whose handling was not determined,
  *   with neither of those claimed (#335)
+ * - A mu in the query, searched as the micro sign too or as the Greek letter alone (#396)
  * - No matches at all (suggest spell-check / removing filters, #330)
  * - Pagination overshoot (offset ≥ totalCount)
  * - A page reaching PubMed's 9,999-record window with matches left past it,
@@ -322,8 +337,10 @@ function buildNotice(args: {
   partialDateBound?: { name: 'minDate' | 'maxDate'; value: string };
   /** What ESearch reported of the search it ran. */
   result: ESearchResult;
-  /** The query and filter values as the caller wrote them; no `query` for a search on the filters alone. */
+  /** The query and filter values as sent; no `query` for a search on the filters alone. */
   searched: SearchedText;
+  /** What the search finds or misses for how a mu in the query was sent. (#396) */
+  spelling?: string;
 }): string | undefined {
   const {
     totalCount,
@@ -335,6 +352,7 @@ function buildNotice(args: {
     partialDateBound,
     result,
     searched,
+    spelling,
   } = args;
   const notices: string[] = [];
 
@@ -350,6 +368,7 @@ function buildNotice(args: {
 
   const { notices: ranNotices, unmatched } = queryNotices(result, searched);
   notices.push(...ranNotices);
+  if (spelling) notices.push(spelling);
 
   if (totalCount === 0) {
     if (!unmatched) {
@@ -395,14 +414,19 @@ function buildNotice(args: {
   return notices.length > 0 ? notices.join(' ') : undefined;
 }
 
-/** The filters whose names PubMed can map to its own, as they go into a term. */
+/** What a second search can word differently, as it goes into a term. */
 interface NamedFilters {
+  authorClause: string | undefined;
   journal: string | undefined;
   meshTerms: string[] | undefined;
+  /** The query as sent; none for a search on the filters alone. */
+  query: string | undefined;
 }
 
 /** One ESearch run of the call's term, with the names it held. */
 interface SearchRun {
+  /** What PubMed made of the author names, once they are read. */
+  authors: AuthorReading | undefined;
   /** The terms searched under PubMed's name in this run; empty for the search as asked. */
   mapped: MappedTerm[];
   names: NamedFilters;
@@ -542,7 +566,7 @@ export const searchArticlesTool = tool('pubmed_search_articles', {
       .string()
       .optional()
       .describe(
-        'PubMed search query (supports full NCBI syntax), sent as written, except that inline formatting tags such as `<i>` are removed and the micro sign `µ` is sent as the Greek letter `μ`. Omit it or pass an empty string to search on the filters alone, which needs `author`, `journal`, `meshTerms`, or `publicationTypes`; `all[sb]` selects the whole database for a slice by the other filters. A query given must carry a search term: a value that is blank once markup, bracketed field tags (`[pdat]`), parentheses, and invisible characters such as a zero-width space are disregarded is rejected rather than sent to PubMed. PubMed drops letters of any script but Latin and Greek; `notice` names the words that held them.',
+        'PubMed search query (supports full NCBI syntax), sent as written, except that inline formatting tags such as `<i>` are removed, letters and units in another style (`𝐀`, `Ⅱ`, `㎎`) are sent as the ordinary ones, and the micro sign `µ`, which PubMed drops, is sent as the Greek letter `μ`. An amount in double quotes in a text field, in grams, moles, molar, or metres (`"10 µg/mL"[tiab]`), is searched with both characters whichever is typed, since records print either; a query that holds both keeps them as written. Omit it or pass an empty string to search on the filters alone, which needs `author`, `journal`, `meshTerms`, or `publicationTypes`; `all[sb]` selects the whole database for a slice by the other filters. A query given must carry a search term: a value that is blank once markup, bracketed field tags (`[pdat]`), parentheses, and invisible characters such as a zero-width space are disregarded is rejected rather than sent to PubMed. PubMed drops letters of any script but Latin and Greek; `notice` names the words that held them.',
       ),
     maxResults: z
       .number()
@@ -601,7 +625,7 @@ export const searchArticlesTool = tool('pubmed_search_articles', {
       .string()
       .optional()
       .describe(
-        'Filter by author name (e.g. "Smith J"). Combine names with OR, AND, or NOT in capitals, applied left to right within this filter (e.g. "Liu DR OR Kim JS"); a comma is part of a name, and a value that starts with NOT is rejected, since an exclusion goes in `query` (`asthma NOT Smith J[Author]`). Many organizations are only in PubMed\'s corporate author field: search one in `query` as `"name"[cn]`. PubMed searches names in Latin letters only, so one in another script is rejected (`王伟`, `李 J`), and an article whose authors are listed only that way cannot be found by them. An empty string applies no filter; a value of only whitespace, invisible characters, markup, parentheses, brackets, or double quotes is rejected.',
+        'Filter by author name (e.g. "Smith J"). Combine names with OR, AND, or NOT in capitals, applied left to right within this filter (e.g. "Liu DR OR Kim JS"); a comma is part of a name, and a value that starts with NOT is rejected, since an exclusion goes in `query` (`asthma NOT Smith J[Author]`). Write the surname first. A name PubMed has no entry for is searched in double quotes, so it matches nothing, when PubMed would otherwise match other authors by its initials alone; when PubMed searches part of it as another name, the results are kept and `notice` says what was searched. Many organizations are only in PubMed\'s corporate author field: search one in `query` as `"name"[cn]`. PubMed searches names in Latin letters only, so one in another script is rejected (`王伟`, `李 J`), and an article whose authors are listed only that way cannot be found by them. An empty string applies no filter; a value of only whitespace, invisible characters, markup, parentheses, brackets, or double quotes is rejected.',
       ),
     journal: z
       .string()
@@ -666,22 +690,22 @@ export const searchArticlesTool = tool('pubmed_search_articles', {
     effectiveQuery: z
       .string()
       .describe(
-        'The term sent to PubMed: the query as written, with a clause appended for each active filter, or the filter clauses alone, joined by AND, when no query was given. Only inline formatting tags with no attributes (`<i>`, `<b>`, `<em>`, `<strong>`, `<u>` and their closers) are removed from the query, and the micro sign `µ` becomes the Greek letter `μ`; `&`, `<`, and `>` are sent as written. An `author` or `language` filter that combines names is one group in parentheses, each name with its field tag. When a journal or MeSH term was searched under the name PubMed maps it to, this is the search with that name. `queryTranslation` is what PubMed made of it.',
+        'The term sent to PubMed: the query as written, with a clause appended for each active filter, or the filter clauses alone, joined by AND, when no query was given. Only inline formatting tags with no attributes (`<i>`, `<b>`, `<em>`, `<strong>`, `<u>` and their closers) are removed from the query, letters and units in another style (`𝐀`, `Ⅱ`, `㎎`) become the ordinary ones, and the micro sign `µ` becomes the Greek letter `μ`, or, in an amount in double quotes in grams, moles, molar, or metres, both forms joined by OR; a query that holds both characters keeps them, and `&`, `<`, and `>` are sent as written. An `author` or `language` filter that combines names is one group in parentheses, each name with its field tag. An author name PubMed has no entry for is in double quotes when PubMed would otherwise search its initials alone. When a journal or MeSH term was searched under the name PubMed maps it to, this is the search with that name. `queryTranslation` is what PubMed made of it.',
       ),
     queryTranslation: z
       .string()
       .optional()
       .describe(
-        'The search PubMed ran, as it reports it: `effectiveQuery` with each untagged word mapped to MeSH terms, journals, and variants, and each field tag written out. Read it when a count looks wrong, and tag a word it mapped badly (`elderly[tiab]`). Returned whole: a tagged query comes back at about its own length, one of many untagged words at ten times it or more. A term PubMed matched nothing for, which `notice` names, is left out; beside an AND or NOT it can instead bring the whole query back as sent, with nothing mapped, so words left as written there were not necessarily unmatched. Absent when PubMed reports none.',
+        'The search PubMed ran, as it reports it: `effectiveQuery` with each untagged word mapped to MeSH terms, journals, and variants, and each field tag written out. Read it when a count looks wrong, and tag a word it mapped badly (`elderly[tiab]`). Returned whole: a tagged query comes back at about its own length, one of many untagged words at ten times it or more. A term PubMed matched nothing for, which `notice` names unless its other spelling matched, is left out; beside an AND or NOT it can instead bring the whole query back as sent, with nothing mapped, so words left as written there were not necessarily unmatched. Absent when PubMed reports none.',
       ),
     appliedFilters: AppliedFiltersSchema.describe(
-      'Filter values applied to the PubMed query: `author` and `language` as written, `journal`, `meshTerms`, and `publicationTypes` without double quotes, formatting tags removed from each and the micro sign `µ` given as the Greek letter `μ`, and dates in YYYY/MM/DD form. A journal or MeSH term searched under the name PubMed maps it to is given as that name.',
+      'Filter values applied to the PubMed query: `author` and `language` as written, `journal`, `meshTerms`, and `publicationTypes` without double quotes, formatting tags removed from each, letters in another style (`𝐀`, `Ⅱ`) given as the ordinary ones, and the micro sign `µ` as the Greek letter `μ`, and dates in YYYY/MM/DD form. A journal or MeSH term searched under the name PubMed maps it to is given as that name.',
     ),
     notice: z
       .string()
       .optional()
       .describe(
-        "Optional guidance when the result set does not reflect what was asked for — a journal or MeSH term searched under the name PubMed maps it to, words PubMed did not search because they are in letters it drops (any script but Latin and Greek), a NOT PubMed dropped, a field tag it ignored, a phrase it matched nothing for (with advice by the clause's field), a quoted phrase outside PubMed's phrase index that it searched as separate words (with the proximity search to run instead), a dateRange dropped for having one bound, no matches at all, paging past the end, a page that ends at PubMed's 9,999-record window with matches past it that no `offset` reaches, or a `maxResults` past its per-call cap, served at the cap. Absent when nothing applies.",
+        "Optional guidance when the result set does not reflect what was asked for — a journal or MeSH term searched under the name PubMed maps it to, an author name PubMed has no entry for (with what was searched for it), a language it searched part of in other fields, words PubMed did not search because they are in letters it drops (any script but Latin and Greek), a NOT PubMed dropped, a field tag it ignored (one it does not know, or one after parentheses that hold an operator or are not the only pair), a phrase it matched nothing for (with advice by the clause's field), a quoted phrase outside PubMed's phrase index that it searched as separate words (with the proximity search to run instead), a `µ` or `μ` searched as both characters or as the Greek letter alone (with the search that finds the rest), a dateRange dropped for having one bound, no matches at all, paging past the end, a page that ends at PubMed's 9,999-record window with matches past it that no `offset` reaches, or a `maxResults` past its per-call cap, served at the cap. Absent when nothing applies.",
       ),
   },
 
@@ -736,7 +760,7 @@ export const searchArticlesTool = tool('pubmed_search_articles', {
     // (below). (#245)
     const query = input.query || undefined;
 
-    if (query !== undefined && !(await carriesSearchTerm(query))) {
+    if (query !== undefined && !(await carriesSearchTerm(ordinaryLetters(query)))) {
       throw ctx.fail('blank_query', BLANK_QUERY_MESSAGE);
     }
 
@@ -753,7 +777,11 @@ export const searchArticlesTool = tool('pubmed_search_articles', {
     // (`asthma AND    [Author]`). (#176)
     const blankFilters: string[] = [];
     const typeValues = await quotedValues(input.publicationTypes, 'publicationTypes', blankFilters);
-    const author = await filterValue(input.author, 'author', blankFilters);
+    const author = await filterValue(
+      input.author && withoutNameMarks(input.author),
+      'author',
+      blankFilters,
+    );
     const journalValue = await quotedValue(input.journal, 'journal', blankFilters);
     const meshValues = await quotedValues(input.meshTerms, 'meshTerms', blankFilters);
     const language = await filterValue(input.language, 'language', blankFilters);
@@ -795,6 +823,14 @@ export const searchArticlesTool = tool('pubmed_search_articles', {
       );
     }
 
+    const { names: authorNames, clauses: authorClauses } =
+      authorFilter?.kind === 'clause' ? authorFilter : { names: [], clauses: [] };
+    /** The author filter's clause with each of `unlisted` in double quotes. (#388) */
+    const authorClauseWith = (unlisted: readonly string[]) => {
+      const filter = author && booleanFilterClause(author, 'Author', new Set(unlisted));
+      return filter && filter.kind === 'clause' ? filter.clause : undefined;
+    };
+
     // PubMed drops letters it does not read and runs what the clause still holds: the
     // field tag with the operator before it (`cancer AND 王[Author]` runs as
     // `cancer AND AND[Author]`), an initial, or no clause at all. A value left with
@@ -824,14 +860,15 @@ export const searchArticlesTool = tool('pubmed_search_articles', {
     }
 
     // The term's clauses, joined by AND: the query, then one per active filter.
-    // ESearch receives the query as written, formatting tags and the micro sign aside; the
+    // ESearch receives the query as written, but for its formatting tags, letters in another
+    // style, and how a mu is spelled (`_micro-sign.ts`); the
     // sanitized copy above only decided whether it carries a term. Sending the
     // sanitizer's output HTML-encoded `&`, `<`, and `>` and deleted text after a
     // `<` (`R&D` → `R&amp;D`, `smith<j` → `smith`), so PubMed ran a different
-    // query than the caller wrote. (#260) The journal and MeSH clauses sit between
-    // these two lists, since a search can run again with other names in them.
-    const clausesBefore: string[] =
-      query === undefined ? [] : [greekMu(withoutFormattingTags(query))];
+    // query than the caller wrote. (#260) The author, journal, and MeSH clauses sit
+    // between these two lists, since a search can run again with other names in them.
+    const spelled = query === undefined ? undefined : spellQuery(withoutFormattingTags(query));
+    const clausesBefore: string[] = [];
     const clausesAfter: string[] = [];
 
     // Build filters — capture normalized values for both query construction and appliedFilters
@@ -862,16 +899,17 @@ export const searchArticlesTool = tool('pubmed_search_articles', {
         `(${publicationTypes.map((pt) => quotedFilterClause(pt, 'Publication Type')).join(' OR ')})`,
       );
     }
-    if (authorFilter?.kind === 'clause') clausesBefore.push(authorFilter.clause);
     if (languageFilter?.kind === 'clause') clausesAfter.push(languageFilter.clause);
     if (input.hasAbstract) clausesAfter.push('hasabstract[text word]');
     if (input.freeFullText) clausesAfter.push('free full text[filter]');
     if (input.species) clausesAfter.push(SPECIES_CLAUSES[input.species]);
 
-    /** The whole term with these journal and MeSH names in it. */
+    /** The whole term with these author, journal, and MeSH clauses in it. */
     const termWith = (names: NamedFilters) =>
       [
+        ...(names.query ? [names.query] : []),
         ...clausesBefore,
+        ...(names.authorClause ? [names.authorClause] : []),
         ...(names.journal ? [quotedFilterClause(names.journal, 'Journal')] : []),
         ...(names.meshTerms
           ? [`(${names.meshTerms.map((t) => quotedFilterClause(t, 'MeSH Terms')).join(' AND ')})`]
@@ -899,68 +937,121 @@ export const searchArticlesTool = tool('pubmed_search_articles', {
         },
         { signal: ctx.signal, deadline: within },
       );
-      return { names, term, result, mapped: [] };
+      return { names, term, result, mapped: [], authors: undefined };
     };
 
+    /** One search that only says how PubMed reads `term`, under a share of the time left. */
+    const lookUp = (term: string) =>
+      ncbi.eSearch(
+        { db: 'pubmed', term, retmax: 0 },
+        { signal: ctx.signal, deadline: shareDeadline(deadline) },
+      );
+
     /**
-     * `first` run again with PubMed's own name for each journal or MeSH term it
-     * reported unmatched, or `first` itself when it reported none, when any of
-     * them has no single name, or when NCBI fails either request. The trigger is
-     * ESearch's report, never an empty page, so every `offset` of a call searches
-     * the same term. Both requests have an answer to fall back on, so each takes
-     * a share of the time left. (#371)
+     * What `request` gives, or nothing when NCBI fails it, which costs only the change of
+     * names it was for. A caller cancellation, or a failure that is no upstream one,
+     * still ends the call.
      */
-    const searchMappedNames = async (first: SearchRun): Promise<SearchRun> => {
-      const terms: FilterTerm[] = [
-        ...(journal ? [{ field: 'Journal' as const, value: journal }] : []),
-        ...(meshTerms ?? []).map((value) => ({ field: 'MeSH Terms' as const, value })),
-      ];
-      const unmatched = unmatchedTerms(terms, first.result);
-      if (unmatched.length === 0) return first;
+    const orNothing = async <T>(request: Promise<T>): Promise<T | undefined> => {
       try {
-        const answer = await ncbi.eSearch(
-          { db: 'pubmed', term: mappingQuery(unmatched), retmax: 0 },
-          { signal: ctx.signal, deadline: shareDeadline(deadline) },
-        );
-        const mapped = mappedTerms(unmatched, answer);
-        if (!mapped) return first;
-        const rerun = await search(
-          {
-            journal: journal && mappedName(mapped, 'Journal')(journal),
-            meshTerms: meshTerms?.map(mappedName(mapped, 'MeSH Terms')),
-          },
-          shareDeadline(deadline),
-        );
-        return { ...rerun, mapped };
+        return await request;
       } catch (error: unknown) {
-        // An upstream failure costs only the mapping. A caller cancellation, or a
-        // failure that is no upstream one, still ends the call.
         if (ctx.signal.aborted || !(error instanceof McpError)) throw error;
         ctx.log.warning('Name mapping failed; returning the search as first run', {
-          terms: unmatched.length,
           code: error.code,
           reason: error.data?.reason,
         });
-        return first;
+        return;
       }
     };
 
-    const first = await search({ journal, meshTerms }, deadline);
-    const misread = authorReadAsExclusion(authorFilter?.names ?? [], first.result);
-    if (misread !== undefined) {
+    /** Fails the call when PubMed read the `Not` that opens an author's name as a word. (#363) */
+    const refuseMisread = (result: ESearchResult) => {
+      const misread = authorReadAsExclusion(authorNames, result);
+      if (misread === undefined) return;
       throw ctx.fail(
         'negated_filter',
         `PubMed did not read ${markdownCodeSpan(misread)} as one name: it searched for the word "Not" and the rest of the name apart. To exclude an author, put the NOT in \`query\`. For the surname Not, give initials, such as \`Not R\`; for an organization, search \`query\` for \`"name"[cn]\`.`,
         { fields: ['author'] },
       );
-    }
+    };
 
+    /**
+     * `first`, run once more when a name in it has to change:
+     * - A journal or MeSH term it reported unmatched, to PubMed's own name for it, when
+     *   every such one has a single name. The search as first run stands when NCBI fails
+     *   a request for that. (#371)
+     * - An author whose initials alone PubMed searched, to the name in double quotes,
+     *   which it never splits. The first search holds other authors' articles then, so a
+     *   failure of the second is the call's. (#388)
+     *
+     * The trigger is ESearch's report, never an empty page, so every `offset` of a call
+     * searches the same term. A term ESearch sent back unread says nothing of its
+     * authors, so before anything is returned on it they are looked up alone, joined by
+     * OR, where each name is read whatever becomes of the others. When NCBI fails that,
+     * the search as first run stands, its author names reported as unread.
+     */
+    const searchKnownNames = async (first: SearchRun): Promise<SearchRun> => {
+      const unmatched = unmatchedTerms(
+        [
+          ...(journal ? [{ field: 'Journal' as const, value: journal }] : []),
+          ...(meshTerms ?? []).map((value) => ({ field: 'MeSH Terms' as const, value })),
+        ],
+        first.result,
+      );
+      const lookup =
+        unmatched.length > 0 ? await orNothing(lookUp(mappingQuery(unmatched))) : undefined;
+      let mapped = lookup && mappedTerms(unmatched, lookup);
+
+      let report = authorNames.some(canSplit)
+        ? nameReport(first.result, first.term, query)
+        : undefined;
+      const holdsArticles = first.result.count > 0;
+      if (report?.sentBack && (holdsArticles || mapped)) {
+        const alone = authorClauses.join(' OR ');
+        const answer = await orNothing(lookUp(alone));
+        if (answer) {
+          refuseMisread(answer);
+          report = nameReport(answer, alone);
+        } else if (holdsArticles) {
+          const unread = authorNames.filter(canSplit);
+          return { ...first, authors: { missing: [], split: [], unread, whole: authorNames } };
+        } else {
+          mapped = undefined;
+        }
+      }
+      const authors = report && readAuthorNames(authorNames, report);
+      const missing = authors?.missing ?? [];
+      const unlisted = missing.length > 0;
+      if (!mapped && !unlisted) return { ...first, authors };
+
+      const rerun = search(
+        {
+          authorClause: authorClauseWith(missing),
+          journal: mapped && journal ? mappedName(mapped, 'Journal')(journal) : journal,
+          meshTerms: mapped ? meshTerms?.map(mappedName(mapped, 'MeSH Terms')) : meshTerms,
+          query: first.names.query,
+        },
+        unlisted ? deadline : shareDeadline(deadline),
+      );
+      const ran = await (unlisted ? rerun : orNothing(rerun));
+      return { ...(ran ?? first), authors, mapped: (ran && mapped) ?? [] };
+    };
+
+    const { result: first, sent } = await runSpelled(spelled ?? { text: '' }, (text) =>
+      search(
+        { authorClause: authorClauseWith([]), journal, meshTerms, query: text || undefined },
+        deadline,
+      ),
+    );
+    refuseMisread(first.result);
     const {
+      authors,
       names,
       term: effectiveQuery,
       result: esResult,
       mapped,
-    } = await searchMappedNames(first);
+    } = await searchKnownNames(first);
 
     const pmids = esResult.idList;
     let summaries: SummaryRow[] = [];
@@ -1015,8 +1106,9 @@ export const searchArticlesTool = tool('pubmed_search_articles', {
       mapped,
       ...(partialDateBound && { partialDateBound }),
       result: esResult,
+      ...(sent.notice && { spelling: sent.notice }),
       searched: {
-        query,
+        query: names.query,
         filters: [
           author,
           journal,
@@ -1025,6 +1117,7 @@ export const searchArticlesTool = tool('pubmed_search_articles', {
           ...(publicationTypes ?? []),
         ].filter((value) => value !== undefined),
         languages: languageFilter?.names ?? [],
+        ...(authors && { authors }),
         showsTranslation: true,
       },
     });

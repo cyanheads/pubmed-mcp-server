@@ -6,7 +6,8 @@
  * as query syntax, which {@link asciiSyntax} makes plain before a filter value is
  * parsed. (#376) Letters of any script but Latin and Greek it drops before it
  * searches; {@link readableText} says which words lose them and what is left.
- * (#377)
+ * (#377) It also drops Latin and Greek letters in another style (`𝐀`, `Ⅱ`, `㎎`),
+ * which {@link ordinaryLetters} makes ordinary before they are sent. (#393)
  * @module src/mcp-server/tools/definitions/_letters
  */
 
@@ -92,14 +93,15 @@ const SYNTAX_LOOKALIKE = new RegExp(`[${[...SYNTAX_LOOKALIKES.keys()].join('')}]
  * `text` in lower case with every Latin letter plain: accents dropped, and the
  * letters that carry none split or replaced as PubMed does (`ß` as `ss`). Marks
  * are stripped before normalization as well as after it, which keeps the fold
- * linear in the length of the text.
+ * linear in the length of the text. Lower case comes last, since a letter in
+ * another style (`𝐒`) has none until normalization makes it an ordinary one.
  */
 export function plainLetters(text: string): string {
   return text
-    .toLowerCase()
     .replace(/\p{M}/gu, '')
     .normalize('NFKD')
     .replace(/\p{M}/gu, '')
+    .toLowerCase()
     .replace(LATIN_LETTER, (letter) => PLAIN_LETTERS.get(letter) ?? letter);
 }
 
@@ -113,6 +115,50 @@ export function asciiSyntax(value: string): string {
     SYNTAX_LOOKALIKE,
     (character) => SYNTAX_LOOKALIKES.get(character) ?? character,
   );
+}
+
+/**
+ * Every range of Unicode holding Latin or Greek letters, digits, or units in another
+ * style that PubMed drops, in this order: modifier letters (`ʰ`), letterlike symbols
+ * (`ℒ`, `Å`), Roman numerals, `ﬅ`, the mathematical alphabets, squared letters, white
+ * letters on a black circle and a black square, circled numbers from 21, outlined and
+ * segmented letters and digits, and the signs for a unit (`℃`, `㋎`, `㎎`).
+ */
+const STYLED =
+  /[[\p{Lm}&&[\p{Script=Latin}\p{Script=Greek}]][[\u2100-\u214f]&&\p{L}]\u2160-\u217f\ufb05\u{1d400}-\u{1d7ff}\u{1f130}-\u{1f14f}\u{1f150}-\u{1f169}\u{1f170}-\u{1f189}\u3251-\u325f\u32b1-\u32bf\u{1ccd6}-\u{1ccf9}\u{1fbf0}-\u{1fbf9}\u2103\u2109\u32cc-\u32ce\u3371-\u33ff]/gv;
+
+/**
+ * The characters in those ranges that are kept: the modifier letters `ⁱ`, `ⁿ`, `ₐ` to
+ * `ₓ`, `ᵢ` to `ᵥ`, and `ⱼ` and the symbol `ℝ`, which PubMed reads itself, and `ℹ`, a mark
+ * rather than a letter.
+ */
+const KEPT = /[\u2071\u207f\u2090-\u2093\u1d62-\u1d65\u2c7c\u211d\u2139]/;
+
+/** An ordinary form: letters and digits alone, or a unit (`m/s2`, `°C`). */
+const ORDINARY = /^°?[\p{Script=Latin}\p{Script=Greek}0-9/]+$/u;
+
+/** `🅐`, the first white letter on a black circle. The ones on a black square start 32 later. */
+const FIRST_WHITE_LETTER = 0x1f150;
+
+/**
+ * `text` with each {@link STYLED} character as the ordinary letters it stands for, by its
+ * compatibility form in Unicode: `𝐒𝐦𝐢𝐭𝐡` as `Smith`, `Type Ⅱ` as `Type II`, `10 ㎎` as
+ * `10 mg`. PubMed drops such a character, in a field tag or an operator too, and searches
+ * for what is left. Every other character is kept as written: one PubMed reads (`②`, `²`,
+ * a full-width letter), and one that stands for no letter or for a mark (`™`, `㏂`). Linear
+ * in `text`. (#393)
+ */
+export function ordinaryLetters(text: string): string {
+  return text.replace(STYLED, (character) => {
+    if (KEPT.test(character)) return character;
+    const whiteLetter = (character.codePointAt(0) ?? 0) - FIRST_WHITE_LETTER;
+    // Unicode gives these no compatibility form.
+    if (whiteLetter >= 0 && whiteLetter < 64) {
+      return String.fromCharCode('A'.charCodeAt(0) + (whiteLetter % 32));
+    }
+    const form = character.normalize('NFKC').replace('\u2215', '/');
+    return ORDINARY.test(form) ? form : character;
+  });
 }
 
 /**
@@ -142,6 +188,14 @@ export function pubmedSpelling(text: string): string {
     .replace(/[‘’‚‛‹›❛❜′]/g, "'")
     .replace(/[‐‒–—]/g, '-')
     .replace(/\P{ASCII}/gu, '');
+}
+
+/**
+ * A clause in the spelling ESearch reports it in (`"TNF-α"` as `"TNF-alpha"`),
+ * without its whitespace, which ESearch trims inside the quotes. (#376)
+ */
+export function clauseKey(clause: string): string {
+  return pubmedSpelling(clause).replace(/\s+/g, '');
 }
 
 /** A word: a run of letters and digits, with the marks and joiners inside it. */

@@ -10,6 +10,9 @@
  * 2. Past that, `(query) AND <pmids>[uid]` for each chunk of the list. The PMIDs come
  *    last because PubMed drops unmatched parentheses and reads operators left to right:
  *    in front, `review[pt]) OR (crispr[ti]` would close the group and escape the list.
+ *    A query with a field tag after its own parentheses goes without the outer ones,
+ *    which would turn the tag off; reading left to right, PubMed still applies the AND
+ *    to all of it.
  * @module src/mcp-server/tools/definitions/_related-filter
  */
 
@@ -18,6 +21,7 @@ import type { CallDeadline } from '@/services/call-deadline.js';
 import { getNcbiService } from '@/services/ncbi/ncbi-service.js';
 import type { ESearchResult } from '@/services/ncbi/types.js';
 import { PUBMED_WINDOW, queryNotices } from './_pubmed-query.js';
+import { tagsParentheses } from './_query-terms.js';
 
 /**
  * Chunk requests one filter keeps in flight. Every NCBI call shares one paced queue, so
@@ -53,9 +57,10 @@ async function filterChunk(
   query: string,
   options: FilterOptions,
 ): Promise<Uint32Array> {
+  const grouped = tagsParentheses(query) ? query : `(${query})`;
   const matches = allMatches(
     await getNcbiService().eSearch(
-      { db: 'pubmed', term: `(${query}) AND ${chunk.join(',')}[uid]`, retmax: PUBMED_WINDOW },
+      { db: 'pubmed', term: `${grouped} AND ${chunk.join(',')}[uid]`, retmax: PUBMED_WINDOW },
       options,
     ),
   );

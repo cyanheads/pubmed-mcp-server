@@ -2,8 +2,8 @@
  * @fileoverview How a caller's PubMed query is read, sent, and reported on:
  * whether it carries a search term, the text ESearch receives, and the notice
  * sentences for what PubMed did with it — words it cannot read, a NOT it dropped,
- * field tags it ignored, phrases it matched nothing for, and quoted phrases it
- * searched as words. Shared by `pubmed_search_articles` and `pubmed_find_related`.
+ * field tags it ignored, author and language names it does not hold, phrases it matched nothing for,
+ * and quoted phrases it searched as words. Shared by `pubmed_search_articles` and `pubmed_find_related`.
  * @module src/mcp-server/tools/definitions/_pubmed-query
  */
 
@@ -17,7 +17,9 @@ import {
 } from '@/services/ncbi/field-tags.js';
 import { decodeHtmlEntities } from '@/services/ncbi/parsing/text-helpers.js';
 import type { ESearchResult } from '@/services/ncbi/types.js';
-import { greekWords, pubmedSpelling, readableText } from './_letters.js';
+import { type AuthorReading, nameNotices } from './_author-names.js';
+import { asciiSyntax, greekWords, pubmedSpelling, readableText } from './_letters.js';
+import { withoutHalfMatched } from './_micro-sign.js';
 import { markdownCodeSpan } from './_text.js';
 import { hasVisibleText } from './_visible-text.js';
 
@@ -511,8 +513,21 @@ function droppedWordsNotice(inQuery: readonly string[], inFilters: readonly stri
   ].join(' ');
 }
 
+/**
+ * What each bracket right after a closing parenthesis of `query` holds, in lower case.
+ * PubMed ignores a field tag there when the parentheses hold an operator or are not the
+ * only pair in the search, a filter's own included, and ESearch then reports the tag in
+ * `FieldNotFound`, as it does one it does not know. Linear in `query`.
+ */
+const tagsAfterParentheses = (query: string): string[] =>
+  Array.from(asciiSyntax(query).matchAll(/\)\s*\[([^[\]]*)\]/g), ([, tag = '']) =>
+    tag.trim().toLowerCase(),
+  );
+
 /** What was sent to PubMed, for {@link queryNotices} to read beside ESearch's report. */
 export interface SearchedText {
+  /** What PubMed made of each name in the `author` filter; none without one. (#388) */
+  authors?: AuthorReading;
   /** Each filter value sent beside the query. */
   filters?: readonly string[];
   /** Each name in the `language` filter, which ESearch reports one by one. (#363) */
@@ -525,21 +540,24 @@ export interface SearchedText {
 
 /**
  * The notice sentences for what PubMed did with the search it ran, in this order:
- * words it cannot read, a NOT it dropped, field tags it did not recognize, words in
- * Greek letters it found nothing for, clauses it matched nothing for, quoted phrases
- * it searched as words, and quoted phrases whose handling was not determined.
+ * words it cannot read, a NOT it dropped, field tags it did not recognize or ignored after
+ * parentheses, author and language names it does not hold, words in Greek letters it found
+ * nothing for, clauses it matched nothing for, quoted phrases it searched as words, and
+ * quoted phrases whose handling was not determined. A word dropped from a name is left to the name's own sentence,
+ * since the rest of its clause was searched. (#388)
  *
  * A word PubMed cannot read leaves its field tag and operators behind, which ESearch
  * then reports as an unknown tag or a phrase it did not find. With such a word in the
  * search, a real field tag and a bare operator are left out of those sentences: the
  * first one explains them. (#377)
  *
- * `unmatched` is true when a clause matched nothing or a word of the query was not
- * searched, which explains an empty result better than general advice does.
+ * `unmatched` is true when a clause matched nothing, PubMed does not hold a name, or a
+ * word of the query was not searched, which explains an empty result better than general
+ * advice does.
  */
 export function queryNotices(
   result: Pick<ESearchResult, 'errorList' | 'queryTranslation' | 'warningList'>,
-  { filters = [], languages = [], query = '', showsTranslation = false }: SearchedText,
+  { authors, filters = [], languages = [], query = '', showsTranslation = false }: SearchedText,
 ): { notices: string[]; unmatched: boolean } {
   const { errorList, queryTranslation, warningList } = result;
   const { dropped, left } = readableText(query);
@@ -563,11 +581,25 @@ export function queryNotices(
     ...(errorList?.FieldNotFound ?? []),
     ...(warningList?.FieldNotFound ?? []),
   ].filter((tag) => !(anyDropped && fieldTagKind(tag)));
-  if (ignoredFields.length > 0) {
+  const groupTags = new Set(tagsAfterParentheses(query));
+  const { group = [], unknown = [] } = Object.groupBy(ignoredFields, (tag) =>
+    fieldTagKind(tag) && groupTags.has(tag.toLowerCase()) ? 'group' : 'unknown',
+  );
+  if (unknown.length > 0) {
     notices.push(
-      `PubMed did not recognize the field tag(s) ${quoteClauses(ignoredFields)} and searched those terms as free text, so these results are not restricted by that field. Correct the tag or drop it.`,
+      `PubMed did not recognize the field tag(s) ${quoteClauses(unknown)} and searched those terms as free text, so these results are not restricted by that field. Correct the tag or drop it.`,
     );
   }
+  if (group.length > 0) {
+    const [tags, fields] =
+      group.length === 1 ? ['field tag', 'that field'] : ['field tags', 'those fields'];
+    notices.push(
+      `PubMed ignored the ${tags} ${quoteClauses(group.map((tag) => `[${tag}]`))} after a closing parenthesis, so the terms inside were not limited to ${fields}. Put a tag on each term, as in \`(a[tiab] OR b[tiab])\`.`,
+    );
+  }
+
+  const names = nameNotices(withoutFormattingTags(query), result, authors, languages);
+  notices.push(...names.notices);
 
   // ESearch encodes `&`, `<` and `>` in a QuotedPhraseNotFound phrase twice,
   // where QueryTranslation and FieldNotFound carry them once, so the parser's
@@ -581,7 +613,8 @@ export function queryNotices(
   const unmatchedPhrases = [
     ...(errorList?.PhraseNotFound ?? []),
     ...(warningList?.PhraseNotFound ?? []),
-    ...matchedNothing,
+    // An amount searched in both spellings matched when either did. (#396)
+    ...withoutHalfMatched(matchedNothing, query),
   ].filter((phrase) => !(anyDropped && OPERATOR.test(phrase)));
 
   // ESearch reports a Greek word as the names of its letters, which the caller never
@@ -601,12 +634,17 @@ export function queryNotices(
   const greekSpellings = new Set(unmatchedGreek.map(pubmedSpelling));
   notices.push(
     ...unmatchedClauseNotices(
-      unmatchedPhrases.filter((phrase) => !greekSpellings.has(phrase.toLowerCase())),
+      unmatchedPhrases.filter(
+        (phrase) => !greekSpellings.has(phrase.toLowerCase()) && !names.explains(phrase),
+      ),
       languages,
     ),
   );
   if (searchedAsWords.length > 0) notices.push(searchedAsWordsNotice(searchedAsWords));
   if (undetermined) notices.push(undeterminedPhrasesNotice(undetermined));
 
-  return { notices, unmatched: unmatchedPhrases.length > 0 || dropped.length > 0 };
+  return {
+    notices,
+    unmatched: unmatchedPhrases.length > 0 || names.notices.length > 0 || dropped.length > 0,
+  };
 }

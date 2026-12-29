@@ -12,7 +12,8 @@
 
 import { fieldTagKind, isAuthorNameTag } from '@/services/ncbi/field-tags.js';
 import type { ESearchResult } from '@/services/ncbi/types.js';
-import { asciiSyntax, pubmedSpelling, readableText } from './_letters.js';
+import { inQuotes, isInitials, nameKey } from './_author-names.js';
+import { asciiSyntax, readableText } from './_letters.js';
 
 type Operator = 'AND' | 'OR' | 'NOT';
 
@@ -21,8 +22,11 @@ export type BooleanField = 'Author' | 'Language';
 
 /** An `author` or `language` value as a clause, or why it cannot be one. */
 export type BooleanFilter =
-  /** `names` holds each name searched, as written and without its field tag. */
-  | { kind: 'clause'; clause: string; names: readonly string[] }
+  /**
+   * `names` holds each name searched, as written and without its field tag, and
+   * `clauses` the clause of each alone, in the same order.
+   */
+  | { kind: 'clause'; clause: string; clauses: readonly string[]; names: readonly string[] }
   /** A NOT with no name right before it, which PubMed drops instead of applying. */
   | { kind: 'negated' }
   /** `names` holds each name PubMed has nothing to search for, by {@link isUnsearchable}. */
@@ -233,12 +237,6 @@ function resolveOperators(
   return { items: items.filter((item) => item !== undefined), applied, dropped };
 }
 
-/** Initials and no surname, as a name's letters run together: one letter, or two capitals. */
-const INITIALS_ALONE = /^(?:\p{L}|\p{Lu}{2})?$/u;
-
-/** The `et al.` that ends a pasted author list, which is no part of a name. */
-const ET_AL = /(?<!\p{L})et[\s.]+al(?!\p{L})/giu;
-
 /**
  * Whether PubMed has nothing to search for in one name or phrase of the filter on
  * `field`, sent under the field tag `tag`, once the words it cannot read are out:
@@ -253,9 +251,7 @@ function isUnsearchable(text: string, field: string, tag: string): boolean {
   const author = field === 'Author' && isAuthorNameTag(tag);
   const { dropped, left } = readableText(text, { noGreekWords: author || tag === field });
   if (dropped.length === 0) return false;
-  return author
-    ? INITIALS_ALONE.test(left.replace(ET_AL, '').replace(/\P{L}/gu, ''))
-    : !/[\p{L}\p{N}]/u.test(left);
+  return author ? isInitials(left) : !/[\p{L}\p{N}]/u.test(left);
 }
 
 /** The tokens' text, with one space wherever the value had anything between two of them. */
@@ -275,12 +271,13 @@ function joinTokens(tokens: readonly Pick<Token, 'start' | 'text'>[]): string {
  * PubMed reads the word it acts on this name alone. `undefined` for a name that
  * starts with NOT in any case but `Not`, which can be a surname: how PubMed read
  * that is {@link authorReadAsExclusion}'s. `text` is the name as sent when that is
- * not its tokens joined, and `searched` the field tag it is sent under. Linear in
- * the tokens.
+ * not its tokens joined, and `searched` the field tag it is sent under. A name in
+ * `quoted` is sent in double quotes. Linear in the tokens.
  */
 function taggedName(
   tokens: readonly Token[],
   tag: string,
+  quoted: ReadonlySet<string>,
   text = joinTokens(tokens),
 ): { clause: string; name: string; searched: string } | undefined {
   const last = tokens.at(-1);
@@ -288,13 +285,12 @@ function taggedName(
   const words = tagged ? tokens.slice(0, -1) : tokens;
   const [first, ...rest] = words;
   if (rest.length > 0 && first?.text !== 'Not' && first?.text.toLowerCase() === 'not') return;
+  const name = joinTokens(words);
+  const searched = tagged ? last.text.slice(1, -1) : tag;
+  if (quoted.has(name)) return { clause: `${inQuotes(name)}[${searched}]`, name, searched };
   const clause = tagged ? text : `${text}[${tag}]`;
   const unquoted = words.map((word) => (word.kind === 'quoted' ? 'x' : word.text)).join(' ');
-  return {
-    clause: INNER_OPERATOR.test(unquoted) ? `(${clause})` : clause,
-    name: joinTokens(words),
-    searched: tagged ? last.text.slice(1, -1) : tag,
-  };
+  return { clause: INNER_OPERATOR.test(unquoted) ? `(${clause})` : clause, name, searched };
 }
 
 /**
@@ -303,9 +299,15 @@ function taggedName(
  * other becomes one parenthesized group with each name tagged and the operators
  * in order, which PubMed applies left to right, the value's own parentheses kept
  * where they group (`(Liu DR[Author] OR Kim JS[Author])`). Text in double quotes
- * is never split. Linear in the value, and iterative, so nesting has no depth limit.
+ * is never split, and each name in `quoted` is put in them, every other one and the
+ * operators staying as they are. (#388) Linear in the value, and iterative, so nesting
+ * has no depth limit.
  */
-export function booleanFilterClause(written: string, field: BooleanField): BooleanFilter {
+export function booleanFilterClause(
+  written: string,
+  field: BooleanField,
+  quoted: ReadonlySet<string> = new Set(),
+): BooleanFilter {
   const value = asciiSyntax(written);
   const read = readTokens(value, field);
   const resolved = resolveOperators(read.tokens, field);
@@ -318,22 +320,23 @@ export function booleanFilterClause(written: string, field: BooleanField): Boole
     // Nothing but operators: no name to search, so they are contained as sent.
     if (tokens.length === 0) {
       const text = value.replace(/["()]/g, ' ').trim();
-      return { kind: 'clause', clause: `(${text}[${field}])`, names: [text] };
+      const contained = `(${text}[${field}])`;
+      return { kind: 'clause', clause: contained, clauses: [contained], names: [text] };
     }
-    // Parentheses around a name are sent as written, but for a name with its
-    // own field tag, which PubMed reads only when nothing follows it.
-    const unwrapped =
-      tokens.length < read.tokens.length && tokens.some(({ kind }) => kind === 'tag');
+    // Parentheses around a name are left out. PubMed reads the field tag after them only
+    // when the search holds no others, and one inside them only when nothing follows it.
+    const unwrapped = tokens.length < read.tokens.length;
     const single = taggedName(
       tokens,
       field,
+      quoted,
       read.dropped || resolved.dropped || unwrapped ? undefined : value,
     );
     if (!single) return { kind: 'negated' };
     const { clause, name, searched } = single;
     return isUnsearchable(name, field, searched)
       ? { kind: 'unsearchable', names: [name] }
-      : { kind: 'clause', clause, names: [name] };
+      : { kind: 'clause', clause, clauses: [clause], names: [name] };
   }
 
   // Parentheses around the whole value are the filter's own group already.
@@ -351,6 +354,7 @@ export function booleanFilterClause(written: string, field: BooleanField): Boole
   }
 
   const names: string[] = [];
+  const clauses: string[] = [];
   const unsearchable: string[] = [];
   /** The field tag of each group being written, innermost last. */
   const tags = [tag];
@@ -363,10 +367,12 @@ export function booleanFilterClause(written: string, field: BooleanField): Boole
   };
   const endName = (): boolean => {
     if (name.length === 0) return true;
-    const single = taggedName(name, tags.at(-1) ?? field);
+    const single = taggedName(name, tags.at(-1) ?? field, quoted);
     if (!single) return false;
     // Next to an operator, a name's first word would join it.
-    write(LEADING_OPERATOR.test(single.name) ? `(${single.clause})` : single.clause);
+    const alone = LEADING_OPERATOR.test(single.name) ? `(${single.clause})` : single.clause;
+    write(alone);
+    clauses.push(alone);
     names.push(single.name);
     if (isUnsearchable(single.name, field, single.searched)) unsearchable.push(single.name);
     operand = true;
@@ -395,7 +401,7 @@ export function booleanFilterClause(written: string, field: BooleanField): Boole
   if (!endName()) return { kind: 'negated' };
   return unsearchable.length > 0
     ? { kind: 'unsearchable', names: unsearchable }
-    : { kind: 'clause', clause: `(${clause})`, names };
+    : { kind: 'clause', clause: `(${clause})`, clauses, names };
 }
 
 /** A name whose first word is `Not`. */
@@ -403,9 +409,6 @@ const OPENS_WITH_NOT = /^not[^\p{L}\p{N}]/iu;
 
 /** The word "not" searched for in a `QueryTranslation`. */
 const NOT_AS_WORD = /"not"\[all fields\]/i;
-
-/** The letters and digits of `text` as PubMed writes them, which survive its reformatting of a name. */
-const nameKey = (text: string) => pubmedSpelling(text).replace(/[^a-z0-9]+/g, '');
 
 /**
  * The first of an author filter's `names` whose opening `Not` PubMed did not read

@@ -1026,7 +1026,13 @@ describe('searchArticlesTool', () => {
 
   describe('filter values (issue #176)', () => {
     beforeEach(() => {
-      mockESearch.mockResolvedValue({ count: 2, idList: ['1', '2'], retmax: 20, retstart: 0 });
+      mockESearch.mockResolvedValue({
+        count: 2,
+        idList: ['1', '2'],
+        retmax: 20,
+        retstart: 0,
+        queryTranslation: '',
+      });
     });
 
     /** Runs the handler with `asthma` plus the given filters; returns the term sent and the context. */
@@ -1082,7 +1088,7 @@ describe('searchArticlesTool', () => {
         { journal: 'Cell (Cambridge, Mass.)' },
         'asthma AND "Cell (Cambridge, Mass.)"[Journal]',
       ],
-      ['language', { language: '(english)' }, 'asthma AND (english)[Language]'],
+      ['language', { language: '(english)' }, 'asthma AND english[Language]'],
       [
         'publicationTypes element',
         { publicationTypes: ['[Review]'] },
@@ -1295,7 +1301,13 @@ describe('searchArticlesTool', () => {
 
   describe('query and filter values reach ESearch as written (issue #260)', () => {
     beforeEach(() => {
-      mockESearch.mockResolvedValue({ count: 1, idList: ['1'], retmax: 20, retstart: 0 });
+      mockESearch.mockResolvedValue({
+        count: 1,
+        idList: ['1'],
+        retmax: 20,
+        retstart: 0,
+        queryTranslation: '',
+      });
     });
 
     /** The term ESearch was called with, the enrichment, and the searchUrl's decoded term. */
@@ -2603,7 +2615,13 @@ describe('searchArticlesTool', () => {
       'HLA-B*57 `x` carriers AND ("Review`s"[Publication Type]) AND Lee _K[Author] AND "<i class=x>J_ Med</i>"[Journal] AND ("HLA-B*57"[MeSH Terms] AND "Drug*Hypersensitivity"[MeSH Terms]) AND eng~[Language]';
 
     const run = async () => {
-      mockESearch.mockResolvedValue({ count: 1, idList: ['1'], retmax: 1, retstart: 0 });
+      mockESearch.mockResolvedValue({
+        count: 1,
+        idList: ['1'],
+        retmax: 1,
+        retstart: 0,
+        queryTranslation: '',
+      });
       const result = await runToolContract(searchArticlesTool, input);
       return { result, raw: contractText(result), text: readCommonMark(contractText(result)) };
     };
@@ -3191,7 +3209,13 @@ describe('searchArticlesTool total match count in the header (issue #147)', () =
   });
 
   const search = (count: number, idList: string[], input: Record<string, unknown> = {}) => {
-    mockESearch.mockResolvedValue({ count, idList, retmax: 20, retstart: 0 });
+    mockESearch.mockResolvedValue({
+      count,
+      idList,
+      retmax: 20,
+      retstart: 0,
+      queryTranslation: '',
+    });
     return runToolContract(searchArticlesTool, { query: 'alphafold protein structure', ...input });
   };
 
@@ -3466,7 +3490,13 @@ describe('searchArticlesTool count-only search, maxResults: 0 (issue #191)', () 
 describe('searchArticlesTool filter-only search with no query (issue #245)', () => {
   beforeEach(() => {
     mockESearch.mockReset();
-    mockESearch.mockResolvedValue({ count: 352, idList: [], retmax: 0, retstart: 0 });
+    mockESearch.mockResolvedValue({
+      count: 352,
+      idList: [],
+      retmax: 0,
+      retstart: 0,
+      queryTranslation: '',
+    });
     mockESummary.mockReset();
     mockESummary.mockRejectedValue(new Error('unmocked eSummary'));
     mockExtractBriefSummaries.mockReset();
@@ -3660,7 +3690,13 @@ describe('searchArticlesTool filter-only search with no query (issue #245)', () 
   });
 
   it('sends a query with every filter as before, on both surfaces', async () => {
-    mockESearch.mockResolvedValue({ count: 2, idList: ['11', '22'], retmax: 20, retstart: 0 });
+    mockESearch.mockResolvedValue({
+      count: 2,
+      idList: ['11', '22'],
+      retmax: 20,
+      retstart: 0,
+      queryTranslation: '',
+    });
     const filters = {
       publicationTypes: ['Review'],
       author: 'Smith J',

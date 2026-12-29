@@ -10,7 +10,9 @@ import {
   clauseProximity,
   fieldTagGroup,
   fieldTagKind,
+  holdsRecordText,
   isAuthorNameTag,
+  isNameTag,
   quotedPhraseText,
 } from '@/services/ncbi/field-tags.js';
 
@@ -204,6 +206,30 @@ describe('fieldTagGroup and isAuthorNameTag — the other names ESearch reads (#
       .map((tag) => [tag, false] as const),
   ])('takes [%s] as an author name’s field: %s', (content, expected) => {
     expect(isAuthorNameTag(content)).toBe(expected);
+  });
+
+  // Every tag ESearch translated to a person's or a group's field, 2026-12-28. (#388)
+  it.each([
+    ...'au|fauth|Author - Last|Author:noexp|ir|fir|finv|Full Investigator|Investigator|ed|Editor|ps|Personal Name|Subject - Personal Name|cn|coln|Collective Name|Author - Corporate'
+      .split('|')
+      .map((tag) => [tag, true] as const),
+    ...'auid|Author Cluster ID|aucl|vi|ad|ti|la|jour|Aithor|'
+      .split('|')
+      .map((tag) => [tag, false] as const),
+  ])('takes [%s] as a name’s field: %s', (content, expected) => {
+    expect(isNameTag(content)).toBe(expected);
+  });
+});
+
+describe('holdsRecordText (#396)', () => {
+  it.each([
+    ...'tiab|Title:~2|tw|ot|all|cois|ad|Affiliation|affl|affil'
+      .split('|')
+      .map((tag) => [tag, true] as const),
+    // Values NLM writes one way, and a bracket that is no field tag.
+    ...'mh|nm|pt|ta|au|cn|la|pmid|18F|'.split('|').map((tag) => [tag, false] as const),
+  ])('says of [%s]: %s', (content, expected) => {
+    expect(holdsRecordText(content)).toBe(expected);
   });
 });
 
