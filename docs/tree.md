@@ -1,6 +1,6 @@
 # pubmed-mcp-server - Directory Structure
 
-Generated on: 2026-12-28 19:47:44
+Generated on: 2026-12-29 00:29:09
 
 ```text
 pubmed-mcp-server/
@@ -173,6 +173,7 @@ pubmed-mcp-server/
 │   │   │       └── database-info.resource.ts
 │   │   └── tools/
 │   │       └── definitions/
+│   │           ├── _author-names.ts
 │   │           ├── _budget.ts
 │   │           ├── _cited-by.ts
 │   │           ├── _concepts.ts
@@ -189,14 +190,17 @@ pubmed-mcp-server/
 │   │           ├── _fulltext-tiers.ts
 │   │           ├── _geo-series.ts
 │   │           ├── _letters.ts
+│   │           ├── _micro-sign.ts
 │   │           ├── _notices.ts
 │   │           ├── _outline-shares.ts
 │   │           ├── _page-size.ts
 │   │           ├── _pubmed-query.ts
+│   │           ├── _query-terms.ts
 │   │           ├── _related-filter.ts
 │   │           ├── _retryable-failure.ts
 │   │           ├── _save-filename.ts
 │   │           ├── _schemas.ts
+│   │           ├── _shared-load.ts
 │   │           ├── _summary-row.ts
 │   │           ├── _term-mapping.ts
 │   │           ├── _text.ts
@@ -235,10 +239,12 @@ pubmed-mcp-server/
 │   │   │   │   ├── geo-series.ts
 │   │   │   │   ├── ordered-xml-parser-options.ts
 │   │   │   │   ├── pmc-article-parser.ts
+│   │   │   │   ├── pmc-asset-files.ts
 │   │   │   │   ├── pmc-associated-data.ts
 │   │   │   │   ├── pmc-front-statements.ts
 │   │   │   │   ├── pmc-xml-helpers.ts
 │   │   │   │   ├── section-subjects.ts
+│   │   │   │   ├── statement-wording.ts
 │   │   │   │   ├── text-helpers.ts
 │   │   │   │   └── xml-helpers.ts
 │   │   │   ├── api-client.ts
@@ -375,6 +381,7 @@ pubmed-mcp-server/
 │   │   │       └── database-info.resource.test.ts
 │   │   └── tools/
 │   │       └── definitions/
+│   │           ├── _author-names.test.ts
 │   │           ├── _budget.test.ts
 │   │           ├── _cited-by.test.ts
 │   │           ├── _filter-clauses.test.ts
@@ -382,6 +389,7 @@ pubmed-mcp-server/
 │   │           ├── _geo-series.test.ts
 │   │           ├── _letters.test.ts
 │   │           ├── _mesh-esummary-fixtures.ts
+│   │           ├── _micro-sign.test.ts
 │   │           ├── _outline-shares.test.ts
 │   │           ├── _page-size.test.ts
 │   │           ├── _pubmed-query.test.ts
@@ -404,9 +412,12 @@ pubmed-mcp-server/
 │   │           ├── fetch-fulltext-jats-sections.test.ts
 │   │           ├── fetch-fulltext-jats-text.test.ts
 │   │           ├── fetch-fulltext-routing.test.ts
+│   │           ├── fetch-fulltext-statements.test.ts
+│   │           ├── fetch-fulltext-supplementary-files.test.ts
 │   │           ├── fetch-fulltext.tool.test.ts
 │   │           ├── find-related-openalex-reason.test.ts
 │   │           ├── find-related-retryability.test.ts
+│   │           ├── find-related-shared-loads.test.ts
 │   │           ├── find-related.tool.test.ts
 │   │           ├── format-citations.tool.test.ts
 │   │           ├── input-aliases.test.ts
@@ -417,12 +428,15 @@ pubmed-mcp-server/
 │   │           ├── lookup-mesh.tool.test.ts
 │   │           ├── pubmed-europepmc-fetch.tool.test.ts
 │   │           ├── pubmed-europepmc-search.tool.test.ts
+│   │           ├── query-micro-sign.test.ts
 │   │           ├── refused-query.test.ts
 │   │           ├── save-article.tool.test.ts
+│   │           ├── search-articles-author-names.test.ts
 │   │           ├── search-articles-count-only.test.ts
 │   │           ├── search-articles.tool.test.ts
 │   │           ├── security.test.ts
 │   │           ├── spell-check.tool.test.ts
+│   │           ├── styled-letters.test.ts
 │   │           ├── tools.fuzz.test.ts
 │   │           ├── unknown-pmid-envelope.test.ts
 │   │           └── zero-padded-pmid.test.ts
@@ -475,6 +489,7 @@ pubmed-mcp-server/
 │   │   │   │   ├── esummary-parser.test.ts
 │   │   │   │   ├── geo-series.test.ts
 │   │   │   │   ├── pmc-article-parser.test.ts
+│   │   │   │   ├── pmc-asset-files.test.ts
 │   │   │   │   ├── pmc-associated-data.test.ts
 │   │   │   │   ├── pmc-front-statements.test.ts
 │   │   │   │   ├── pmc-xml-helpers.test.ts
