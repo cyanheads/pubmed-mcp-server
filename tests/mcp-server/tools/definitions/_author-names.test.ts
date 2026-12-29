@@ -364,6 +364,10 @@ describe('withoutNameMarks', () => {
     ['ᵃ', 'ᵃ'],
     ['Smith Jᵃ Orr K', 'Smith Jᵃ Orr K'],
     ['Smith J', 'Smith J'],
+    // Letters of the name in Japanese, which Unicode files with the marks.
+    ['ミラー', 'ミラー'],
+    ['Sasaki 佐々', 'Sasaki 佐々'],
+    ['ミラーᵃ', 'ミラー'],
   ])('reads %s as %s', (names, left) => {
     expect(withoutNameMarks(names)).toBe(left);
   });

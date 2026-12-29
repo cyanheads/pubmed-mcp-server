@@ -20,13 +20,19 @@ import { markdownCodeSpan } from './_text.js';
 /** The letters and digits of `text` as PubMed writes them, which survive its reformatting of a name. */
 export const nameKey = (text: string) => pubmedSpelling(text).replace(/[^a-z0-9]+/g, '');
 
+/** A superscript letter. Unicode files letters of other scripts with them (`佐々`, `ミラー`). */
+const RAISED_LETTER = String.raw`[\p{Lm}&&[\p{Script=Latin}\p{Script=Greek}]]`;
+const NAME_MARK = String.raw`[${RAISED_LETTER}\u00b2\u00b3\u00b9\u2070\u2074-\u2079]`;
+
 /**
  * The superscript letters and digits that end a name copied from a byline, where they mark
  * an affiliation or a footnote (`Smith Jᵃ,ᵇ`). One with more of the name after it is part of
  * the name (`Mᶜ Donald`).
  */
-const NAME_MARKS =
-  /(?<=[[\p{L}.]--\p{Lm}])[\p{Lm}\u00b2\u00b3\u00b9\u2070\u2074-\u2079](?:[\s,]*[\p{Lm}\u00b2\u00b3\u00b9\u2070\u2074-\u2079])*(?=\s*(?:$|[,;\(\)\[]|(?:AND|OR|NOT)(?![\p{L}\p{N}])))/gv;
+const NAME_MARKS = new RegExp(
+  String.raw`(?<=[[\p{L}.]--${RAISED_LETTER}])${NAME_MARK}(?:[\s,]*${NAME_MARK})*(?=\s*(?:$|[,;\(\)\[]|(?:AND|OR|NOT)(?![\p{L}\p{N}])))`,
+  'gv',
+);
 
 /** The `et al.` that ends a pasted author list, with what sets it off from the name before it. */
 const CLOSING_ET_AL = /(?<=[^\s,;])[\s,;]+et[\s.]+al(?!\p{L})\.?/giu;
