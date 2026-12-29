@@ -797,7 +797,7 @@ describe('UnpaywallService.fetchContent refuses private addresses (#312)', () =>
   const PDF_URL = 'https://cdn.example.org/paper.pdf';
   const PAPER_URL = 'https://example.org/paper';
   const REFUSED =
-    'The open-access copy was not downloaded: its address, or one it redirects to, is on a private or reserved network.';
+    "The open-access copy was not downloaded: its address, or one it redirects to, is on a private or reserved network. A proxy or DNS service that answers the server's lookups with reserved addresses can also cause this.";
   const fetchStub = vi.fn<typeof fetch>();
   let dns: ReturnType<typeof stubDns> | undefined;
 
@@ -906,6 +906,81 @@ describe('UnpaywallService.fetchContent refuses private addresses (#312)', () =>
 
     await expect(service().resolve('10.1000/x')).resolves.toMatchObject({ kind: 'no-oa' });
     expect(dns.asked).toEqual([]);
+  });
+
+  /** Over stdio the server runs on its caller's own machine, and the check is off. (#398) */
+  describe('told not to refuse them', () => {
+    const RESERVED = '198.18.0.5';
+    const ownMachine = () =>
+      new UnpaywallService('oa@example.com', 20000, { refusePrivateAddresses: false });
+
+    it('downloads from a host that resolves to one, and asks no resolver', async () => {
+      dns = stubDns({ 'cdn.example.org': RESERVED });
+      fetchStub.mockImplementation(async () => new Response('%PDF-1.7 body'));
+
+      const content = await ownMachine().fetchContent({ url: PAPER_URL, url_for_pdf: PDF_URL });
+
+      expect(content).toMatchObject({ kind: 'pdf', fetchedUrl: PDF_URL });
+      expect(requested()).toEqual([PDF_URL]);
+      expect(dns.asked).toEqual([]);
+    });
+
+    it('follows a redirect to one', async () => {
+      dns = stubDns({ 'mirror.example.com': RESERVED });
+      fetchStub.mockImplementationOnce(async () => redirectTo('https://mirror.example.com/x'));
+
+      const content = await ownMachine().fetchContent({ url: PAPER_URL });
+
+      expect(content).toMatchObject({ kind: 'html', fetchedUrl: 'https://mirror.example.com/x' });
+      expect(requested()).toEqual([PAPER_URL, 'https://mirror.example.com/x']);
+    });
+
+    it.each(['ftp://example.org/x', 'file:///x'])(
+      'still sends nothing to a redirect off HTTP: %s',
+      async (location) => {
+        dns = stubDns();
+        fetchStub.mockImplementationOnce(async () => redirectTo(location));
+
+        const error = await refusalOf(ownMachine().fetchContent({ url: PAPER_URL }));
+
+        expect(error.data).toEqual({ reason: 'unpaywall_unreachable', host: 'example.org' });
+        expect(error.message).toContain('Only HTTP and HTTPS URLs are allowed.');
+        expect(requested()).toEqual([PAPER_URL]);
+      },
+    );
+
+    it('still stops a redirect loop', async () => {
+      dns = stubDns();
+      fetchStub.mockImplementation(async () => redirectTo(PAPER_URL));
+
+      const error = await refusalOf(ownMachine().fetchContent({ url: PAPER_URL }));
+
+      expect(error.data).toEqual({ reason: 'unpaywall_unreachable', host: 'example.org' });
+      expect(error.message).toContain('Too many redirects');
+    });
+
+    it('still refuses a body past the read limit', async () => {
+      dns = stubDns();
+      fetchStub.mockImplementation(
+        async () =>
+          new Response('%PDF-', { headers: { 'content-length': String(50 * 1024 * 1024 + 1) } }),
+      );
+
+      const error = await refusalOf(ownMachine().fetchContent({ url: PAPER_URL }));
+
+      expect(error.data).toMatchObject({ reason: 'unpaywall_content_too_large' });
+    });
+
+    it('still sends nothing once the tool call’s deadline is spent', async () => {
+      dns = stubDns();
+
+      const error = await refusalOf(
+        ownMachine().fetchContent({ url: PAPER_URL }, undefined, { expiresAt: 0, totalMs: 50_000 }),
+      );
+
+      expect(error.data).toMatchObject({ reason: 'unpaywall_deadline_exceeded' });
+      expect(fetchStub).not.toHaveBeenCalled();
+    });
   });
 });
 
@@ -1759,6 +1834,38 @@ describe('initUnpaywallService / getUnpaywallService', () => {
     const mod = await import('@/services/unpaywall/unpaywall-service.js');
     mod.initUnpaywallService();
     expect(mod.getUnpaywallService()).toBeInstanceOf(mod.UnpaywallService);
+  });
+
+  // Which value reads as which transport is the framework's rule, pinned in the config tests. (#398)
+  it.each([
+    ['unset', 'downloads', undefined],
+    ['empty', 'downloads', ''],
+    ['stdio', 'downloads', 'stdio'],
+    ['http', 'refuses', 'http'],
+    ['a value the framework refuses', 'refuses', 'STDIO'],
+  ])('MCP_TRANSPORT_TYPE %s: %s a copy at a reserved address', async (_label, outcome, value) => {
+    vi.stubEnv('UNPAYWALL_EMAIL', 'oa@example.com');
+    vi.stubEnv('MCP_TRANSPORT_TYPE', value);
+    vi.stubGlobal('fetch', async () => new Response('%PDF-1.7 body'));
+    mockFetchWithTimeout.mockReset().mockImplementation(realFetchWithTimeout);
+    const dns = stubDns({ 'example.org': '198.18.0.5' });
+    try {
+      const mod = await import('@/services/unpaywall/unpaywall-service.js');
+      mod.initUnpaywallService();
+      const result = await mod
+        .getUnpaywallService()
+        ?.fetchContent({ url: 'https://example.org/paper.pdf' })
+        .catch((error: unknown) => error);
+
+      expect(result).toMatchObject(
+        outcome === 'downloads'
+          ? { kind: 'pdf' }
+          : { data: { reason: 'unpaywall_address_refused', host: 'example.org' } },
+      );
+    } finally {
+      dns.restore();
+      vi.unstubAllGlobals();
+    }
   });
 });
 

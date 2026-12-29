@@ -31,7 +31,7 @@ import {
   requestContextService,
 } from '@cyanheads/mcp-ts-core/utils';
 
-import { getServerConfig } from '@/config/server-config.js';
+import { getServerConfig, startsOverStdio } from '@/config/server-config.js';
 import { type CallDeadline, upstreamBound } from '@/services/call-deadline.js';
 import { normalizeDoi } from '@/services/doi.js';
 import { readBody } from '@/services/fetch-redaction.js';
@@ -50,10 +50,16 @@ const USER_AGENT = 'pubmed-mcp-server (+https://github.com/cyanheads/pubmed-mcp-
  * Constructed only when `UNPAYWALL_EMAIL` is present; absent config → no service.
  */
 export class UnpaywallService {
+  /** Whether a download is refused at a private or reserved address; see {@link fetchAs}. */
+  private readonly refusePrivateAddresses: boolean;
+
   constructor(
     private readonly email: string,
     private readonly timeoutMs: number,
-  ) {}
+    { refusePrivateAddresses = true }: { refusePrivateAddresses?: boolean } = {},
+  ) {
+    this.refusePrivateAddresses = refusePrivateAddresses;
+  }
 
   /**
    * Look up a DOI in Unpaywall. Returns a structured outcome — never throws
@@ -286,10 +292,12 @@ export class UnpaywallService {
    *
    * The body is read under {@link MAX_CONTENT_BYTES}; see {@link readWithinLimit}.
    *
-   * The URL is whatever Unpaywall's index holds, so it and every redirect it leads to
-   * are refused when they name or resolve to a private or reserved address, before
-   * anything is sent there. The refusal never says which address: that describes this
-   * deployment's network. (#312)
+   * The URL is whatever Unpaywall's index holds, so under `refusePrivateAddresses` it
+   * and every redirect it leads to are refused when they name or resolve to a private or
+   * reserved address, before anything is sent there. The refusal never says which
+   * address: that describes this deployment's network. Without it a redirect chain may
+   * run to the framework's 127 hops rather than 20; every other bound holds either way.
+   * (#312, #398)
    */
   private async fetchAs(
     url: string,
@@ -313,13 +321,13 @@ export class UnpaywallService {
     try {
       response = await fetchWithTimeout(url, request.timeoutMs, ctx, {
         headers: { Accept: accept, 'User-Agent': USER_AGENT },
-        rejectPrivateIPs: true,
+        rejectPrivateIPs: this.refusePrivateAddresses,
         ...(signal && { signal }),
       });
     } catch (error: unknown) {
       if (error instanceof McpError && error.data?.reason === 'private_address_blocked') {
         throw serviceUnavailable(
-          'The open-access copy was not downloaded: its address, or one it redirects to, is on a private or reserved network.',
+          "The open-access copy was not downloaded: its address, or one it redirects to, is on a private or reserved network. A proxy or DNS service that answers the server's lookups with reserved addresses can also cause this.",
           { reason: ADDRESS_REFUSED, host },
           { cause: error },
         );
@@ -518,6 +526,10 @@ let _service: UnpaywallService | undefined;
  * Initialize the Unpaywall service if `UNPAYWALL_EMAIL` is configured.
  * Safe to call regardless — absence of the env var leaves the service unset,
  * and `getUnpaywallService()` returns `undefined`.
+ *
+ * Private and reserved addresses are refused unless the server starts over stdio. There
+ * it runs on its caller's own machine and network, where a local proxy can answer every
+ * name with a reserved address. (#398)
  */
 export function initUnpaywallService(): void {
   const config = getServerConfig();
@@ -525,7 +537,9 @@ export function initUnpaywallService(): void {
     logger.info('Unpaywall fallback disabled (UNPAYWALL_EMAIL not set).');
     return;
   }
-  _service = new UnpaywallService(config.unpaywallEmail, config.unpaywallTimeoutMs);
+  _service = new UnpaywallService(config.unpaywallEmail, config.unpaywallTimeoutMs, {
+    refusePrivateAddresses: !startsOverStdio(),
+  });
   logger.info(
     'Unpaywall service initialized.',
     requestContextService.createRequestContext({

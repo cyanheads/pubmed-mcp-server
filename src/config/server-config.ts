@@ -120,8 +120,9 @@ const TransportSchema = z.object({
 });
 
 /**
- * Whether the server is starting over stdio, which decides whether a tool that writes to
- * the caller's own machine is offered. The framework hands a definition no transport
+ * Whether the server is starting over stdio, on its caller's own machine. It decides
+ * whether a tool that writes to that machine is offered, and whether an Unpaywall
+ * download may go to a private address. The framework hands a definition no transport
  * when it is registered, so its variable is read here, by the framework's own rules for
  * a blank one. A value the framework refuses reads as HTTP, and the framework then stops
  * startup on it under its own message.
