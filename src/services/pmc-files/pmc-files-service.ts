@@ -84,15 +84,19 @@ export interface PmcFilesCallOptions {
 }
 
 /**
- * The fields read from an article version's JSON. `pdf_url` and `media_urls` are left
- * out, not null, when PMC publishes no such file.
+ * The fields read from an article version's JSON. `pmcid` (`"PMC11711298"`) and `version`
+ * (`2`) name the version and are on every listing, one without files included. `pdf_url`
+ * and `media_urls` are left out, not null, when PMC publishes no such file, so a body
+ * that names no version must not be read as a listing of none. (#391)
  */
 const ArticleJsonSchema = z.object({
   is_retracted: nullAsAbsent(z.boolean()),
   license_code: nullAsAbsent(z.string()),
   media_urls: nullAsAbsent(z.array(z.string())),
   pdf_url: nullAsAbsent(z.string()),
+  pmcid: z.string(),
   title: nullAsAbsent(z.string()),
+  version: z.number(),
 });
 
 /** Whether `value` names one version of a PMC article, the only form a lookup takes. */
@@ -119,7 +123,7 @@ export class PmcFilesService {
    * - `pmc_files_deadline_exceeded` (`Timeout`, with `deadlineMs`): `deadline` ran out
    *   first. One already spent sends nothing.
    * - `pmc_files_invalid_response` (`SerializationError`): the answer was not the JSON
-   *   PMC documents. Not retried.
+   *   PMC documents, or was another version's. Not retried.
    */
   async lookup(
     versionId: string,
@@ -279,6 +283,9 @@ async function readArticleFiles(
   const parsed = ArticleJsonSchema.safeParse(body);
   if (!parsed.success) {
     throw invalidResponse('JSON of an unexpected shape', versionId, parsed.error);
+  }
+  if (`${parsed.data.pmcid}.${parsed.data.version}` !== versionId) {
+    throw invalidResponse('the file list of another article version', versionId);
   }
   return toArticleFiles(parsed.data, versionId);
 }

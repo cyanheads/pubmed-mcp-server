@@ -353,7 +353,7 @@ export const PMC_FILES_SERVICE_ERRORS = [
   {
     reason: 'pmc_files_invalid_response',
     code: JsonRpcErrorCode.SerializationError,
-    when: "PMC's open-data bucket answered with a file list that could not be read: not JSON, JSON of another shape, or a file address in an unknown form.",
+    when: "PMC's open-data bucket answered with something other than a readable file list of the article: not JSON, JSON of another shape, another article version's list, or a file address in an unknown form. It says nothing about whether the article has a PDF.",
     recovery:
       'Retry after a brief delay; if it fails again, give the user `error.data.pmcUrl`, the article page.',
     retryable: true,

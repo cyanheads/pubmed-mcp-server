@@ -311,6 +311,8 @@ describe('Tool fuzz coverage', () => {
       objectResponse(
         pathname.endsWith('.json')
           ? JSON.stringify({
+              pmcid: 'PMC11711298',
+              version: 2,
               pdf_url: `s3://pmc-oa-opendata${pathname.replace('.json', '.pdf')}?md5=${md5}`,
             })
           : body,

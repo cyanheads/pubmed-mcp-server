@@ -32,8 +32,10 @@ const lookup = (versionId = VERSION, options?: PmcFilesCallOptions) =>
   new PmcFilesService().lookup(versionId, options);
 
 /** A listing of `fields` for {@link VERSION}. */
+const listing = (fields: Record<string, unknown>) =>
+  JSON.stringify({ pmcid: 'PMC11711298', version: 2, ...fields });
 const answering = (fields: Record<string, unknown>) =>
-  stubBucketFetch(() => objectResponse(JSON.stringify({ pmcid: 'PMC11711298', ...fields })));
+  stubBucketFetch(() => objectResponse(listing(fields)));
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
@@ -189,7 +191,10 @@ describe('the listing', () => {
 describe('answers that are not a listing', () => {
   const FOLDER = `s3://pmc-oa-opendata/${VERSION}`;
   const MD5 = '0123456789abcdef0123456789abcdef';
-  const listing = (json: { media_urls?: string[]; pdf_url?: string }) => JSON.stringify(json);
+  const NOT_JSON = 'a body that is not JSON';
+  const OTHER_SHAPE = 'JSON of an unexpected shape';
+  const OTHER_VERSION = 'the file list of another article version';
+  const UNKNOWN_ADDRESS = 'a file address in an unknown form';
 
   /** Runs a lookup to its end under the fake clock and returns what it threw. */
   async function failure(call: Promise<unknown>): Promise<unknown> {
@@ -255,19 +260,41 @@ describe('answers that are not a listing', () => {
   });
 
   it.each([
-    ['an HTML page', '<html><body>Sign in</body></html>'],
-    ['an empty body', ''],
-    ['a JSON array', '[]'],
-    ['a PDF address that is not text', '{"pdf_url": 7}'],
-    ['media that is not a list', '{"media_urls": "s3://pmc-oa-opendata/"}'],
-    ['a PDF address without a checksum', listing({ pdf_url: `${FOLDER}/${VERSION}.pdf` })],
+    ['an HTML page', NOT_JSON, '<html><body>Sign in</body></html>'],
+    ['an empty body', NOT_JSON, ''],
+    ['a JSON array', OTHER_SHAPE, '[]'],
+    // Read as a listing, each of these would say PMC has the article and no file of it. (#391)
+    ['an empty object', OTHER_SHAPE, '{}'],
+    ['an error object', OTHER_SHAPE, '{"error": "busy", "version": 2}'],
+    ['a listing that names no article', OTHER_SHAPE, listing({ pmcid: null })],
+    ['a listing that names no version', OTHER_SHAPE, listing({ version: undefined })],
+    ['the listing of another version', OTHER_VERSION, listing({ version: 1 })],
+    ['the listing of another article', OTHER_VERSION, bucketJson('PMC4818075.1')],
+    [
+      'the listing of an article without files',
+      OTHER_VERSION,
+      listing({ pmcid: 'PMC6910084', version: 2 }),
+    ],
+    ['a PDF address that is not text', OTHER_SHAPE, listing({ pdf_url: 7 })],
+    [
+      'media that is not a list',
+      OTHER_SHAPE,
+      listing({ media_urls: `${FOLDER}/a.jpg?md5=${MD5}` }),
+    ],
+    [
+      'a PDF address without a checksum',
+      UNKNOWN_ADDRESS,
+      listing({ pdf_url: `${FOLDER}/${VERSION}.pdf` }),
+    ],
     // One file left out in silence would read as one PMC does not list.
     [
       'an unreadable PDF address beside a readable figure',
+      UNKNOWN_ADDRESS,
       listing({ pdf_url: `${FOLDER}/${VERSION}.pdf`, media_urls: [`${FOLDER}/a.jpg?md5=${MD5}`] }),
     ],
     [
       'a file of another version beside a readable figure',
+      UNKNOWN_ADDRESS,
       listing({
         media_urls: [
           `${FOLDER}/a.jpg?md5=${MD5}`,
@@ -277,15 +304,17 @@ describe('answers that are not a listing', () => {
     ],
     [
       'an address outside the bucket beside a readable PDF',
+      UNKNOWN_ADDRESS,
       listing({
         pdf_url: `${FOLDER}/${VERSION}.pdf?md5=${MD5}`,
         media_urls: [`https://example.org/${VERSION}/d.jpg?md5=${MD5}`],
       }),
     ],
-  ])('fails %s as an invalid response without a retry', async (_label, body) => {
+  ])('fails %s as an invalid response without a retry', async (_label, what, body) => {
     const fetchMock = stubBucketFetch(() => objectResponse(body));
     expect(await failure(lookup())).toMatchObject({
       code: JsonRpcErrorCode.SerializationError,
+      message: `PMC's open-data bucket answered for ${VERSION} with ${what}.`,
       data: { reason: 'pmc_files_invalid_response', versionId: VERSION },
     });
     expect(fetchMock).toHaveBeenCalledOnce();

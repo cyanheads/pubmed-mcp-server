@@ -248,6 +248,8 @@ describe('a saved article', () => {
       list: () =>
         objectResponse(
           JSON.stringify({
+            pmcid: 'PMC13142837',
+            version: 1,
             pdf_url: `s3://pmc-oa-opendata/PMC13142837.1/PMC13142837.1.pdf?md5=${md5}`,
           }),
         ),
@@ -439,7 +441,11 @@ describe('an article there is no PDF to save of', () => {
   });
 
   it.each([
-    ['its listing has none', () => objectResponse(bucketJson('PMC6910084.1'))],
+    // An author manuscript's listing, which leaves both out.
+    [
+      'its listing has none',
+      () => objectResponse(listing({ pdf_url: undefined, media_urls: undefined })),
+    ],
     ['the bucket holds nothing for it', () => errorResponse(404, 'NoSuchKey')],
   ])('gives the article page when %s', async (_why, list) => {
     const asked = bucket({ list });
@@ -492,6 +498,13 @@ describe('an answer that settles nothing', () => {
   it.each([
     ['a refused listing', () => errorResponse(403, 'AccessDenied'), 'pmc_files_unreachable'],
     ['an unreadable listing', () => objectResponse('<html>'), 'pmc_files_invalid_response'],
+    // Neither says PMC has no PDF of this article. (#391)
+    ['JSON that names no article', () => objectResponse('{}'), 'pmc_files_invalid_response'],
+    [
+      'the listing of an article without files',
+      () => objectResponse(bucketJson('PMC6910084.1')),
+      'pmc_files_invalid_response',
+    ],
   ])('gives the article page after %s', async (_what, list, reason) => {
     bucket({ list });
     const { error, read } = await failing({ pmcid: 'PMC11711298' }, reason);

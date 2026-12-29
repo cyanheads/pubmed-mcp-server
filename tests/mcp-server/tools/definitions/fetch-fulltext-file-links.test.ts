@@ -101,8 +101,11 @@ const MD5 = '0123456789abcdef0123456789abcdef';
 /** The bucket's JSON for `versionId`, listing its PDF and `media`. */
 function listing(versionId: string, media: string[] = []): Response {
   const address = (name: string) => `s3://pmc-oa-opendata/${versionId}/${name}?md5=${MD5}`;
+  const [pmcid, version] = versionId.split('.');
   return objectResponse(
     JSON.stringify({
+      pmcid,
+      version: Number(version),
       pdf_url: address(`${versionId}.pdf`),
       ...(media.length > 0 && { media_urls: media.map(address) }),
     }),
@@ -494,6 +497,8 @@ describe('a lookup that fails', () => {
     ['HTTP 503', () => errorResponse(503, 'SlowDown')],
     ['a network error', () => Promise.reject(new TypeError('fetch failed'))],
     ['an unreadable body', () => objectResponse('<html>Sign in</html>')],
+    ['JSON that names no article (#391)', () => objectResponse('{}')],
+    ['another article’s listing (#391)', () => listing('PMC43.1', ['a.jpg'])],
     ['a hang', hangingUntilAborted],
   ])(
     'returns the article unchanged and names it as not checked, on %s',
