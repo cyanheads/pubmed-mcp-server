@@ -1,8 +1,9 @@
 /**
- * @fileoverview Reads the statements on funding, competing interests, author
- * contributions, data availability and ethics that a publisher deposits in
- * `<article-meta>` alone, where no other reader looks: `<funding-statement>`s, and
- * the footnotes and paragraphs of `<author-notes>`. (#380)
+ * @fileoverview Reads the acknowledgments and the statements on funding, competing
+ * interests, author contributions, data availability and ethics that a publisher
+ * deposits in `<article-meta>` alone, where no other reader looks:
+ * `<funding-statement>`s, and the footnotes and paragraphs of `<author-notes>`. A
+ * heading says what one is on, else its type, else its own words. (#380, #395, #399)
  * @module src/services/ncbi/parsing/pmc-front-statements
  */
 
@@ -16,7 +17,13 @@ import {
   tagNameOf,
   textContent,
 } from './pmc-xml-helpers.js';
-import { declaredSubjects, headingSubjects, subjectKey } from './section-subjects.js';
+import { DECLARATIONS, declaredSubjects, headingSubjects, subjectKey } from './section-subjects.js';
+import {
+  isEqualContribution,
+  statesFunding,
+  statesInterests,
+  statesThanks,
+} from './statement-wording.js';
 
 /** How the article parser reads a footnote: one entry per paragraph or block in it. */
 type ParagraphReader = (footnote: JatsNode) => string[];
@@ -50,18 +57,43 @@ const toSection = (
   text: paragraphs.join('\n\n'),
 });
 
+const ACKNOWLEDGMENTS = supplied('Acknowledgments');
 /** Titled as Europe PMC titles the funding statements it moves into `<body>`. */
 const FUNDING = supplied('Funding Statement');
+const INTERESTS = supplied('Competing Interests');
 const CONTRIBUTIONS = supplied('Author Contributions');
 
 /** The subjects read here, each under the title a statement printed with none takes. */
 const SUBJECTS: readonly Heading[] = [
+  ACKNOWLEDGMENTS,
   FUNDING,
-  supplied('Competing Interests'),
+  INTERESTS,
   CONTRIBUTIONS,
   supplied('Data Availability'),
   supplied('Ethics Statement'),
 ];
+
+/** The subjects a paragraph's own words can say, each with what a title that joins several calls it. */
+const WORDED: readonly { name: string; states: (text: string) => boolean; subject: Heading }[] = [
+  { name: 'Acknowledgments', states: statesThanks, subject: ACKNOWLEDGMENTS },
+  { name: 'Funding', states: statesFunding, subject: FUNDING },
+  { name: 'Competing Interests', states: statesInterests, subject: INTERESTS },
+];
+
+const LIST = new Intl.ListFormat('en');
+
+/**
+ * What a paragraph is on by its own words, undefined when they do not say. eNeuro puts
+ * thanks and grants in one paragraph, and others grants and interests; it is one
+ * statement on each, under a title that names them all (`Acknowledgments and
+ * Funding`), so no term finds a section whose title hides why.
+ */
+function wordedSubject(text: string): Heading | undefined {
+  const stated = WORDED.filter(({ states }) => states(text));
+  return stated.length > 1
+    ? supplied(LIST.format(stated.map(({ name }) => name)))
+    : stated[0]?.subject;
+}
 
 /**
  * The subjects read here that `names` are of, told by the first name of each, which
@@ -107,31 +139,11 @@ function headingOf(text: string): (Heading & { rest: string }) | undefined {
 }
 
 /**
- * A paragraph that states its funding under no heading or type: `This work was
- * supported by…` in a J Neurosci footnote typed `other`, `Funding was provided by…` in
- * an eNeuro one, `Supported by…` in the World Journal series.
- */
-const FUNDING_SENTENCE =
-  /^(?:(?:(?:this|the|our|research reported in this) (?:\w+[ -]){0,4}(?:was|were|is|has been) )?(?:(?:\w+ly|in part) )?(?:supported|funded)(?: in part| \w+ly)? by|(?:funding|(?:financial )?support)(?: for (?:\w+[ -]){1,6}?)? ?(?:was|were|is|has been) provided (?:in part )?(?:by|from|through))\b/i;
-
-/**
  * A paragraph on whom to write to, who reviewed the paper, or where to read its
  * statements (`Go to Neurology.org/N for full disclosures`): never part of one.
  */
 const NOT_A_STATEMENT =
   /^\W{0,5}(?:address (?:all |for )?(?:correspondence|reprint)|correspond|go to |reprint|reviewers?:)/i;
-
-/**
- * Whether a paragraph says in one sentence that authors contributed equally. Typed
- * `con` it marks their names and is no statement of who did what (`#Equate
- * contributions`, PMC6909970).
- */
-function isEqualContribution(text: string): boolean {
-  if (!/contribut\w{0,6}\s+equally|equa(?:l|lly|te)\s+contribut/i.test(text)) return false;
-  const sentence = text.replace(/\b(?:\p{Lu}|Drs?|Prof)\./gu, '').trimEnd();
-  const stop = sentence.search(/[.;:]/);
-  return stop === -1 || stop === sentence.length - 1;
-}
 
 /**
  * Gathers statements from footnotes, one per subject, in the order they open; the
@@ -156,16 +168,21 @@ class StatementReader {
   /**
    * Read the paragraphs of one footnote or `<funding-statement>` whose type declares
    * `declared`. A heading opens a statement, or closes the one before it when it is
-   * on a subject not read here; then the type or a funding sentence opens one;
-   * anything else goes on with the open one, or is no statement.
+   * on a subject not read here; `Declaration:` says none, so what it heads is on what
+   * the type or the words say. Then the type opens one, or where there is none, words
+   * on a subject the open one is not on; anything else goes on with the open one, or
+   * is no statement.
    */
   read(paragraphs: readonly string[], declared: Heading | undefined): void {
     let current: Statement | undefined;
     for (const text of paragraphs) {
       const heading = headingOf(text);
       if (heading) {
-        current = subjectsIn(heading.names).length > 0 ? this.open(heading) : undefined;
-        if (heading.rest) current?.paragraphs.push(heading.rest);
+        const { names, rest, title } = heading;
+        const namesNone = names.every((name) => name === DECLARATIONS);
+        const about = namesNone ? ((declared ?? wordedSubject(rest))?.names ?? []) : names;
+        current = subjectsIn(about).length > 0 ? this.open({ names: about, title }) : undefined;
+        if (rest) current?.paragraphs.push(rest);
         continue;
       }
       if (NOT_A_STATEMENT.test(text)) {
@@ -174,8 +191,11 @@ class StatementReader {
       }
       if (declared) {
         if (!current && !isEqualContribution(text)) current = this.open(declared);
-      } else if (FUNDING_SENTENCE.test(text)) {
-        current = this.open(FUNDING);
+      } else {
+        const worded = wordedSubject(text);
+        const open = subjectsIn(current?.names);
+        if (worded && !subjectsIn(worded.names).every((subject) => open.includes(subject)))
+          current = this.open(worded);
       }
       current?.paragraphs.push(text);
     }
@@ -213,7 +233,9 @@ function titledNotes(notes: JatsNode, readParagraphs: ParagraphReader): Statemen
     if (!text || NOT_A_STATEMENT.test(text)) continue;
     paragraphs.push(text);
     const declared = declaredSubject(child);
-    const about = declared ? [declared] : subjectsIn(headingOf(text)?.names);
+    const about = declared
+      ? [declared]
+      : subjectsIn((headingOf(text) ?? wordedSubject(text))?.names);
     for (const name of about.flatMap((subject) => subject.names)) names.add(name);
   }
   return names.size > 0 ? { names: [...names], paragraphs, title } : undefined;
@@ -270,24 +292,32 @@ class PrintedText {
   }
 
   /**
-   * Whether a section prints `text` word for word in its own text. When none that does
-   * is on the subjects of `names`, the first is marked with them, so the `sections`
+   * Whether a section prints `text` word for word in its own text. The first that does
+   * is marked with each subject of `names` that none of them is on, so the `sections`
    * filter finds the statement where it is printed.
    */
   holds(text: string, names: readonly string[]): boolean {
     const words = wordsOf(text);
     const about = subjectsIn(names);
-    const isOnSubject = ({ section }: { section: ParsedPmcSection }) =>
-      subjectsIn(section.subjects).some((subject) => about.includes(subject));
+    const isOn = ({ section }: { section: ParsedPmcSection }, subject: Heading) =>
+      subjectsIn(section.subjects).includes(subject);
     const isShort = words.length < MIN_DISTINCT_WORDS;
     const isPrintedIn = runFinder(words);
     const holders = this.entries.filter(
-      (entry) => (!isShort || isOnSubject(entry)) && isPrintedIn(entry.words),
+      (entry) =>
+        (!isShort || about.some((subject) => isOn(entry, subject))) && isPrintedIn(entry.words),
     );
     const [first] = holders;
-    if (first && !holders.some(isOnSubject))
-      first.section.subjects = [...new Set([...(first.section.subjects ?? []), ...names])];
-    return first !== undefined;
+    if (!first) return false;
+    const unmarked = about.filter((subject) => !holders.some((entry) => isOn(entry, subject)));
+    if (unmarked.length > 0)
+      first.section.subjects = [
+        ...new Set([
+          ...(first.section.subjects ?? []),
+          ...unmarked.flatMap((subject) => subject.names),
+        ]),
+      ];
+    return true;
   }
 }
 

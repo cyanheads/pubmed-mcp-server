@@ -12,6 +12,8 @@ import { ORDERED_XML_PARSER_OPTIONS } from '@/services/ncbi/parsing/ordered-xml-
 import { parsePmcArticle } from '@/services/ncbi/parsing/pmc-article-parser.js';
 import { withoutRepeatedAssociatedData } from '@/services/ncbi/parsing/pmc-associated-data.js';
 import {
+  attrOf,
+  findAll,
   findAllDescendants,
   findOne,
   type JatsNode,
@@ -149,7 +151,8 @@ describe('what counts as a repeat (#360)', () => {
   /** For calls made on the pass alone, where the article parser supplies its own. */
   const readers = {
     citation: (ref: JatsNode) => textContent(findOne(ref, 'mixed-citation')),
-    pointer: (block: JatsNode) => findOne(block, 'media'),
+    files: (block: JatsNode) =>
+      findAll(block, 'media').flatMap((media) => attrOf(media, 'xlink:href') ?? []),
   };
 
   it('keeps a paragraph the container alone holds, under its heading, and drops the one beside it', () => {
@@ -285,6 +288,28 @@ describe('what counts as a repeat (#360)', () => {
     expect(assetsOf(xml)).toEqual([
       ['c1', 'all.zip', 'Supplementary Materials'],
       ['c2', 'all.zip', 'Supplementary Materials'],
+    ]);
+  });
+
+  it('returns a file the container lists beside one the article holds (PMC3777111)', () => {
+    // As served 2026-12-28: the converter left the item its first file and put both in the container.
+    const caption = '<caption><title>Supplementary Data</title></caption>';
+    const [page, archive] = ['supp_29_19_2387__index.html', 'supp_btt419_suppl_data.zip'].map(
+      (file) => `<media xlink:href="${file}"/>`,
+    );
+    const xml = copy(
+      titled(
+        'Supplementary Material',
+        `<supplementary-material id="PMC_1">${caption}${page}</supplementary-material>`,
+      ),
+      titled(
+        'Supplementary Materials',
+        `<supplementary-material id="c1">${caption}${page}${archive}</supplementary-material>`,
+      ),
+    );
+    expect(assetsOf(xml)).toEqual([
+      ['PMC_1', 'supp_29_19_2387__index.html', 'Supplementary Material'],
+      ['c1', 'supp_btt419_suppl_data.zip', 'Supplementary Materials'],
     ]);
   });
 

@@ -1193,12 +1193,12 @@ export interface ParsedPmcArticle {
   title?: string;
 }
 
-/** Which captioned element an asset came from. */
+/** What an asset is: a figure, or a supplementary file whatever element links it. */
 export type ParsedPmcAssetType = 'figure' | 'supplementary-material';
 
 /**
- * A captioned asset lifted out of a PMC full-text article — a `<fig>` or a
- * `<supplementary-material>`. Both are a caption plus a pointer that prose
+ * A captioned asset lifted out of a PMC full-text article — a figure, or one
+ * supplementary file. Both are a caption plus a pointer that prose
  * refers to by label, and a sixth of them sit outside `<body>` with no section
  * to hang from, so they are reported at article level the way `tables[]` is,
  * leaving a positional marker in the section text they were lifted from.
@@ -1210,8 +1210,8 @@ export type ParsedPmcAssetType = 'figure' | 'supplementary-material';
  * promises cells, so a graphic-only deposit has to disclose that it has none; an
  * asset promises a caption, and an uncaptioned supplement is still fully
  * represented by its `id` and `href`, with no re-call that would produce more.
- * There is no media-type field either — `mimetype`/`mime-subtype` are in the
- * JATS model but appear zero times across a 68-record draw. (#130)
+ * There is no media-type field either: PMC's XML leaves `mimetype` off nine
+ * supplementary files in ten, and the file name carries its extension. (#130)
  */
 export interface ParsedPmcAsset {
   /**
@@ -1220,12 +1220,13 @@ export interface ParsedPmcAsset {
    * are all stubs or repeats. (#372)
    */
   altText?: string;
-  /** Which element this came from. */
+  /** Whether this is a figure or a supplementary file. */
   assetType: ParsedPmcAssetType;
   /**
    * Caption text, without the label. A figure's ends with the notes deposited
    * beside its `<caption>`, or is those notes alone; an uncaptioned supplementary
-   * item's is its `<p>` text. (#372)
+   * item's is its `<p>` text. Of several files in one item, each has what the item
+   * says of them all and what it says of that one. (#372, #387)
    */
   caption?: string;
   /**
@@ -1235,16 +1236,17 @@ export interface ParsedPmcAsset {
    */
   descriptionMachineGenerated?: true;
   /**
-   * The sections around the asset, outermost first: the objects `sections` and
-   * `backSections` hold, for the `sections` filter to tell two of one title
-   * apart. Never returned to a caller. (#374)
+   * The sections around the asset, outermost first, then those around every other
+   * link to its file: the objects `sections` and `backSections` hold, for the
+   * `sections` filter to tell two of one title apart. Never returned to a caller.
+   * (#374, #387)
    */
   enclosing?: ParsedPmcSection[];
   /**
-   * The `<graphic>`/`<media>` `@xlink:href`, verbatim: a filename
-   * (`MOL2-20-1253-g001.jpg`), not a URL. PMC's open-data bucket serves the file
-   * under this exact name when it lists one for the article's version, which
-   * `PmcFilesService.lookup` answers. (#381)
+   * The `@xlink:href` of the element that names the file, verbatim: a filename
+   * (`MOL2-20-1253-g001.jpg`), or a web address where the deposit gives only that.
+   * PMC's open-data bucket serves the file under this exact name when it lists one for
+   * the article's version, which `PmcFilesService.lookup` answers. (#381)
    */
   href?: string;
   /** The `id` attribute, when the deposit carries one. */
@@ -1256,6 +1258,12 @@ export interface ParsedPmcAsset {
   label?: string;
   /** A figure's `<long-desc>`: what the image shows, in prose. Never set on supplementary material. (#372) */
   longDescription?: string;
+  /**
+   * Markers in the section text that stand for this asset beside the one its `label`
+   * makes: those of the other items and links that name its file. Never returned to a
+   * caller. (#387)
+   */
+  otherMarkers?: string[];
   /**
    * Title of the innermost enclosing section wherever it sits — body, back
    * matter, or appendix. Absent for a `<floats-group>` deposit, which sits in no
@@ -1293,16 +1301,17 @@ export interface ParsedPmcSection {
   /**
    * What the section is about, as the names of `sectionSubjects`: what its
    * deposited title names, else what its type attributes, or those of a footnote
-   * directly in it, declare. Absent when neither names a subject. For the
-   * `sections` filter to read, and never returned to a caller. (#374, #379)
+   * directly in it, declare, or being an `<ack>` does. Absent when none names a
+   * subject. For the `sections` filter to read, and never returned to a caller.
+   * (#374, #379, #399)
    */
   subjects?: string[];
   subsections?: ParsedPmcSection[];
   /**
    * Set on a statement read from the article's metadata that prints no heading: its
-   * `title` is the usual name of its subject. The `sections` filter reads such a title
-   * only after the subjects, so it hides no section the article heads another way; it
-   * is never returned to a caller. (#380)
+   * `title` is the usual name of its subject, or joins those of several. The
+   * `sections` filter reads such a title only after the subjects, so it hides no
+   * section the article heads another way; it is never returned to a caller. (#380)
    */
   suppliedTitle?: boolean;
   text: string;

@@ -167,6 +167,11 @@ function withoutEnclosing<T extends Placed>({ enclosing: _, ...item }: T) {
   return item;
 }
 
+/** An asset as it is returned, without what only the filters read. (#374, #387) */
+function returnedAsset({ otherMarkers: _, ...asset }: ParsedPmcAsset): ParsedPmcAsset {
+  return withoutEnclosing(asset);
+}
+
 export interface PmcFilterOptions {
   includeAssets: boolean;
   includeReferences: boolean;
@@ -262,7 +267,7 @@ export function withAssets<T extends WithAssets>(article: T, assets: ParsedPmcAs
  * lifted out — `[Figure: Fig. 1]`, `[Supplementary: Table S3]`, or the bare
  * `[Figure]` / `[Supplementary]` when the deposit carries no label.
  *
- * Mirrors `assetMarker` in `pmc-article-parser.ts`, which is the only producer.
+ * Mirrors `markerText` in `pmc-article-parser.ts`, which is the only producer.
  * The two must stay byte-identical: this is what {@link stripAssetMarkers}
  * removes, and a marker built any other way would leave the real one in place.
  * Derived per asset rather than matched as a pattern, so prose that happens to
@@ -304,7 +309,8 @@ function sectionWithoutMarkers(section: ParsedSection, markers: readonly string[
  * applyTableFilters}: `includeAssets: false` is the wholesale off switch, and an
  * active `sections` filter keeps an asset whose section survived while dropping
  * one in no section at all — a `<floats-group>` deposit — since the caller asked
- * for named headings and it belongs to none.
+ * for named headings and it belongs to none. A supplementary file linked from several
+ * sections is in each of them. (#387)
  *
  * Where it goes beyond the table counterpart: turning assets off also removes the
  * positional markers the parser left in the section text. The marker is the
@@ -321,14 +327,18 @@ function applyAssetFilters(
   if (!assets?.length) return article;
 
   if (!includeAssets) {
-    const markers = assets.map(assetMarkerText);
+    const markers = [
+      ...new Set(
+        assets.flatMap((asset) => [assetMarkerText(asset), ...(asset.otherMarkers ?? [])]),
+      ),
+    ];
     return withAssets(
       { ...article, sections: article.sections.map((s) => sectionWithoutMarkers(s, markers)) },
       [],
     );
   }
   const kept = selected ? assets.filter(selected) : assets;
-  return withAssets(article, kept.map(withoutEnclosing));
+  return withAssets(article, kept.map(returnedAsset));
 }
 
 /**

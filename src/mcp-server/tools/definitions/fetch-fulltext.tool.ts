@@ -40,6 +40,10 @@
  * Unpaywall article takes its title from Unpaywall's record, else the Europe
  * PMC record the chain searched, else (HTML only) the page itself.
  *
+ * A Bookshelf report Europe PMC holds only the executive summary of goes on to
+ * Unpaywall, which can have the whole report. With no copy there, the summary is
+ * returned as a chapter is, and `notice` says that it is one. (#397)
+ *
  * Every upstream failure is folded into each id's `triedTiers` rather than
  * thrown. A failed PMC ID Converter lookup is the `pmc` tier's `service-error`
  * for each `pmids` or `dois` entry it was resolving, and those ids go on to
@@ -108,6 +112,7 @@ import {
   buildBodylessNotice,
   buildOlderChapterTextNotice,
   buildOverLimitNotice,
+  buildReportSummaryNotice,
   buildSectionCapNotice,
   buildSectionFilterMissNotice,
   buildTruncationNotice,
@@ -115,7 +120,9 @@ import {
   buildUnextractableTablesNotice,
   buildUnmatchedTermsNotice,
   collectUnextractableTables,
-  type PartialBook,
+  type OlderChapterText,
+  type ReportSummary,
+  type WholeBook,
 } from './_fulltext-notices.js';
 import {
   ArticleSchema,
@@ -133,8 +140,8 @@ import {
   type UnqueriedTierSchema,
 } from './_fulltext-schemas.js';
 import {
-  type EpmcStageOutput,
-  epmcTierFromOutcome,
+  type EpmcServedArticle,
+  epmcTierFromMiss,
   type FallbackCandidate,
   fetchPubmedDois,
   hasTimeLeft,
@@ -298,7 +305,7 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
         .array(z.string())
         .optional()
         .describe(
-          'Filter to specific sections by title (e.g. ["Introduction", "Methods", "Results", "Discussion"]). A term matches a section or subsection title at any nesting depth, case-insensitively, as a substring — "resul" matches "Results". Back-matter sections match the same way: by their own titles, or by their kind when they carry neither a title nor a label — "appendix" matches a section titled "Appendix A", "footnotes" an untitled footnote group. A label is never matched, so an appendix labelled "Appendix A" under a title of its own matches only on that title. A term that matches no title in an article finds sections by subject instead, when it begins a usual name for that subject: "competing interests" finds "Conflicts of Interest", "materials and methods" finds "Methods", and "funding" finds a statement deposited with no heading, which comes back titled "Notes" or "Footnotes", or with no title. The subjects are introduction, methods, results, discussion, conclusions, funding, competing interests, author contributions, data availability, ethics, supporting information, and abbreviations. A section that matches is returned whole; one kept only because a nested subsection matched keeps its heading as a breadcrumb, with its own text cleared and only the matching branch beneath it. Tables and assets narrow with the filter: one whose section did not survive, or that sits in no section, is dropped. Empty strings are skipped, so `[""]` applies no filter; an element of only whitespace or invisible characters, such as a zero-width space, is rejected. Applies to `source=pmc` results only.',
+          'Filter to specific sections by title (e.g. ["Introduction", "Methods", "Results", "Discussion"]). A term matches a section or subsection title at any nesting depth, case-insensitively, as a substring — "resul" matches "Results". Back-matter sections match the same way: by their own titles, or by their kind when they carry neither a title nor a label — "appendix" matches a section titled "Appendix A", "footnotes" an untitled footnote group. A label is never matched, so an appendix labelled "Appendix A" under a title of its own matches only on that title. A term that matches no title in an article finds sections by subject instead, when it begins a usual name for that subject: "competing interests" finds "Conflicts of Interest", "materials and methods" finds "Methods", and "funding" finds a statement deposited with no heading, which comes back titled "Notes", "Footnotes", or its subject, or with no title. The subjects are introduction, methods, results, discussion, conclusions, acknowledgments, funding, competing interests, author contributions, data availability, ethics, supporting information, and abbreviations. A section that matches is returned whole; one kept only because a nested subsection matched keeps its heading as a breadcrumb, with its own text cleared and only the matching branch beneath it. Tables and assets narrow with the filter: one that no surviving section holds or links is dropped. Empty strings are skipped, so `[""]` applies no filter; an element of only whitespace or invisible characters, such as a zero-width space, is rejected. Applies to `source=pmc` results only.',
         ),
       maxCharacters: z
         .number()
@@ -372,16 +379,16 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
     overLimit: OverLimitSchema.optional(),
   }),
 
-  // Recovery guidance for ten cases — a `sections` filter that removed every
+  // Recovery guidance for eleven cases — a `sections` filter that removed every
   // section (#80), `sections` terms that matched nothing in an article other
   // terms matched (#298), a record the chain could only retrieve as front
-  // matter (#86) or, from Bookshelf, as a whole book's contents list or a report's
-  // executive summary (#382), a Bookshelf chapter whose text is over a year older
-  // than its record (#382), a table returned with no cell values (#111), a body the
-  // per-article character budget shortened (#81), top-level sections `maxSections`
-  // cut (#268), articles the whole-response budget withheld (#100), identifiers past
-  // the per-call fetch limit (#222), and articles whose PDF and file links could not
-  // be checked (#381).
+  // matter (#86) or, from Bookshelf, as a whole book's contents list (#382), a
+  // report returned as its executive summary (#397), a Bookshelf chapter whose text
+  // is over a year older than its record (#382), a table returned with no cell values
+  // (#111), a body the per-article character budget shortened (#81), top-level sections
+  // `maxSections` cut (#268), articles the whole-response budget withheld (#100),
+  // identifiers past the per-call fetch limit (#222), and articles whose PDF and file
+  // links could not be checked (#381).
   // Agent-facing context surfaced via ctx.enrich.notice() to structuredContent
   // and content[]; absent when none applies.
   enrichment: {
@@ -389,7 +396,7 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
       .string()
       .optional()
       .describe(
-        'Optional guidance for a partial or empty body. A `sections`-filter miss names the requested terms and affected article id(s) and suggests retrying without `sections`. A `sections` filter that matched in an article only in part names, per article, the terms that matched nothing there. Both point at `overflowMode: "outline"` for the section and subsection headings and name returned articles only. A metadata-only record names the id(s) the chain could retrieve as front matter only, or a whole NCBI Bookshelf book, or a report Bookshelf keeps only the executive summary of, with the page to read it at, and points at `pubmed_fetch_articles` for the abstract. A Bookshelf chapter whose text is dated over a year before its Europe PMC record names both dates and the Bookshelf page that has the current version. A table returned with no cell values names the affected table(s), the article each came from, and why the cells cannot be recovered. A budgeted response names the characters returned versus carried and points at `truncation`. A `maxSections` cap that dropped sections names, per article, how many it kept of how many and the titles it left out, and points at `sections` or a larger cap. A response-wide budget that deferred articles names the ids to re-request. Identifiers past the per-call limit are named with the field to resend each under. Articles whose PDF and file links were not checked are named with the reason; their text is not affected. Absent when none of those applies.',
+        'Optional guidance for a partial or empty body. A `sections`-filter miss names the requested terms and affected article id(s) and suggests retrying without `sections`. A `sections` filter that matched in an article only in part names, per article, the terms that matched nothing there. Both point at `overflowMode: "outline"` for the section and subsection headings and name returned articles only. A metadata-only record names the id(s) the chain could retrieve as front matter only, or a whole NCBI Bookshelf book with the page to read it at, and points at `pubmed_fetch_articles` for the abstract. A returned article that is only the executive summary of an NCBI Bookshelf report is named as one, with why Unpaywall returned no copy of the full report. A Bookshelf chapter whose text is dated over a year before its Europe PMC record names both dates and the Bookshelf page that has the current version. A table returned with no cell values names the affected table(s), the article each came from, and why the cells cannot be recovered. A budgeted response names the characters returned versus carried and points at `truncation`. A `maxSections` cap that dropped sections names, per article, how many it kept of how many and the titles it left out, and points at `sections` or a larger cap. A response-wide budget that deferred articles names the ids to re-request. Identifiers past the per-call limit are named with the field to resend each under. Articles whose PDF and file links were not checked are named with the reason; their text is not affected. Absent when none of those applies.',
       ),
     truncated: z
       .boolean()
@@ -460,10 +467,15 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
     // recovery notices via ctx.enrich.notice (#80, #298).
     const sectionFilterMisses: ArticleSectionFilterMiss[] = [];
     // Input ids whose PMC or EPMC record carried no body sections at all, each
-    // with the book when it is a Bookshelf one held only in part (#382). Those
-    // records are not full-text hits, so the chain continues past them; ids still
+    // with the book when it is a whole Bookshelf one (#382). Those records are
+    // not full-text hits, so the chain continues past them; ids still
     // unrecovered at the end drive the metadata-only recovery notice (#86).
-    const bodylessInputIds = new Map<string, PartialBook | undefined>();
+    const bodylessInputIds = new Map<string, WholeBook | undefined>();
+    // Reports Europe PMC holds only the executive summary of, by input id, held
+    // back while Unpaywall can still have the whole report. (#397)
+    const heldSummaries = new Map<string, EpmcServedArticle>();
+    // Returned Bookshelf chapters whose text is over a year older than their record. (#382)
+    const olderTexts: OlderChapterText[] = [];
     // Per-article character accounting collected across all three stages, plus
     // the running count of sections the budget dropped. Empty when no budget was
     // requested or nothing exceeded it (#81).
@@ -523,6 +535,11 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
       if (bodylessInputIds.has(joiner)) {
         bodylessInputIds.set(owner, bodylessInputIds.get(owner) ?? bodylessInputIds.get(joiner));
         bodylessInputIds.delete(joiner);
+      }
+      const summary = heldSummaries.get(joiner);
+      if (summary) {
+        if (!heldSummaries.has(owner)) heldSummaries.set(owner, summary);
+        heldSummaries.delete(joiner);
       }
     };
 
@@ -851,40 +868,19 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
     // routed under the id that owns the record.
     let candidates = [...pending.pmcid, ...pending.pmid, ...pending.doi];
     const epmcHasTime = hasTimeLeft(deadline, ctx.signal);
-    const epmcOutcomes: EpmcStageOutput =
-      epmc && epmcHasTime
-        ? await runEpmcStage(epmc, {
-            candidates,
-            servedByPmc,
-            input: filters,
-            budget,
-            ctx,
-            deadline: tierDeadline(unpaywall !== undefined),
-            versionIds,
-          })
-        : {
-            articles: [],
-            articleInputIds: new Map(),
-            joins: [],
-            olderTexts: [],
-            outcomes: new Map(),
-            remaining: candidates,
-            sectionFilterMisses: [],
-            truncatedArticles: [],
-            sectionCapArticles: [],
-            omittedSections: 0,
-          };
+    /** Return an article Europe PMC served, under the id that owns it, with its accounting. */
+    const returnEpmcArticle = (inputId: string, served: EpmcServedArticle) => {
+      pmcArticles.push(served.article);
+      inputIdByArticle.set(served.article, inputId);
+      recoveredIds.add(inputId);
+      omittedSections += served.omittedSections;
+      if (served.olderText) olderTexts.push(served.olderText);
+      if (served.sectionCap) sectionCapArticles.push(served.sectionCap);
+      if (served.sectionFilterMiss) sectionFilterMisses.push(served.sectionFilterMiss);
+      if (served.truncation) truncatedArticles.push(served.truncation);
+    };
 
-    pmcArticles = pmcArticles.concat(epmcOutcomes.articles);
-    truncatedArticles.push(...epmcOutcomes.truncatedArticles);
-    sectionCapArticles.push(...epmcOutcomes.sectionCapArticles);
-    omittedSections += epmcOutcomes.omittedSections;
-    for (const [article, candidateId] of epmcOutcomes.articleInputIds) {
-      inputIdByArticle.set(article, candidateId);
-    }
-
-    // Fold EPMC outcomes into each id's chain. EPMC-served articles count as
-    // recovered, so their ids are added to `recoveredIds` here.
+    // Fold what EPMC reported into each id's chain, and return what it served.
     if (!epmc) {
       // EPMC searches by PMID, PMCID, and DOI alike, so it could have served
       // every candidate that reached this stage — no applicability test.
@@ -899,21 +895,26 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
     } else if (!epmcHasTime) {
       for (const c of candidates) chainByInput.get(c.id)?.push(outOfTime('europepmc'));
     } else {
+      const stage = await runEpmcStage(epmc, {
+        candidates,
+        servedByPmc,
+        input: filters,
+        budget,
+        ctx,
+        deadline: tierDeadline(unpaywall !== undefined),
+        versionIds,
+      });
       // A candidate whose search reached a record an earlier one already owns
       // joins that chain before the owner's outcome lands on it. (#192)
-      for (const { id, owner } of epmcOutcomes.joins) joinChain(id, owner);
-      for (const [inputId, outcome] of epmcOutcomes.outcomes) {
-        if (outcome.kind === 'hit') {
-          recoveredIds.add(inputId);
-          continue;
-        }
-        if (outcome.kind === 'no-body') bodylessInputIds.set(inputId, outcome.book);
-        chainByInput.get(inputId)?.push(epmcTierFromOutcome(outcome));
+      for (const { id, owner } of stage.joins) joinChain(id, owner);
+      for (const [inputId, served] of stage.served) returnEpmcArticle(inputId, served);
+      for (const [inputId, summary] of stage.summaries) heldSummaries.set(inputId, summary);
+      for (const [inputId, miss] of stage.misses) {
+        if (miss.kind === 'no-body') bodylessInputIds.set(inputId, miss.book);
+        chainByInput.get(inputId)?.push(epmcTierFromMiss(miss));
       }
+      candidates = stage.remaining;
     }
-
-    candidates = epmcOutcomes.remaining;
-    sectionFilterMisses.push(...epmcOutcomes.sectionFilterMisses);
 
     // ── Stage 3: Unpaywall fallback ─────────────────────────────────────────
     const fallbackArticles: z.infer<typeof UnpaywallArticleSchema>[] = [];
@@ -1084,6 +1085,20 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
       }
     }
 
+    // No tier is left that could have the whole report, so its summary is what
+    // there is to return. (#397)
+    const returnedSummaries: ReportSummary[] = [];
+    for (const [inputId, summary] of heldSummaries) {
+      if (recoveredIds.has(inputId)) continue;
+      returnEpmcArticle(inputId, summary);
+      const report = chainByInput.get(inputId)?.findLast((entry) => entry.tier === 'unpaywall');
+      returnedSummaries.push({
+        id: articleDisplayId(summary.article),
+        // In parentheses inside a sentence of the notice, whose period closes both.
+        unpaywall: [report?.outcome, report?.detail?.replace(/\.$/, '')].filter(Boolean).join(', '),
+      });
+    }
+
     // ── Assemble unavailable[] from chains ──────────────────────────────────
     const unavailable: z.infer<typeof UnavailableSchema>[] = [];
     for (const [id, chain] of chainByInput) {
@@ -1182,12 +1197,10 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
     // Listed for the returned articles alone: a deferred article's entry leaves
     // the response with it, as its body accounting does — the deferral notice
     // names it instead. (#268, #298)
-    const filterMisses = sectionFilterMisses
-      .filter((m) => articleRank.has(m.id))
-      .sort((a, b) => rankOf(a.id) - rankOf(b.id));
-    const cappedArticles = sectionCapArticles
-      .filter((a) => articleRank.has(a.id))
-      .sort((a, b) => rankOf(a.id) - rankOf(b.id));
+    const inReturnedOrder = <T extends { id: string }>(entries: T[]): T[] =>
+      entries.filter(({ id }) => articleRank.has(id)).sort((a, b) => rankOf(a.id) - rankOf(b.id));
+    const filterMisses = inReturnedOrder(sectionFilterMisses);
+    const cappedArticles = inReturnedOrder(sectionCapArticles);
     const sectionCap: z.infer<typeof SectionCapSchema> | undefined =
       input.maxSections !== undefined && cappedArticles.length > 0
         ? { maxSections: input.maxSections, articles: cappedArticles }
@@ -1245,11 +1258,10 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
       .filter(([id]) => !recoveredIds.has(id))
       .map(([id, book]) => ({ id, book }));
     if (unrecoveredBodyless.length > 0) notices.push(buildBodylessNotice(unrecoveredBodyless));
-    // Returned chapters alone, in their order, as the ledgers above list articles. (#382)
-    const olderTexts = epmcOutcomes.olderTexts
-      .filter((chapter) => articleRank.has(chapter.id))
-      .sort((a, b) => rankOf(a.id) - rankOf(b.id));
-    if (olderTexts.length > 0) notices.push(buildOlderChapterTextNotice(olderTexts));
+    const summaries = inReturnedOrder(returnedSummaries);
+    if (summaries.length > 0) notices.push(buildReportSummaryNotice(summaries));
+    const datedChapters = inReturnedOrder(olderTexts);
+    if (datedChapters.length > 0) notices.push(buildOlderChapterTextNotice(datedChapters));
     const unextractableTables = collectUnextractableTables(articles);
     if (unextractableTables.length > 0) {
       notices.push(buildUnextractableTablesNotice(unextractableTables));

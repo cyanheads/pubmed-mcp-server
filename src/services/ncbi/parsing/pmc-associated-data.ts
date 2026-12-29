@@ -17,14 +17,15 @@ import {
   LIFTED_BLOCK_TAGS,
   tagNameOf,
   textContent,
+  withoutNodes,
 } from './pmc-xml-helpers.js';
 
 /** How the article parser reads the two items that aren't compared by their text. */
 interface ItemReaders {
   /** The citation a `<ref>` renders as; empty when it holds none. */
   citation: (ref: JatsNode) => string;
-  /** The `<graphic>` or `<media>` naming the file of a figure, supplement, or table. */
-  pointer: (block: JatsNode) => JatsNode | undefined;
+  /** The names of the files a figure, supplement, or table links, in document order. */
+  files: (block: JatsNode) => readonly string[];
 }
 
 /** One item of a container; `key` is equal for two copies of the same content. */
@@ -77,24 +78,24 @@ function associatedDataContainers(article: JatsNode): JatsNode[] {
 
 /**
  * What makes two items copies of one: a reference's rendered citation (the
- * converter rewrites its markup and id), the file a figure, supplement, or table
- * points to, and the text of anything else or of a block naming no file. A
+ * converter rewrites its markup and id), every file a figure, supplement, or table
+ * links, and the text of anything else or of a block naming no file. A
  * paragraph also counts the files of the blocks inside it. Undefined for an item
  * with nothing to compare, which is never a copy.
+ *
+ * The converter can keep one file of an item where the publisher put it and list all of
+ * them in the container (PMC3777111), so the first file alone would not do. (#387)
  */
 function itemKey(node: JatsNode, tag: string, readers: ItemReaders): string | undefined {
-  const fileOf = (block: JatsNode): string => {
-    const pointer = readers.pointer(block);
-    return (pointer && attrOf(pointer, 'xlink:href')) ?? '';
-  };
+  const filesOf = (block: JatsNode): string => readers.files(block).join('\n');
   let parts: string[];
   if (tag === 'ref') {
     parts = [readers.citation(node)];
   } else if (LIFTED_BLOCK_TAGS.has(tag)) {
-    parts = [fileOf(node) || textContent(node)];
+    parts = [filesOf(node) || textContent(node)];
   } else {
     const blocks = [...LIFTED_BLOCK_TAGS].flatMap((lifted) => findAllDescendants(node, lifted));
-    parts = [textContent(node), ...blocks.map(fileOf)];
+    parts = [textContent(node), ...blocks.map(filesOf)];
   }
   return parts.some(Boolean) ? [tag, ...parts].join('\n') : undefined;
 }
@@ -165,19 +166,6 @@ function collectOriginals(
   };
   visit(article, false, true);
   return originals;
-}
-
-/** `node` without the `dropped` elements; any subtree that held none is the same object. */
-function withoutNodes(node: JatsNode, dropped: ReadonlySet<JatsNode>): JatsNode {
-  const tag = tagNameOf(node);
-  if (!tag) return node;
-  const children = childrenOf(node);
-  const kept = children
-    .filter((child) => !dropped.has(child))
-    .map((child) => withoutNodes(child, dropped));
-  const unchanged =
-    kept.length === children.length && kept.every((child, i) => child === children[i]);
-  return unchanged ? node : { ...node, [tag]: kept };
 }
 
 /**

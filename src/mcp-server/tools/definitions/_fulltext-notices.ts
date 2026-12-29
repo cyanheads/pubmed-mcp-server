@@ -61,10 +61,8 @@ export function buildUnmatchedTermsNotice(
   return `${sentences.join(' ')} To list ${whoseHeadings(misses.length)}, call again with \`overflowMode: "outline"\` and a small \`maxCharacters\`, without \`sections\`.`;
 }
 
-/** An NCBI Bookshelf record of which Europe PMC holds only a part, none of it the text. */
-export interface PartialBook {
-  /** A whole book's title pages and table of contents, or a report's executive summary. */
-  held: 'contents' | 'summary';
+/** A record of a whole NCBI Bookshelf book, of which Europe PMC holds the title pages and contents. */
+export interface WholeBook {
   pmid?: string;
   /** The record's Bookshelf page. */
   url?: string;
@@ -72,18 +70,17 @@ export interface PartialBook {
 
 /** A record the chain retrieved without its text, under the id it was requested by. */
 export interface BodylessRecord {
-  /** Set when the record is a Bookshelf one Europe PMC holds only a part of. */
-  book?: PartialBook | undefined;
+  /** Set when the record is of a whole Bookshelf book. */
+  book?: WholeBook | undefined;
   id: string;
 }
 
 /**
  * Compose the recovery notice for identifiers whose record came back without its
  * text and that no later tier recovered: an article PMC or Europe PMC returned as
- * front matter with no body, a whole NCBI Bookshelf book, of which Europe PMC holds
- * the title pages and table of contents, or a report it holds the executive summary
- * of. (#382) Points at the tool that still serves the abstract so the metadata isn't
- * simply lost.
+ * front matter with no body, or a whole NCBI Bookshelf book, of which Europe PMC holds
+ * the title pages and table of contents. (#382) Points at the tool that still serves
+ * the abstract so the metadata isn't simply lost.
  *
  * States what the chain observed rather than asserting the article has no body:
  * a later tier may well have located an open-access copy and failed to download
@@ -97,19 +94,6 @@ export interface BodylessRecord {
 export function buildBodylessNotice(records: BodylessRecord[]): string {
   const ids = records.filter((r) => !r.book).map((r) => r.id);
   const books = records.flatMap(({ id, book }) => (book ? [{ ...book, id }] : []));
-  const contents = books.filter((book) => book.held === 'contents');
-  const summaries = books.filter((book) => book.held === 'summary');
-  /** Each as the id it was requested by, its PMID when that is another id, and its page. */
-  const named = (group: typeof books, read: string) =>
-    group
-      .map(({ id, pmid, url }) => {
-        const notes = [
-          pmid !== undefined && pmid !== id && `PMID ${pmid}`,
-          url && `${read} at ${url}`,
-        ].filter(Boolean);
-        return notes.length > 0 ? `${id} (${notes.join(', ')})` : id;
-      })
-      .join('; ');
   const sentences: string[] = [];
   if (ids.length > 0) {
     const subject = ids.length === 1 ? `article ${ids[0]}` : `articles ${ids.join(', ')}`;
@@ -117,31 +101,55 @@ export function buildBodylessNotice(records: BodylessRecord[]): string {
       `No body text could be retrieved for ${subject} — the full-text source returned front matter and abstract only, and no later tier recovered a copy.`,
     );
   }
-  if (contents.length > 0) {
+  if (books.length > 0) {
     const [subject, held] =
-      contents.length === 1
+      books.length === 1
         ? ['a whole NCBI Bookshelf book', 'its title pages and table of contents']
         : [
-            `${contents.length} whole NCBI Bookshelf books`,
+            `${books.length} whole NCBI Bookshelf books`,
             'their title pages and tables of contents',
           ];
+    // Each as the id it was requested by, its PMID when that is another id, and its page.
+    const named = books.map(({ id, pmid, url }) => {
+      const notes = [
+        pmid !== undefined && pmid !== id && `PMID ${pmid}`,
+        url && `read it at ${url}`,
+      ].filter(Boolean);
+      return notes.length > 0 ? `${id} (${notes.join(', ')})` : id;
+    });
     sentences.push(
-      `No text could be retrieved for ${subject} — Europe PMC holds only ${held}, and no later tier recovered a copy: ${named(contents, 'read it')}.`,
-    );
-  }
-  if (summaries.length > 0) {
-    const [subject, held] =
-      summaries.length === 1
-        ? ['an NCBI Bookshelf report', 'its executive summary']
-        : [`${summaries.length} NCBI Bookshelf reports`, 'their executive summaries'];
-    sentences.push(
-      `No full text could be retrieved for ${subject} — Europe PMC holds only ${held}, and no later tier recovered a copy: ${named(summaries, 'read the summary')}.`,
+      `No text could be retrieved for ${subject} — Europe PMC holds only ${held}, and no later tier recovered a copy: ${named.join('; ')}.`,
     );
   }
   const viaConvert = ids.some((id) => id.startsWith('PMC'))
     ? ' (it takes PMIDs: convert a PMCID with `pubmed_convert_ids` first)'
     : '';
   return `${sentences.join(' ')} See \`triedTiers\` on the \`unavailable\` entry for what each tier reported, and use \`pubmed_fetch_articles\` for the abstract and metadata${viaConvert}.`;
+}
+
+/** A returned executive summary, standing in for the report it summarizes. */
+export interface ReportSummary {
+  id: string;
+  /** Why Unpaywall returned no copy of the report: its tier's outcome, then its detail. */
+  unpaywall: string;
+}
+
+/**
+ * Compose the notice for returned articles that are a report's executive summary, all
+ * Europe PMC holds of the report. Says what Unpaywall answered, since the article has no
+ * `unavailable` entry to say so: a server without that tier, or a download that failed,
+ * leaves the whole report still to be found. Reports Unpaywall answered alike share one
+ * clause. (#397)
+ */
+export function buildReportSummaryNotice(summaries: ReportSummary[]): string {
+  const [subject, its, reports] =
+    summaries.length === 1
+      ? ['an NCBI Bookshelf report', 'its', 'report']
+      : [`each of ${summaries.length} NCBI Bookshelf reports`, 'their', 'reports'];
+  const named = [...Map.groupBy(summaries, (summary) => summary.unpaywall)].map(
+    ([unpaywall, group]) => `${group.map(({ id }) => id).join(', ')} (${unpaywall})`,
+  );
+  return `Only the executive summary, not the full report, was returned for ${subject}. Europe PMC holds no more of ${its} text, and Unpaywall, which can have the full ${reports}, returned no copy: ${named.join('; ')}.`;
 }
 
 /** A Bookshelf chapter whose text is dated over a year before Europe PMC's record of it. */

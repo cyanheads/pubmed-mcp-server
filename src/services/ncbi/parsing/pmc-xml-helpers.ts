@@ -715,6 +715,19 @@ export function findAll(input: JatsNode | JatsNodeList | undefined, tagName: str
   return children.filter((c) => tagNameOf(c) === tagName);
 }
 
+/** `node` without the `dropped` elements inside it; any subtree that held none is the same object. */
+export function withoutNodes(node: JatsNode, dropped: ReadonlySet<JatsNode>): JatsNode {
+  const tag = tagNameOf(node);
+  if (!tag) return node;
+  const children = childrenOf(node);
+  const kept = children
+    .filter((child) => !dropped.has(child))
+    .map((child) => withoutNodes(child, dropped));
+  const unchanged =
+    kept.length === children.length && kept.every((child, i) => child === children[i]);
+  return unchanged ? node : { ...node, [tag]: kept };
+}
+
 /**
  * Every descendant element with the given tag name, in document order.
  * {@link findAll} matches direct children only, which is right for reading a

@@ -196,7 +196,7 @@ export const TableSchema = z
   );
 
 /**
- * One `<fig>` or `<supplementary-material>`, hung off the article beside
+ * One figure or one supplementary file, hung off the article beside
  * {@link TableSchema} and for the same reason: a sixth of them sit in
  * `<floats-group>`, `<back>` or an appendix with no `<sec>` to attach to, so an
  * asset inside a section names it in {@link sectionTitle} rather than being
@@ -207,29 +207,29 @@ export const TableSchema = z
  * object here (a `files[]` list, say) spends the remaining two and leaves nothing
  * for a later field. Re-run `bun run lint:mcp` after any change to this shape.
  *
- * There is no media-type field and no per-asset unextractable reason: `mimetype`
- * appears on no observed deposit, and an uncaptioned supplement is still fully
- * described by its `id` and `href`, unlike a table that promises cells and
- * carries none. (#130)
+ * There is no media-type field and no per-asset unextractable reason: few deposits
+ * carry a `mimetype` and every file name has its extension, and an uncaptioned
+ * supplement is still fully described by its `id` and `href`, unlike a table that
+ * promises cells and carries none. (#130)
  */
 export const AssetSchema = z
   .object({
     assetType: z
       .enum(['figure', 'supplementary-material'])
       .describe(
-        'Which captioned element this came from — `figure` for a `<fig>`, `supplementary-material` for a `<supplementary-material>` deposit',
+        '`figure` for a figure or a video presented as one, `supplementary-material` for a supplementary file, wherever the article links it: in its list of supplements, a paragraph, a table cell, or a sentence.',
       ),
     label: z
       .string()
       .optional()
       .describe(
-        'Display label as printed, e.g. `Fig. 1`, less one trailing ` |`, `.` or `:` (`Figure 1.` reads `Figure 1`). Some supplements carry a bare number (`1`), kept as deposited here',
+        'Display label as printed, e.g. `Fig. 1`, less one trailing ` |`, `.` or `:` (`Figure 1.` reads `Figure 1`). Some supplements carry a bare number (`1`), kept as deposited here. A supplementary file with no label or caption of its own takes the words the text links it by.',
       ),
     caption: z
       .string()
       .optional()
       .describe(
-        'Caption text, with the label excluded. A figure caption ends with the notes deposited beside it, such as a source, an abbreviation key, or a footnote, and is those notes alone when the figure has no other caption. For a supplementary item with no caption, the description deposited with the file.',
+        'Caption text, with the label excluded. A figure caption ends with the notes deposited beside it, such as a source, an abbreviation key, or a footnote, and is those notes alone when the figure has no other caption. For a supplementary item with no caption, the description deposited with the file. When one item holds several files, what it says of them all, then what it says of this file.',
       ),
     altText: z
       .string()
@@ -252,7 +252,9 @@ export const AssetSchema = z
     id: z
       .string()
       .optional()
-      .describe('JATS `id` attribute — the target body-text cross-references point at'),
+      .describe(
+        'JATS `id` attribute — the target body-text cross-references point at. Supplementary files with the same `id` are the files of one item.',
+      ),
     sectionTitle: z
       .string()
       .optional()
@@ -263,7 +265,7 @@ export const AssetSchema = z
       .string()
       .optional()
       .describe(
-        'The `<graphic>`/`<media>` `@xlink:href` exactly as deposited: a file name (`MOL2-20-1253-g001.jpg`), not a URL. `url` is its download link when PMC lists the file. Absent when the deposit names no file.',
+        'The `@xlink:href` that names the file, exactly as deposited: a file name (`MOL2-20-1253-g001.jpg`), or a web address when the deposit gives nothing else. `url` is its download link when PMC lists the file. Absent when the deposit names no file.',
       ),
     url: z
       .string()
@@ -273,7 +275,7 @@ export const AssetSchema = z
       ),
   })
   .describe(
-    'One figure or supplementary-material item, with its caption, descriptions, pointer, and section',
+    'One figure or supplementary file, with its caption, descriptions, pointer, and section',
   );
 
 const PublicationDateSchema = z
@@ -386,7 +388,7 @@ export const PmcArticleSchema = z
     sections: z
       .array(SectionSchema)
       .describe(
-        'Article sections: the body, then the back matter, each in source order — acknowledgments, notes and declarations, footnotes, glossary, appendices, then the notes a publisher places in the front matter, such as a data availability statement, and last the statements on funding, competing interests, author contributions, data availability, or ethics that only the article metadata holds. A back-matter element with no heading of its own is titled by its kind, such as `Footnotes`, `Notes`, or `Appendix`, whatever its subject, so a funding statement can read `Notes`. A metadata statement is titled by the heading it prints, else by its subject, such as `Funding Statement`.',
+        'Article sections: the body, then the back matter, each in source order — acknowledgments, notes and declarations, footnotes, glossary, appendices, then the notes a publisher places in the front matter, such as a data availability statement, and last the acknowledgments and the statements on funding, competing interests, author contributions, data availability, or ethics that only the article metadata holds. A back-matter element with no heading of its own is titled by its kind, such as `Footnotes`, `Notes`, or `Appendix`, whatever its subject, so a funding statement can read `Notes`. A metadata statement is titled by the heading it prints, else by what it is on, such as `Funding Statement` or `Acknowledgments and Funding`.',
       ),
     tables: z
       .array(TableSchema)
@@ -398,7 +400,7 @@ export const PmcArticleSchema = z
       .array(AssetSchema)
       .optional()
       .describe(
-        'Every `<fig>` and `<supplementary-material>` the article carries, in document order — from the body and from `<floats-group>`, `<back>` and appendices alike. Each one lifted from a section, body or back matter, leaves a `[Figure: <label>]` or `[Supplementary: <label>]` marker at its position in the section text, so reading order survives the lift. One inside another, such as a figure supplement or the source data in a figure caption, follows the item that holds it and leaves no marker in the section text. Absent when the article deposits none, when `includeAssets` is false, or when a `sections` filter left none standing.',
+        'Every figure and supplementary file the article carries, in document order — from the body and from `<floats-group>`, `<back>` and appendices alike. A supplementary item that holds several files is one entry per file. A file linked from several places is one entry, under the section of the item that describes it, else of its first link, and a `sections` filter that selects any section linking it keeps it. Two items that name different things in one file, such as `Table S1` and `Table S2`, are both returned. Each figure or item lifted from a section, body or back matter, leaves a `[Figure: <label>]` or `[Supplementary: <label>]` marker at its position in the section text, so reading order survives the lift. One inside another, such as a figure supplement or the source data in a figure caption, follows the item that holds it and leaves no marker in the section text, and a link in a sentence leaves its own words there instead. Absent when the article deposits none, when `includeAssets` is false, or when a `sections` filter left none standing.',
       ),
     references: z.array(ReferenceSchema).optional().describe('Reference list'),
     epmcId: z
@@ -672,7 +674,7 @@ export const TruncatedArticleSchema = z
       .array(z.string())
       .optional()
       .describe(
-        "The dropped assets by name, in document order — each asset's label (a bare-number label led by its type, `Supplementary material 1`), else its `id`, else `asset <n>` for its position in the article. Contiguous for the same reason `omittedTableNames` is: admission stops at the first asset that did not fit rather than skipping ahead to a smaller one. Absent when none were dropped.",
+        "The dropped assets by name, in document order — each asset's label (a bare-number label led by its type, `Supplementary material 1`), else its `id`, else `asset <n>` for its position in the article. One that shares its name with another asset of the article has its file name after it, in parentheses. Contiguous for the same reason `omittedTableNames` is: admission stops at the first asset that did not fit rather than skipping ahead to a smaller one. Absent when none were dropped.",
       ),
   })
   .describe('Character accounting for one article the budget shortened');

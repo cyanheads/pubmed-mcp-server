@@ -183,17 +183,116 @@ describe('statements deposited in article metadata (#380)', () => {
     'Funding was provided by NINDS (Grant R01NS1).',
     'Funding for this research was provided by: the Ministry.',
     'Financial support was provided by the DFG.',
+    'These studies were supported by the NIH.',
+    'This work was supported and funded by a SFARI Consortium Grant.',
+    'This work was supported, in part, by the NIH.',
+    'Research in this publication was supported by the NIH.',
+    'K.M. was supported by Grants-in-Aid for Scientific Research.',
+    'MRI data were acquired at York. This work was supported by the York–Maastricht Partnership.',
+    'This research received no external funding.',
+    'No funding was received for this study.',
   ])('reads an untyped note as funding: %j', (text) => {
     expect(backOf({ meta: notes(fn('other', text)) })).toEqual([['Funding Statement', text]]);
   });
 
   it.each([
-    ['', 'We thank Dr. Park for support by phone.'],
+    // PMC9121914, PMC6825958, PMC9536853, PMC13287982, PMC13872231 and PMC12805582.
+    'The authors declare no competing financial interests.',
+    'The author reports no competing financial interests.',
+    'The authors declare no competing finanlcial interests.',
+    'No competing interests were disclosed.',
+    'FE and MP are affiliated with Shiraz University, which funded it. No other competing interests were declared.',
+    'The authors report no relevant disclosures. Go to Neurology.org/N for full disclosures.',
+    'The authors declare that they have no conflict of interests.',
+    'The author(s) declared no potential conflicts of interest with respect to the research.',
+    'There are no conflicts of interest.',
+    'None of the authors has a proprietary or financial interest in any product mentioned.',
+    'The authors have nothing to disclose.',
+    'The other authors report no conflicts.',
+    'No benefits in any form have been received from a commercial party related to this article.',
+    'All authors declare that this research was conducted in the absence of any commercial or financial relationships that could be constructed as a potential conflict of interest.',
+    'Statement on conflicting interests: none.',
+    // The rest of a disclosure can come before the denial or after it (PMC7598908, PMC7643771).
+    'R.F.T. has consulted for Quinn Emanuel on unrelated topics. All other authors declare no competing financial interests.',
+    'The authors declare no competing financial interests. N.J.I. and S.M.C. are employees of Cognition Therapeutics, Inc.',
+    // Disclosures with no denial: PMC13803462, PMC13629154, PMC4606159 and PMC9536854.
+    'S.C.C. serves as a consultant for Alevian, BrainQ, Helius, and Simcere.',
+    'L.M.M. is an inventor on intellectual property related to chirped speech.',
+    'M.W., T.W., and K.S.-L. were full-time employees of Genentech at the time the research was conducted.',
+    'T.Z. and R.E. are employees of Boston Scientific Corporation. J.E.G. received royalty payments.',
+    'Dr. Jane Smith and Dr. Li Wu have received consulting fees from Pfizer.',
+    'DAT is a shareholder and scientific cofounder of Mestag Therapeutics.',
+    'A.B. holds equity in Illumina.',
+    // PMC4370004, PMC8920124, PMC13895951 and PMC13178997.
+    'C.C. has received travel grant from Servier and speaking honoraria from AstraZeneca.',
+    'RGP has participated in advisory boards from Sanofi.',
+    'All authors have declared that they have no financial relationships with any organization.',
+    'Los autores han enviado la declaración de conflictos potenciales de interés, y no fue reportado alguno.',
+    'All authors are employees of Hugel, Inc., the manufacturer of the toxin.',
+    // PMC13833438, PMC13541277, PMC13160389, PMC13477194, PMC11892386 and PMC13538219.
+    'Los autores declaran no tener conflicto de intereses.',
+    'Conflicto de intereses: Ninguno.',
+    'Os autores não têm nenhum conflito de interesse a declarar.',
+    'Les auteurs ne déclarent aucun conflit d’intérêts.',
+    "Les auteurs déclarent ne pas avoir de liens d'intérêts.",
+    'Der Autor gibt an, dass kein Interessenkonflikt besteht.',
+  ])('reads an untyped note as a competing-interest statement: %j (#395)', (text) => {
+    // As `other` in PMC's deposit, and with no type in Europe PMC's copy.
+    for (const type of ['other', '']) {
+      const { backSections = [] } = parse({ meta: notes(fn(type, text)) });
+      expect(backSections.map((s) => [s.title, s.text])).toEqual([['Competing Interests', text]]);
+      expect(isFoundBy(backSections[0], 'conflict of interest')).toBe(true);
+      expect(isFoundBy(backSections[0], 'funding')).toBe(false);
+    }
+  });
+
+  it.each([
+    // PMC13718379, PMC13592802 and PMC13737997.
+    'We thank Mr. Yoshikuni Itoh for his invaluable assistance in conducting this experiment.',
+    'We acknowledge support from the Department of Anesthesia.',
+    'I thank Zhiyong Dong for the insightful discussions.',
+    'The authors would like to thank Dr. Park for support by phone.',
+    'The authors gratefully acknowledge the commitment of participants.',
+    'We are grateful to all who read this paper in an early version, support: none.',
+  ])('reads an untyped note as acknowledgments: %j (#399)', (text) => {
+    const { backSections = [] } = parse({ meta: notes(fn('other', text)) });
+    expect(backSections.map((s) => [s.title, s.text])).toEqual([['Acknowledgments', text]]);
+    expect(isFoundBy(backSections[0], 'acknowledgements')).toBe(true);
+    expect(isFoundBy(backSections[0], 'funding')).toBe(false);
+  });
+
+  it.each([
     ['', 'The hypothesis is supported in most models.'],
     ['', 'Dr. Doe left in May and was supported by a fellowship until then.'],
-    // A sentence that runs past the length of a heading, not one on support.
-    ['', 'We are grateful to all who read this paper in an early version, support: none.'],
     ['', 'This paper contains supplemental material available at: doi.'],
+    // Short answers that do not say to which question.
+    ['', 'None declared.'],
+    ['', 'None.'],
+    ['', 'Not applicable.'],
+    // Where to find the statement, not the statement (PMC13754286 prints the first).
+    [
+      '',
+      'Sponsorships or competing interests that may be relevant to content are disclosed at the end of this article.',
+    ],
+    ['', 'Disclosure forms provided by the authors are available with the online version.'],
+    ['', 'Funding information and disclosures are provided at the end of the article.'],
+    ['', 'The journal has a conflict of interest policy, printed on its site.'],
+    // Data, addresses, authorship and journal notes that use its words.
+    [
+      '',
+      'Data are shared with qualified researchers upon request, ensuring there is no conflict of interest.',
+    ],
+    ['', 'J.H.B.’s present address: Sanofi, Cambridge, Massachusetts 01241.'],
+    ['', 'P.J.K. is now an employee of Sanofi, Cambridge, Massachusetts.'],
+    ['', 'J.D. is an employee of the U.S. Government and prepared this work in that role.'],
+    ['', 'R.N.T. and D.P. contributed equally to this work and share first authorship.'],
+    ['', 'Dr. Lee is a consultant in neurology at St. James’s Hospital.'],
+    ['', 'This article is part of the Special Issue on Conflict of Interest in Medicine.'],
+    ['', 'The author responsible for distribution of materials is A. Sage.'],
+    ['', 'Patients were involved in patient advisory boards.'],
+    ['', 'We acknowledge that A.B. and C.D. contributed equally.'],
+    ['equal', 'The authors acknowledge equal contribution of A.B. and C.D.'],
+    ['', 'Group members are listed in the Acknowledgments.'],
     ['', 'Supplemental material This content has been supplied by the author(s).'],
     ['', 'Abbreviations: BW, body weight.'],
     ['', 'Go to Neurology.org/N for full disclosures.'],
@@ -210,6 +309,139 @@ describe('statements deposited in article metadata (#380)', () => {
     ['con', 'Reviewers: L.F.B., Northeastern University; and J.W.M., Duke University.'],
   ])('reads no statement from a note typed %j: %j', (type, text) => {
     expect(parse({ meta: notes(fn(type, text)) })).not.toHaveProperty('backSections');
+  });
+
+  it.each([
+    // PMC13022518, PMC13628638 and PMC13192391: thanks, then the only word on funding.
+    [
+      'Acknowledgments and Funding',
+      'We thank Frances Crabbe for supporting with data collection. This work was supported by the Wellcome Trust.',
+      ['acknowledgements', 'funding'],
+    ],
+    [
+      'Acknowledgments and Funding',
+      'This study was funded by NIH-R01-DC010813. We thank Paul W. Mitchell for assistance.',
+      ['acknowledgements', 'funding'],
+    ],
+    [
+      'Acknowledgments and Funding',
+      'We thank Dr. Lacaille for comments. S.C. was supported by an NIMH award.',
+      ['acknowledgements', 'funding'],
+    ],
+    // Thanks to the funder: PMC13326863 and PMC13628638.
+    [
+      'Acknowledgments and Funding',
+      'We are grateful for the financial assistance provided by a Wellcome PhD Studentship.',
+      ['acknowledgements', 'funding'],
+    ],
+    [
+      'Acknowledgments and Funding',
+      'We thank the following funding sources. The NIH paid for the mice.',
+      ['acknowledgements', 'funding'],
+    ],
+    // PMC13868980 prints the first; PMC13277505 opens with the interest.
+    [
+      'Funding and Competing Interests',
+      'The authors have no funding and conflicts of interest to declare.',
+      ['funding', 'competing interests'],
+    ],
+    [
+      'Funding and Competing Interests',
+      'This work was supported by the NIH. The authors declare no competing interests.',
+      ['funding', 'competing interests'],
+    ],
+    [
+      'Funding and Competing Interests',
+      'N.W.O. has an equity interest in Nanovision. These studies were supported by a grant from NIH.',
+      ['funding', 'competing interests'],
+    ],
+    [
+      'Acknowledgments and Competing Interests',
+      'We thank the participants. The authors declare no competing financial interests.',
+      ['acknowledgements', 'competing interests'],
+    ],
+    [
+      'Acknowledgments, Funding, and Competing Interests',
+      'We thank A. Lee. Supported by the NIH. The authors have nothing to disclose.',
+      ['acknowledgements', 'funding', 'competing interests'],
+    ],
+  ])('returns a paragraph on several subjects once, as %j: %j', (title, text, terms) => {
+    const { backSections = [] } = parse({ meta: notes(fn('other', text)) });
+    expect(backSections.map((s) => [s.title, s.text])).toEqual([[title, text]]);
+    const all = ['acknowledgements', 'funding', 'competing interests', 'author contributions'];
+    expect(all.filter((term) => isFoundBy(backSections[0], term))).toEqual(terms);
+  });
+
+  it('lets a type or a heading decide before the words do', () => {
+    const both = 'This work was supported by the NIH. We thank A. Lee.';
+    expect(backOf({ meta: notes(fn('supported-by', both)) })).toEqual([
+      ['Funding Statement', both],
+    ]);
+    const consent = 'The patient consented. No conflict of interest was disclosed.';
+    expect(backOf({ meta: notes(fn('competing-interests', `Ethics: ${consent}`)) })).toEqual([
+      ['Ethics', consent],
+    ]);
+  });
+
+  it('opens a statement at each paragraph of an untyped note that is on something else', () => {
+    const [grant, none, thanks] = [
+      'Supported by the NIH.',
+      'The authors have nothing to disclose.',
+      'We thank A. Lee.',
+    ];
+    expect(
+      backOf({ meta: notes(fn('', 'Author contributions: A.B. wrote.', none, grant, thanks)) }),
+    ).toEqual([
+      ['Author contributions', 'A.B. wrote.'],
+      ['Competing Interests', none],
+      ['Funding Statement', grant],
+      ['Acknowledgments', thanks],
+    ]);
+  });
+
+  it('keeps a paragraph under a heading that names its subject (PMC13725277)', () => {
+    const none =
+      'MB has filed patents. All other authors have no conflicts of interest to disclose.';
+    expect(backOf({ meta: notes(fn('', 'Disclosures', none)) })).toEqual([['Disclosures', none]]);
+    // One that names more than the paragraph is on still holds it.
+    expect(
+      backOf({ meta: notes(fn('', 'Conflict of interest and funding', none, 'Supported by X.')) }),
+    ).toEqual([['Conflict of interest and funding', `${none}\n\nSupported by X.`]]);
+  });
+
+  it.each(['COI-statement', 'conflict', 'other', ''])(
+    'takes the subject from the type or the words under a heading that names none: %j (#395)',
+    (type) => {
+      const text = 'The authors declare no conflict of interest.';
+      for (const heading of ['Declaration', 'Declarations', 'Statements and Declarations']) {
+        const { backSections = [] } = parse({ meta: notes(fn(type, `${heading}: ${text}`)) });
+        expect(backSections.map((s) => [s.title, s.text])).toEqual([[heading, text]]);
+        expect(isFoundBy(backSections[0], 'competing interests')).toBe(true);
+        expect(isFoundBy(backSections[0], 'funding')).toBe(false);
+      }
+    },
+  );
+
+  it('takes a heading that names no subject in a paragraph of its own', () => {
+    const text = 'All authors approved the text.';
+    expect(backOf({ meta: notes(fn('COI-statement', 'Declaration', text)) })).toEqual([
+      ['Declaration', text],
+    ]);
+    // With neither a type nor words that say it, what the note is on is unknown.
+    expect(backOf({ meta: notes(fn('', `Declaration: ${text}`)) })).toEqual([]);
+    // A heading on something else still closes the statement, whatever the type.
+    expect(
+      backOf({ meta: notes(fn('COI-statement', 'Abbreviations: BW, body weight.', text)) }),
+    ).toEqual([['Competing Interests', text]]);
+  });
+
+  it('reads acknowledgments by their heading, apart from the statement before them', () => {
+    expect(
+      backOf({ meta: notes(fn('COI-statement', NONE_EXIST, 'Acknowledgements: We thank Li.')) }),
+    ).toEqual([
+      ['Competing Interests', NONE_EXIST],
+      ['Acknowledgements', 'We thank Li.'],
+    ]);
   });
 
   it('skips a labelled `con` footnote and reads one that says who did what (PMC12342813)', () => {
@@ -329,6 +561,20 @@ describe('an <author-notes> with a title of its own (#380)', () => {
     expect(isFoundBy(backSections[0], 'author contributions')).toBe(false);
   });
 
+  it('is found by what its paragraphs say under no type or listed heading (#395, #399)', () => {
+    // PMC13839396 prints its acknowledgments so.
+    const { backSections = [] } = parse({
+      meta:
+        '<author-notes><title>Article Information</title>' +
+        '<p>Additional Contributions: We thank the American College of Surgeons.</p>' +
+        '<p>The authors have nothing to disclose.</p></author-notes>',
+    });
+    expect(backSections.map((s) => s.title)).toEqual(['Article Information']);
+    expect(isFoundBy(backSections[0], 'acknowledgements')).toBe(true);
+    expect(isFoundBy(backSections[0], 'competing interests')).toBe(true);
+    expect(isFoundBy(backSections[0], 'funding')).toBe(false);
+  });
+
   it('is read footnote by footnote when it holds only those, and not at all without a statement', () => {
     const titled = (inner: string) => `<author-notes><title>Notes</title>${inner}</author-notes>`;
     expect(
@@ -361,6 +607,27 @@ describe('a statement the article also prints (#380)', () => {
     });
     expect(backSections.map((s) => s.title)).toEqual(['ACKNOWLEDGMENTS']);
     expect(isFoundBy(backSections[0], 'competing interests')).toBe(true);
+  });
+
+  it('is returned once when nothing but its words says what it is (#395)', () => {
+    const { backSections = [] } = parse({
+      meta: notes(fn('other', COI)),
+      back: `<fn-group><fn><p>${COI}</p></fn></fn-group>`,
+    });
+    expect(backSections.map((s) => s.title)).toEqual(['Footnotes']);
+    expect(isFoundBy(backSections[0], 'competing interests')).toBe(true);
+  });
+
+  it('is found by each of its subjects in the section that prints it, whichever that is on', () => {
+    const text = 'We thank the staff. This work was supported by the Wellcome Trust, grant 1.';
+    const { backSections = [] } = parse({
+      meta: notes(fn('other', text)),
+      back: `<ack><p>${text}</p></ack>`,
+    });
+    expect(backSections.map((s) => s.title)).toEqual(['Acknowledgments']);
+    for (const term of ['acknowledgements', 'funding'])
+      expect(isFoundBy(backSections[0], term), term).toBe(true);
+    expect(isFoundBy(backSections[0], 'competing interests')).toBe(false);
   });
 
   it('marks no other section when one on the subject prints it (PMC8581474)', () => {
@@ -501,7 +768,29 @@ describe('extractFrontStatements — linear time', () => {
     ['a funding sentence with a long adverb', 'other', (n) => `This work was ${fill('ly', n)}`],
     ['a funding sentence repeated', 'other', (n) => fill('This work was supported ', n)],
     ['funding for one long name', 'other', (n) => `Funding for ${fill('a-', n)}`],
+    ['no funding for one long name', 'other', (n) => `No ${fill('w', n)}`],
+    ['no funding repeated', 'other', (n) => fill('. No ', n)],
+    ['thanks after a long run of words', 'other', (n) => `We ${fill('very ', n)}thank`],
+    ['the word we repeated', 'other', (n) => fill('. We ', n)],
+    ['thanks for a long list of words', 'other', (n) => `We thank ${fill('the ', n)}funders`],
+    ['titled names joined by commas', 'other', (n) => `${fill('Dr. LEE, ', n)}x`],
+    ['the word competing repeated', 'other', (n) => fill('competing ', n)],
+    ['competing before one long word', 'other', (n) => `competing ${fill('w', n)}`],
+    ['conflict joined by hyphens', 'other', (n) => fill('conflict-', n)],
+    ['conflict and slashes', 'other', (n) => `conflict ${fill('a/', n)}`],
+    ['conflicto repeated', 'other', (n) => fill('conflicto de ', n)],
+    ['the word no repeated', 'other', (n) => fill('no ', n)],
+    ['nothing repeated', 'other', (n) => fill('nothing to ', n)],
+    ['interests in every sentence', 'other', (n) => fill('Conflict of interest. ', n)],
+    ['initials joined by commas', 'other', (n) => `${fill('A.B., ', n)}x`],
+    ['initials with no stop', 'other', (n) => fill('AB', n)],
+    ['names joined by spaces', 'other', (n) => fill('Li Wu ', n)],
+    ['an employee of many adjectives', 'other', (n) => `A.B. is ${fill('a ', n)}employee of X`],
+    ['a sentence stop repeated', 'other', (n) => fill('. ', n)],
     ['colons throughout', 'COI-statement', (n) => fill('ab: ', n)],
+    ['colons throughout, untyped', 'other', (n) => fill('ab: ', n)],
+    ['one long line ending in a break, untyped', 'other', (n) => `${fill('§1 x', n)}\ny`],
+    ['line breaks throughout, untyped', 'other', (n) => fill('  \r\n', n)],
     ['a heading and a run of spaces', 'COI-statement', (n) => `Funding:${fill(' ', n)}x`],
     ['equal contribution repeated', 'con', (n) => `${fill('contributed equally ', n)}; x`],
     ['the word contribut repeated', 'con', (n) => fill('contribut', n)],

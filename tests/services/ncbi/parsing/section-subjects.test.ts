@@ -260,6 +260,38 @@ describe('declaredSubjects and the terms that name them (#374)', () => {
   });
 });
 
+/** Headings of acknowledgments sections PMC articles print, in the languages and spellings it holds. (#399) */
+const ACKNOWLEDGMENT_HEADINGS = [
+  'Acknowledgments',
+  'Acknowledgements',
+  'ACKNOWLEDGMENT',
+  'Acknowledgement',
+  '5. Acknowledgments',
+  'Acknowledgements:',
+  'Acknowledgement statement',
+  'Acknowlegements',
+  'AKNOWLEDGEMENTS',
+  'Authors’ Acknowledgements',
+  'Personal thanks',
+  'Danksagung',
+  'DANKSAGUNGEN',
+  'Agradecimientos',
+  'Agradecimiento',
+  'AGRADECIMENTOS',
+  'Remerciements',
+  'Ringraziamenti',
+  'Podziękowania',
+  'Acknowledgments and disclosures',
+  'Acknowledgements and funding',
+  'Funding and acknowledgements',
+  'Acknowledgements / Funding declaration',
+  'Acknowledgements, Funding, Authorship Contributions',
+  'Acknowledgement of funding',
+  'Funding acknowledgement',
+  'Acknowledgement of grant support',
+  'Grant Acknowledgment',
+];
+
 /** True when `term` names a subject of a section under the heading given. */
 const headed = (heading: string, term: string, inBodySection = false) =>
   matchedSubjects(headingSubjects(heading, inBodySection), [subjectKey(term)]).length > 0;
@@ -370,6 +402,9 @@ describe('the subject a printed heading names (#379)', () => {
     ['conclusions', ['Conclusion', 'Concluding remarks', 'Discussion and conclusion']],
     ['discussion', ['Discussion', 'Technique Description/Results/Discussion']],
     ['abbreviations', ['ABBREVIATION', 'List of abbreviations']],
+    ...['acknowledgments', 'acknowledgements', 'acknowledgment', 'acknowledgement'].map(
+      (term): [string, string[]] => [term, ACKNOWLEDGMENT_HEADINGS],
+    ),
   ])('is %j under every heading publishers print over it', (term, headings) => {
     expect(headings.filter((heading) => !headed(heading, term))).toEqual([]);
     const typed = [term.toUpperCase(), `${term}:`, ` ${term.replaceAll(' ', '-')} `];
@@ -409,6 +444,48 @@ describe('the subject a printed heading names (#379)', () => {
     // JATS's own shared name: a financial disclosure is read as either.
     expect(headed('Financial disclosures', 'funding')).toBe(true);
     expect(headed('Financial disclosures', 'competing interests')).toBe(true);
+  });
+
+  it('finds the acknowledgments under a word cut short, and by no longer phrase (#399)', () => {
+    for (const heading of ['Acknowledgments', 'Acknowledgements', 'Danksagung'])
+      for (const term of ['ack', 'acknowledg', 'Acknowledge'])
+        expect(headed(heading, term), `${heading}: ${term}`).toBe(true);
+    for (const term of ['acknowledging', 'acknowledgement of support', 'thanks', 'knowledge'])
+      expect(headed('Acknowledgements', term), term).toBe(false);
+  });
+
+  it('keeps acknowledgments and funding apart unless a heading names both (#399)', () => {
+    for (const heading of [
+      'Acknowledgements',
+      'Personal thanks',
+      'Acknowledgments and disclosures',
+    ])
+      expect(headed(heading, 'funding'), heading).toBe(false);
+    for (const heading of ['Funding', 'Funding Statement', 'Statement of Financial Support'])
+      expect(headed(heading, 'acknowledgments'), heading).toBe(false);
+    for (const heading of [
+      'Acknowledgements and funding',
+      'Acknowledgment of Funding',
+      'Funding acknowledgements',
+      'Acknowledgement of financial support',
+      'Financial support and Acknowledgements',
+    ])
+      expect(headed(heading, 'funding'), heading).toBe(true);
+    // Pediatric Research prints this one over the funding of every article.
+    expect(headed('Statement of Financial Support', 'funding')).toBe(true);
+    expect(headed('Acknowledgements', 'declarations')).toBe(false);
+  });
+
+  it.each([
+    'Acknowledging the Baby and Parenthood',
+    'Funding-Acknowledgement Patterns and Country-Level Correlates',
+    'Data acknowledgement statement',
+    'AI acknowledgment statement',
+    'Land-grant acknowledgement',
+    'Dedication',
+    'Thanks for the reminder but don’t rush me',
+  ])('is no acknowledgments heading: %j (#399)', (heading) => {
+    expect(headed(heading, 'acknowledgments')).toBe(false);
   });
 
   it.each([
@@ -554,15 +631,79 @@ describe('a heading beside the type of its section (#379)', () => {
     expect(about(typed('methods'), undefined, 'methodology', true)).toBe(true);
   });
 
-  it.each(['ARTICLE INFORMATION', 'Acknowledgements', 'Declarations', 'Author Contributions'])(
-    'takes %j as heading the end matter',
-    (title) => expect(headsEndMatter(title)).toBe(true),
-  );
+  it('reads a theme of the paper as no acknowledgments section (#399)', () => {
+    // In the Results of PMC8920154.
+    const theme = 'Vaccination factors, willingness, payment, and acknowledgment';
+    expect(about(element('sec', {}), theme, 'acknowledgments', true)).toBe(false);
+    // The section itself is found there: under the Conclusion of PMC13160389 and PMC11906242.
+    for (const title of ['Acknowledgments', 'AGRADECIMENTOS', 'Remerciements'])
+      expect(about(element('sec', {}), title, 'acknowledgements', true), title).toBe(true);
+  });
+
+  it.each([
+    'ARTICLE INFORMATION',
+    'Acknowledgements',
+    'Acknowledgments and disclosures',
+    'Agradecimientos',
+    'Declarations',
+    'Author Contributions',
+  ])('takes %j as heading the end matter', (title) => expect(headsEndMatter(title)).toBe(true));
 
   it.each(['Results', 'Discussion', '4. Conclusions', 'Living with HIV', 'Supporting Information'])(
     'takes %j as a section of the paper',
     (title) => expect(headsEndMatter(title)).toBe(false),
   );
+});
+
+describe('an <ack> (#399)', () => {
+  const p = (text: string): JatsNode => ({ p: [{ '#text': text }] });
+  const ack = (...children: JatsNode[]) => element('ack', {}, children);
+  const about = (node: JatsNode, title: string | undefined, term: string) =>
+    matchedSubjects(sectionSubjects(node, title), [subjectKey(term)]).length > 0;
+  const THANKS = p('We thank the patients.');
+
+  it('is acknowledgments with no heading, or one this file does not list', () => {
+    for (const title of [undefined, '', 'Dankwoord', '謝辞'])
+      for (const term of ['acknowledgments', 'acknowledgements'])
+        expect(about(ack(THANKS), title, term), `${title}: ${term}`).toBe(true);
+    expect(sectionSubjects(element('notes', {}, [THANKS]), undefined)).toBeUndefined();
+  });
+
+  it('is what its heading says when that names another statement', () => {
+    // PMC11972891, PMC11902603, and PMC13036824.
+    for (const [title, term] of [
+      ['Funding', 'funding'],
+      ['DATA AVAILABILITY STATEMENT', 'data availability'],
+      ['Conflict of Interest Disclosures:', 'competing interests'],
+    ] as const) {
+      expect(about(ack(THANKS), title, term), title).toBe(true);
+      expect(about(ack(THANKS), title, 'acknowledgments'), title).toBe(false);
+    }
+  });
+
+  it('under a heading over several statements, is acknowledgments when one of them is', () => {
+    // PMC13393110 and PMC13493352, then PMC13393115 and PMC13493338.
+    const thanks = p('Acknowledgments. This material is the result of work at the VA.');
+    const support = p('Financial support. This study was funded by a small grant.');
+    const duality = p('Duality of Interest. No conflicts of interest were acknowledged.');
+    for (const title of ['Notes', 'Article Information']) {
+      expect(about(ack(support, thanks), title, 'acknowledgements'), title).toBe(true);
+      expect(sectionSubjects(ack(support, duality), title), title).toBeUndefined();
+      expect(sectionSubjects(element('notes', {}, [thanks]), title), title).toBeUndefined();
+    }
+  });
+
+  it('keeps the subjects its footnotes declare', () => {
+    const node = ack(THANKS, element('fn', { 'fn-type': 'supported-by' }));
+    expect(about(node, undefined, 'funding')).toBe(true);
+    expect(about(node, undefined, 'acknowledgements')).toBe(true);
+  });
+
+  it('is declared by a type too, as Europe PMC types the section it moves into the body', () => {
+    const moved = element('sec', { 'sec-type': 'ack' });
+    for (const term of ['ack', 'acknowledgments', 'acknowledgements'])
+      expect(about(moved, undefined, term), term).toBe(true);
+  });
 });
 
 describe('a section that only gathers statements (#379)', () => {
@@ -653,6 +794,19 @@ describe('subjectKey and matchedSubjects — linear time', () => {
   it.each(HEADINGS)(
     'reads a heading in linear time from 5k to 320k characters: %s',
     (_label, build) => scalesLinearly(build, (title) => headingSubjects(title)),
+    0,
+  );
+
+  it.each<[string, (n: number) => string]>([
+    ...INPUTS,
+    ['marks before a word', (n) => `${fill('* ', n)}x`],
+    ['the word acknowledgment repeated', (n) => fill('acknowledgment', n)],
+  ])(
+    'reads an <ack> under `Notes` in linear time from 5k to 320k characters: %s',
+    (_label, build) =>
+      scalesLinearly(build, (text) =>
+        sectionSubjects(element('ack', {}, [{ p: [{ '#text': text }] }]), 'Notes'),
+      ),
     0,
   );
 });

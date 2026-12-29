@@ -1498,9 +1498,28 @@ describe('the per-call fetch limit (#222)', () => {
 
 describe('an open-access copy at a private address (#312)', () => {
   const REFUSED =
-    'The open-access copy was not downloaded: its address, or one it redirects to, is on a private or reserved network.';
+    "The open-access copy was not downloaded: its address, or one it redirects to, is on a private or reserved network. A proxy or DNS service that answers the server's lookups with reserved addresses can also cause this.";
 
-  it('ends the tier as fetch-failed, says why on both surfaces, and never names the address', async () => {
+  /** The service reads the transport as it starts. (#398) */
+  function startOver(transport: 'stdio' | 'http') {
+    vi.stubEnv('MCP_TRANSPORT_TYPE', transport);
+    initUnpaywallService();
+  }
+  afterEach(() => startOver('stdio'));
+
+  it('is downloaded over stdio, where the network is the caller’s own (#398)', async () => {
+    startOver('stdio');
+    servePreprint({ record: preprintRecord() });
+    privateHosts[new URL(PREPRINT_PDF_URL).hostname] = '198.18.0.5';
+
+    const { result } = await fetchFulltext({ dois: [PREPRINT_DOI] });
+
+    expect(result.unavailable).toBeUndefined();
+    expect(unpaywallArticle(result)).toMatchObject({ sourceUrl: PREPRINT_PDF_URL });
+  });
+
+  it('ends the tier over HTTP as fetch-failed, says why on both surfaces, and never names the address', async () => {
+    startOver('http');
     servePreprint({ content: 'html' });
     privateHosts[new URL(PREPRINT_LANDING_URL).hostname] = '10.20.30.40';
 

@@ -8,7 +8,7 @@
  * @module src/services/ncbi/parsing/section-subjects
  */
 
-import { attrOf, findAll, type JatsNode } from './pmc-xml-helpers.js';
+import { attrOf, findAll, type JatsNode, tagNameOf, textContent } from './pmc-xml-helpers.js';
 
 /** One subject: the names its section goes by, and the headings and type values that carry it. */
 interface SectionSubject {
@@ -27,6 +27,21 @@ interface SectionSubject {
   /** Type values that declare the subject, beside the {@link names} themselves. */
   types: readonly string[];
 }
+
+/** The two spellings of the word, each a name of the section. */
+const ACKNOWLEDGMENT_SPELLINGS = ['acknowledgments', 'acknowledgements'] as const;
+
+/** The same in {@link subjectKey} form. */
+const ACKNOWLEDGMENTS: readonly string[] = ACKNOWLEDGMENT_SPELLINGS.map(subjectKey);
+
+/** Headings on funding and acknowledgments at once that no separator splits: `Funding acknowledgement`. */
+const FUNDING_ACKNOWLEDGMENTS: readonly string[] = ACKNOWLEDGMENT_SPELLINGS.flatMap((word) => [
+  `funding ${word}`,
+  `grant ${word}`,
+  `${word} of funding`,
+  `${word} of grant support`,
+  `${word} of financial support`,
+]);
 
 /**
  * Subjects by the types and headings that carry them. The types are those 900 PMC
@@ -85,7 +100,32 @@ const STATEMENTS: readonly SectionSubject[] = [
       'declarations',
     ],
     types: ['funding', 'financial-disclosure', 'financial-support', 'supported-by'],
-    headings: ['role of the funding source', 'role of the funder/sponsor'],
+    headings: [
+      'role of the funding source',
+      'role of the funder/sponsor',
+      'statement of financial support',
+      ...FUNDING_ACKNOWLEDGMENTS,
+    ],
+  },
+  {
+    names: ACKNOWLEDGMENT_SPELLINGS,
+    types: ['ack'],
+    headings: [
+      ...FUNDING_ACKNOWLEDGMENTS,
+      ...ACKNOWLEDGMENT_SPELLINGS.map((word) => `author ${word}`),
+      'personal thanks',
+      // Misspelled so in over a hundred PMC articles each.
+      'acknowlegements',
+      'aknowledgements',
+      // The section in the other languages PMC holds.
+      'agradecimentos',
+      'agradecimientos',
+      'danksagung',
+      'danksagungen',
+      'podziękowania',
+      'remerciements',
+      'ringraziamenti',
+    ],
   },
   {
     names: [
@@ -351,11 +391,11 @@ export function declaredSubjects(
 
 /** Type values that are attribute shorthand, and either never printed as a heading or printed for something else. */
 const TYPE_SHORTHAND: ReadonlySet<string> = new Set(
-  ['com', 'con', 'conflict', 'equal', 'intro', 'si'].map(subjectKey),
+  ['ack', 'com', 'con', 'conflict', 'equal', 'intro', 'si'].map(subjectKey),
 );
 
 /** What `Declarations` heads: a set of statements, each with a heading or type of its own. */
-const DECLARATIONS = subjectKey('declarations');
+export const DECLARATIONS = subjectKey('declarations');
 
 /**
  * The names each printed heading stands for, both in {@link subjectKey} form. One
@@ -387,6 +427,9 @@ const TOPIC_HEADINGS: ReadonlySet<string> = new Set(
 /** Section numbering printed in a heading (`2.1`, `IV.`), as {@link subjectKey} leaves it. */
 const LEADING_NUMBERS = /^(?:(?:\d+|[ivx]+) )+/;
 
+/** A heading, or a part of one, in {@link subjectKey} form without its numbering. */
+const headingKey = (text: string): string => subjectKey(text).replace(LEADING_NUMBERS, '');
+
 /** Where a heading that names several subjects is split; one listed whole never is. */
 const HEADING_SEPARATORS = /[,/;&]|\band\b/i;
 
@@ -398,34 +441,31 @@ const HEADING_SEPARATORS = /[,/;&]|\band\b/i;
  * inside a longer one does not count: `B cell lifespan is supported by innate
  * immunity` is not about funding, nor is `Experimental and computational workflow`
  * a methods section, though `Experimental` alone is. `inBodySection` is for a
- * heading nested in a body section (see {@link TOPIC_HEADINGS}). (#379)
+ * heading nested in a body section (see {@link TOPIC_HEADINGS}), where `Vaccination
+ * factors, willingness, payment, and acknowledgment` lists themes (PMC8920154) and
+ * `Acknowledgments` alone is still that section. (#379, #399)
  */
 export function headingSubjects(title: string, inBodySection = false): string[] | undefined {
-  const keyOf = (text: string) => subjectKey(text).replace(LEADING_NUMBERS, '');
   const namesOf = (key: string): readonly string[] | undefined => {
     if (inBodySection && TOPIC_HEADINGS.has(key)) return;
     return NAMES_BY_HEADING.get(key) ?? NAMES_BY_HEADING.get(key.replace(/ statement$/, ''));
   };
+  const saysNothing = (part: string) =>
+    GENERIC_OPENINGS.has(part) || (inBodySection && ACKNOWLEDGMENTS.includes(part));
   const names =
-    namesOf(keyOf(title)) ??
+    namesOf(headingKey(title)) ??
     title
       .split(HEADING_SEPARATORS)
-      .map(keyOf)
-      .flatMap((part) => (GENERIC_OPENINGS.has(part) ? [] : (namesOf(part) ?? [])));
+      .map(headingKey)
+      .flatMap((part) => (saysNothing(part) ? [] : (namesOf(part) ?? [])));
   return names.length > 0 ? [...new Set(names)] : undefined;
 }
 
 /** Headings, beside a statement's own, that a body section gathering the end matter goes by. */
 const END_MATTER_HEADINGS: ReadonlySet<string> = new Set(
-  [
-    'acknowledgements',
-    'acknowledgments',
-    'additional information',
-    'article information',
-    'author information',
-    'footnotes',
-    'notes',
-  ].map(subjectKey),
+  ['additional information', 'article information', 'author information', 'footnotes', 'notes'].map(
+    subjectKey,
+  ),
 );
 
 /**
@@ -433,20 +473,40 @@ const END_MATTER_HEADINGS: ReadonlySet<string> = new Set(
  * sections under it are such statements and not topics of the paper: the Circulation
  * journals put `Disclosures` under `ARTICLE INFORMATION` in the `<body>`, and Europe
  * PMC moves whole back matter there. A statement's own heading does too, `Author
- * Contributions` over `Conflict of Interest`. (#379)
+ * Contributions` over `Conflict of Interest`, and so does `Acknowledgments`. (#379)
  */
 export function headsEndMatter(title: string): boolean {
   return (
-    END_MATTER_HEADINGS.has(subjectKey(title).replace(LEADING_NUMBERS, '')) ||
-    (headingSubjects(title)?.includes(DECLARATIONS) ?? false)
+    END_MATTER_HEADINGS.has(headingKey(title)) ||
+    (headingSubjects(title)?.some(
+      (name) => name === DECLARATIONS || ACKNOWLEDGMENTS.includes(name),
+    ) ??
+      false)
   );
+}
+
+/** A paragraph that opens with the heading of acknowledgments: `Acknowledgments. We thank…`. */
+const OPENS_ACKNOWLEDGMENTS = /^\W*acknowledge?ments?\b/i;
+
+/**
+ * Whether an element is an `<ack>` of acknowledgments. Clinical Infectious Diseases and
+ * Diabetes Care put a whole set of statements in one, under `Notes` or `Article
+ * Information`, and about half of those hold no acknowledgments: under such a heading
+ * one of its paragraphs has to open as them. (#399)
+ */
+function isAcknowledgments(node: JatsNode, title: string | undefined): boolean {
+  if (tagNameOf(node) !== 'ack') return false;
+  if (!title || !END_MATTER_HEADINGS.has(headingKey(title))) return true;
+  return findAll(node, 'p').some((p) => OPENS_ACKNOWLEDGMENTS.test(textContent(p)));
 }
 
 /**
  * The names of every subject a section is about: what its deposited heading names,
- * and only where that names none, or there is no heading, what its element declares
- * (see {@link declaredSubjects}). The heading comes first because it is what a
- * reader sees, and PMC types some headed sections as something else. (#379)
+ * and only where that names none, or there is no heading, what its element declares:
+ * by its types (see {@link declaredSubjects}), and an `<ack>` by being one. The heading
+ * comes first because it is what a reader sees, and PMC types some headed sections as
+ * something else, as publishers put their funding or data statement in an `<ack>`.
+ * (#379, #399)
  *
  * `inBodySection` is set for a section nested in a body section that is not
  * {@link headsEndMatter end matter}. There a heading this file does not list
@@ -461,8 +521,12 @@ export function sectionSubjects(
   title: string | undefined,
   inBodySection = false,
 ): string[] | undefined {
-  if (!title) return declaredSubjects(node);
-  return headingSubjects(title, inBodySection) ?? declaredSubjects(node, inBodySection);
+  const headed = title ? headingSubjects(title, inBodySection) : undefined;
+  if (headed) return headed;
+  const declared = declaredSubjects(node, title ? inBodySection : false);
+  return isAcknowledgments(node, title)
+    ? [...new Set([...(declared ?? []), ...ACKNOWLEDGMENTS])]
+    : declared;
 }
 
 /** The first name of each statement `Declarations` heads, which no other subject shares. */

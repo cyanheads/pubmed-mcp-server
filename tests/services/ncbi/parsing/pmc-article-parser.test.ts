@@ -21,18 +21,14 @@ import type { JatsNode } from '@/services/ncbi/parsing/pmc-xml-helpers.js';
 import { subjectKey } from '@/services/ncbi/parsing/section-subjects.js';
 import type { ParsedPmcSection } from '@/services/ncbi/types.js';
 
-/** The titles a back-matter element goes by when it carries none of its own. */
-const ELEMENT_TITLES = [
-  'Acknowledgments',
-  'Appendix',
-  'Biography',
-  'Footnotes',
-  'Glossary',
-  'Notes',
-];
+/**
+ * The titles a back-matter element goes by when it carries none of its own, beside
+ * `Acknowledgments`, which says what the section is about as a heading does.
+ */
+const ELEMENT_TITLES = ['Appendix', 'Biography', 'Footnotes', 'Glossary', 'Notes'];
 
 /**
- * Leave out what a section is about where a heading of its own is there to say it,
+ * Leave out what a section is about where a heading is there to say it,
  * in place, so a section stays the object a table or asset names. The tests below
  * read a headed section by its title, label and text; `the subject a heading names
  * (#379)` covers the rest on the parser's own output.
@@ -637,10 +633,9 @@ describe('extractBodySections', () => {
       ]),
     ]);
 
-    // <media> carries no text at all, so it contributes nothing — but it still
-    // splits the run rather than fusing the text on either side of it.
+    // The <media> links a file of its own, so it leaves the marker of one (#387).
     expect(extractBodySections(body)[0]?.text).toBe(
-      'Samples were prepared as follows.\n\n- Rinse twice.\n\nThen measured.',
+      'Samples were prepared as follows.\n\n- Rinse twice.\n\nThen measured.\n\n[Supplementary]',
     );
   });
 
@@ -1994,10 +1989,9 @@ describe('an asset deposited inside another', () => {
       'its caption (PMC13530966)',
       '<supplementary-material id="s1"><caption><p>\n<fig id="v1"><media xlink:href="video.mov"/></fig>\n</p></caption></supplementary-material>',
     ],
-  ])('returns the figure a supplementary item holds in %s, with its file', (_where, xml) => {
+  ])('reads a file wrapped in a bare <fig> in %s as the file of the item', (_where, xml) => {
     expect(extractPmcAssets(inResults(xml)).map((a) => [a.assetType, a.id, a.href])).toEqual([
-      ['supplementary-material', 's1', undefined],
-      ['figure', 'v1', 'video.mov'],
+      ['supplementary-material', 's1', 'video.mov'],
     ]);
   });
 
@@ -2336,13 +2330,17 @@ describe('the text deposited beside a figure or supplementary file (#372)', () =
         '<supplementary-material><label>Data S1</label><caption><p>Counts.</p></caption></supplementary-material>',
       ],
       ['a figure (PMC13554608)', '<fig><label>Video 1</label><media xlink:href="v1.mov"/></fig>'],
-      ['a link to the file (PMC13492543)', '<inline-supplementary-material xlink:href="s1.pdf"/>'],
+      [
+        'a link to the file (PMC13492543)',
+        '<inline-supplementary-material xlink:href="s1.pdf"/>',
+        's1.pdf',
+      ],
       ['nothing', ''],
-    ])('gives no caption to a wrapper whose <p> holds only %s', (_case, held) => {
+    ])('gives no caption to a wrapper whose <p> holds only %s', (_case, held, href?: string) => {
       const [wrapper] = assetsIn(
         `<supplementary-material id="wrap"><p>\n${held}\n</p></supplementary-material>`,
       );
-      expect(wrapper).toEqual({ assetType: 'supplementary-material', id: 'wrap' });
+      expect(wrapper).toEqual({ assetType: 'supplementary-material', id: 'wrap', href });
     });
 
     it('returns no alt text for a supplementary file (PMC6661399)', () => {

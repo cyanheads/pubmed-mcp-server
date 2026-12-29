@@ -13,7 +13,7 @@ import {
   withAssets,
   withTables,
 } from './_fulltext-filter.js';
-import { assetDisplayName, tableDisplayName } from './_fulltext-names.js';
+import { assetDisplayNames, tableDisplayName } from './_fulltext-names.js';
 import type { SectionLedgerEntry, TruncatedArticleSchema } from './_fulltext-schemas.js';
 import { outlineShares } from './_outline-shares.js';
 import { isWhitespace, sliceAtWordBoundary } from './_text.js';
@@ -415,11 +415,12 @@ export function applyPmcBudget<
   returnedCharacters += fittedTables.spent;
   const omittedTables = fittedTables.omittedNames.length;
 
+  const assetNames = assetDisplayNames(assets);
   const fittedAssets = fitWholeNamed(
     assets,
     remainingAllowance(),
     assetCharacters,
-    assetDisplayName,
+    (_asset, index) => assetNames[index] ?? '',
   );
   returnedCharacters += fittedAssets.spent;
   const omittedAssets = fittedAssets.omittedNames.length;

@@ -88,9 +88,10 @@ const REFUSAL =
 /** A report Bookshelf keeps as its executive summary alone, its book's title broken as deposited. */
 const REPORT = '17313907';
 const SUMMARY_LINE = 'The harbour should buy two gauges.';
+const SUMMARIES_BOOK = 'NIHR Health Technology Assessment programme: Executive\nSummaries';
 const SUMMARY_XML = chapterXml({
-  body: `<sec><title>Results</title><p>${SUMMARY_LINE}</p></sec>`,
-  bookTitle: 'NIHR Health Technology Assessment programme: Executive\nSummaries',
+  body: `<sec><title>Background</title><p>Harbours flood.</p></sec><sec><title>Results</title><p>${SUMMARY_LINE}</p><sec><title>Costs</title><p>A gauge costs little.</p></sec></sec>`,
+  bookTitle: SUMMARIES_BOOK,
 });
 
 const pageOf = (pmid: string) => `https://www.ncbi.nlm.nih.gov/books/NBK${pmid}/`;
@@ -187,9 +188,17 @@ function serveArticle(pmid: string, xml = articleJats(pmid), hit: Record<string,
 }
 
 const mockResolve = vi.fn();
+const mockFetchContent = vi.fn();
 /** Run the Unpaywall tier, with no copy of anything unless a test says otherwise. */
 function withUnpaywall(): void {
-  mockGetUnpaywallService.mockReturnValue({ resolve: mockResolve, fetchContent: vi.fn() });
+  mockGetUnpaywallService.mockReturnValue({ resolve: mockResolve, fetchContent: mockFetchContent });
+}
+/** Run the Unpaywall tier with a copy, as a web page, of whatever it is asked for. */
+function withUnpaywallCopy(): void {
+  withUnpaywall();
+  const url = 'https://oa.example/book';
+  mockResolve.mockResolvedValue({ kind: 'found', location: { url } });
+  mockFetchContent.mockResolvedValue({ kind: 'html', fetchedUrl: url, body: '<html/>' });
 }
 
 beforeAll(() => {
@@ -209,6 +218,7 @@ beforeEach(() => {
   searchStatus = 200;
   mockGetUnpaywallService.mockReset().mockReturnValue(undefined);
   mockResolve.mockReset().mockResolvedValue({ kind: 'no-oa', reason: 'No open-access copy' });
+  mockFetchContent.mockReset();
 });
 
 afterAll(() => {
@@ -442,21 +452,6 @@ describe('a Bookshelf record with no text to return (#382)', () => {
     expect(output.notice).toContain(`No body text could be retrieved for article ${CHAPTER} —`);
   });
 
-  it('reports a report kept as its executive summary as one, never the summary as its text', async () => {
-    serveChapter(REPORT, SUMMARY_XML);
-
-    const { output, text } = await call({ pmids: [REPORT] });
-
-    expect(output.articles).toEqual([]);
-    expect(missOf(output, REPORT)).toEqual({
-      reason: 'no-doi',
-      outcome: 'no-body',
-      detail: `EPMC holds only the executive summary of this NCBI Bookshelf report. Read the summary at ${pageOf(REPORT)}`,
-    });
-    expect(text).toContain(pageOf(REPORT));
-    expect(text + JSON.stringify(output)).not.toContain(SUMMARY_LINE);
-  });
-
   it.each([
     ['a book that is itself a summary', { bookTitle: 'Tide Gauges: Executive Summary' }],
     ['a book on summaries', { bookTitle: 'Executive Summaries of Tide Reports' }],
@@ -644,59 +639,245 @@ describe('the notice for a whole book (#382)', () => {
     );
   });
 
-  const summaryNotice = (named: string) =>
-    `No full text could be retrieved for an NCBI Bookshelf report — Europe PMC holds only its executive summary, and no later tier recovered a copy: ${named}.`;
+  it('is absent once a later tier recovers the book', async () => {
+    serveChapter(WHOLE_BOOK, WRAPPED_BOOK, { doi: '10.3310/hsdr05200' });
+    withUnpaywallCopy();
 
-  it('says a report is held as its executive summary, and where to read that', async () => {
-    serveChapter(REPORT, SUMMARY_XML);
+    const { output } = await call({ pmids: [WHOLE_BOOK] });
+
+    expect(output.articles).toMatchObject([{ source: 'unpaywall', pmid: WHOLE_BOOK }]);
+    expect(output.notice).toBeUndefined();
+  });
+});
+
+// ─── A report held as its executive summary ──────────────────────────────────
+
+describe('a report Europe PMC holds only the executive summary of (#397)', () => {
+  const DOI = '10.3310/hta11090';
+  const NOT_CONFIGURED = 'not-attempted, UNPAYWALL_EMAIL is not set';
+  const NO_COPY = 'no-oa, No open-access copy';
+  const summaryNotice = (...reports: string[]) =>
+    `Only the executive summary, not the full report, was returned for an NCBI Bookshelf report. Europe PMC holds no more of its text, and Unpaywall, which can have the full report, returned no copy: ${reports.join('; ')}.`;
+  const summariesNotice = (count: number, ...reports: string[]) =>
+    `Only the executive summary, not the full report, was returned for each of ${count} NCBI Bookshelf reports. Europe PMC holds no more of their text, and Unpaywall, which can have the full reports, returned no copy: ${reports.join('; ')}.`;
+
+  it('comes back as a chapter does, with a notice that it is the summary', async () => {
+    serveChapter(REPORT, SUMMARY_XML, { doi: DOI });
 
     const { output, text } = await call({ pmids: [REPORT] });
 
-    expect(output.notice).toBe(
-      `${summaryNotice(`${REPORT} (read the summary at ${pageOf(REPORT)})`)} ${TAIL}`,
-    );
+    expect(output.unavailable).toBeUndefined();
+    expect(output.totalReturned).toBe(1);
+    expect(structured(output)).toMatchObject({
+      source: 'pmc',
+      viaSource: 'europepmc',
+      pmid: REPORT,
+      doi: DOI,
+      epmcId: REPORT,
+      book: {
+        title: 'NIHR Health Technology Assessment programme: Executive Summaries',
+        accession: `NBK${REPORT}`,
+        url: pageOf(REPORT),
+      },
+      sections: [
+        { title: 'Background', text: 'Harbours flood.' },
+        {
+          title: 'Results',
+          text: SUMMARY_LINE,
+          subsections: [{ title: 'Costs', text: 'A gauge costs little.' }],
+        },
+      ],
+    });
+    expect(output.notice).toBe(summaryNotice(`${REPORT} (${NOT_CONFIGURED})`));
+    expect(text).toContain(output.notice);
+    expect(text).toContain(`#### Results\n${SUMMARY_LINE}`);
+    expect(text).not.toContain('Unavailable');
+  });
+
+  it('is found by its DOI, and returned once for a PMID and a DOI that both name it', async () => {
+    serveChapter(REPORT, SUMMARY_XML, { doi: DOI });
+    hits.set(DOI, bookHit(REPORT, { doi: DOI }));
+
+    const byDoi = await call({ dois: [DOI] });
+    requested = [];
+    const byBoth = await call({ pmids: [REPORT], dois: [DOI] });
+
+    for (const { output } of [byDoi, byBoth]) {
+      expect(output.articles).toMatchObject([{ pmid: REPORT, doi: DOI }]);
+      expect(output.unavailable).toBeUndefined();
+      expect(output.notice).toBe(summaryNotice(`${REPORT} (${NOT_CONFIGURED})`));
+    }
+    expect(bookRequests()).toEqual([`/${REPORT}/bookXML`]);
+  });
+
+  it('gives way to a copy Unpaywall has, which can be the whole report', async () => {
+    serveChapter(REPORT, SUMMARY_XML, { doi: DOI });
+    withUnpaywallCopy();
+
+    const { output, text } = await call({ pmids: [REPORT], sections: ['Costs'], maxCharacters: 5 });
+
+    expect(mockResolve.mock.calls.map(([doi]) => doi)).toEqual([DOI]);
+    expect(output.articles).toMatchObject([{ source: 'unpaywall', pmid: REPORT }]);
+    // Nothing the filters and budget took from the summary is reported for the copy.
+    expect(output.truncation?.articles).toHaveLength(1);
+    expect(output.truncation).toMatchObject({ omittedSections: 0 });
+    expect(output.notice).not.toMatch(/summary|section filter/);
+    expect(text).not.toContain('A gauge costs little.');
+  });
+
+  it.each<[string, () => void, string]>([
+    ['has no copy', () => {}, NO_COPY],
+    [
+      'could not be asked',
+      () => mockResolve.mockRejectedValue(new Error('Unpaywall is down')),
+      'service-error, Unpaywall is down',
+    ],
+    [
+      'has a copy that does not download',
+      () => {
+        withUnpaywallCopy();
+        mockFetchContent.mockRejectedValue(new Error('Status: 403'));
+      },
+      'fetch-failed, Status: 403',
+    ],
+    [
+      'fails with a sentence of its own, whose period is left to the notice',
+      () => {
+        withUnpaywallCopy();
+        mockFetchContent.mockRejectedValue(new Error('Not downloaded. A proxy can cause this.'));
+      },
+      'fetch-failed, Not downloaded. A proxy can cause this',
+    ],
+  ])('is returned when Unpaywall %s, with what Unpaywall reported', async (_, arrange, report) => {
+    serveChapter(REPORT, SUMMARY_XML, { doi: DOI });
+    withUnpaywall();
+    arrange();
+
+    const { output, text } = await call({ pmids: [REPORT] });
+
+    expect(titles(output)).toEqual(['Background', 'Results']);
+    expect(output.unavailable).toBeUndefined();
+    expect(output.notice).toBe(summaryNotice(`${REPORT} (${report})`));
     expect(text).toContain(output.notice);
   });
 
-  it('names each of several such reports, and the PMID of one requested by DOI', async () => {
-    serveChapter(REPORT, SUMMARY_XML);
-    hits.set('10.3310/hta14310', bookHit('20569652', { doi: '10.3310/hta14310' }));
-    bookXml.set('20569652', SUMMARY_XML);
+  it('is filtered, capped, and outlined as a chapter is', async () => {
+    serveChapter(REPORT, SUMMARY_XML, { doi: DOI });
+    const notice = summaryNotice(`${REPORT} (${NOT_CONFIGURED})`);
 
-    const { output } = await call({ pmids: [REPORT], dois: ['10.3310/hta14310'] });
-
-    expect(output.notice).toBe(
-      `No full text could be retrieved for 2 NCBI Bookshelf reports — Europe PMC holds only their executive summaries, and no later tier recovered a copy: ${REPORT} (read the summary at ${pageOf(REPORT)}); 10.3310/hta14310 (PMID 20569652, read the summary at ${pageOf('20569652')}). ${TAIL}`,
+    const filtered = await call({ pmids: [REPORT], sections: ['Costs', 'Harms'] });
+    expect(titles(filtered.output)).toEqual(['Results']);
+    expect(filtered.output.notice).toBe(
+      `No section or subsection title in ${REPORT} matched the requested term (Harms); the other term matched. To list this article's section and subsection headings, call again with \`overflowMode: "outline"\` and a small \`maxCharacters\`, without \`sections\`. ${notice}`,
     );
+
+    const capped = await call({ pmids: [REPORT], maxSections: 1 });
+    expect(titles(capped.output)).toEqual(['Background']);
+    expect(capped.output.sectionCap).toEqual({
+      maxSections: 1,
+      articles: [{ id: REPORT, omittedSections: [{ title: 'Results' }] }],
+    });
+    expect(capped.output.notice).toContain(notice);
+
+    const outlined = await call({ pmids: [REPORT], overflowMode: 'outline', maxCharacters: 1 });
+    expect(titles(outlined.output)).toEqual(['Background', 'Results']);
+    expect(outlined.output.truncation?.articles).toMatchObject([{ id: REPORT }]);
+    expect(outlined.text).toContain('##### Costs');
+    expect(outlined.output.notice).toContain(notice);
   });
 
-  it('keeps apart, in one call, a whole book and a report held as its summary', async () => {
-    serveChapter(REPORT, SUMMARY_XML);
-    serveChapter(WHOLE_BOOK, WRAPPED_BOOK);
+  it('keeps its place beside a whole book, a chapter, and an article', async () => {
+    withUnpaywall();
+    serveChapter(REPORT, SUMMARY_XML, { doi: DOI });
+    serveChapter(WHOLE_BOOK, WRAPPED_BOOK, { doi: '10.3310/hsdr05200' });
+    serveChapter(CHAPTER);
+    serveArticle('30000001');
 
-    const { output } = await call({ pmids: [REPORT, WHOLE_BOOK] });
+    const { output, text } = await call({ pmids: [CHAPTER, REPORT, WHOLE_BOOK, '30000001'] });
 
-    expect(output.notice).toBe(
-      `No text could be retrieved for a whole NCBI Bookshelf book — Europe PMC holds only its title pages and table of contents, and no later tier recovered a copy: ${WHOLE_BOOK} (read it at ${pageOf(WHOLE_BOOK)}). ${summaryNotice(`${REPORT} (read the summary at ${pageOf(REPORT)})`)} ${TAIL}`,
-    );
+    expect(output.articles.map((article) => article.pmid)).toEqual([CHAPTER, REPORT, '30000001']);
+    expect(output.unavailable).toMatchObject([
+      {
+        id: WHOLE_BOOK,
+        triedTiers: [{ tier: 'pmc' }, { outcome: 'no-body' }, { outcome: 'no-oa' }],
+      },
+    ]);
+    expect(output.notice).toMatch(/^No text could be retrieved for a whole NCBI Bookshelf book — /);
+    expect(output.notice?.endsWith(summaryNotice(`${REPORT} (${NO_COPY})`))).toBe(true);
+    expect(text).toContain(output.notice);
   });
 
-  it.each([
-    ['the book', WHOLE_BOOK, WRAPPED_BOOK],
-    ['a report held as its summary', REPORT, SUMMARY_XML],
-  ])('is absent once a later tier recovers %s', async (_, pmid, xml) => {
-    serveChapter(pmid, xml, { doi: '10.3310/hsdr05200' });
-    const url = 'https://oa.example/book';
-    mockResolve.mockResolvedValue({ kind: 'found', location: { url } });
-    mockGetUnpaywallService.mockReturnValue({
-      resolve: mockResolve,
-      fetchContent: async () => ({ kind: 'html', fetchedUrl: url, body: '<html/>' }),
+  it('is named once among ten in a call, beside the others Unpaywall answered alike', async () => {
+    withUnpaywall();
+    const ids = Array.from({ length: 10 }, (_, i) => String(17313901 + i));
+    for (const id of ids) serveChapter(id, SUMMARY_XML, { doi: `10.3310/${id}` });
+    mockResolve.mockImplementation(async (doi: string) => {
+      if (doi.endsWith('3')) throw new Error('Unpaywall is down');
+      return { kind: 'no-oa', reason: 'No open-access copy' };
     });
 
-    const { output } = await call({ pmids: [pmid] });
+    const { output } = await call({ pmids: ids });
 
-    expect(output.articles).toMatchObject([{ source: 'unpaywall', pmid }]);
-    expect(output.notice).toBeUndefined();
+    expect(output.articles.map((article) => article.pmid)).toEqual(ids);
+    expect(output.unavailable).toBeUndefined();
+    expect(output.notice).toBe(
+      summariesNotice(
+        10,
+        `${ids.filter((id) => !id.endsWith('3')).join(', ')} (${NO_COPY})`,
+        `17313903 (service-error, Unpaywall is down)`,
+      ),
+    );
+  });
+
+  it('leaves the notice with a summary the response budget deferred', async () => {
+    serveChapter(REPORT, SUMMARY_XML, { doi: DOI });
+    serveChapter('20569652', SUMMARY_XML, { doi: '10.3310/hta14310' });
+
+    const { output } = await call({ pmids: [REPORT, '20569652'], maxResponseCharacters: 1200 });
+
+    expect(output.articles.map((article) => article.pmid)).toEqual([REPORT]);
+    expect(output.deferred?.ids).toEqual(['20569652']);
+    expect(output.notice).toContain(
+      `${summaryNotice(`${REPORT} (${NOT_CONFIGURED})`)} Response character budget reached:`,
+    );
+  });
+
+  it('serves an id Unpaywall’s step finds to name the same report by DOI', async () => {
+    withUnpaywall();
+    // PubMed gives 29262038 the report's DOI, and Europe PMC has no record under that PMID.
+    pubmedXml = articleSetXml(
+      STATPEARLS_CHAPTER_XML.replace(
+        '</ArticleIdList>',
+        `<ArticleId IdType="doi">${DOI}</ArticleId></ArticleIdList>`,
+      ),
+    );
+    serveChapter(REPORT, SUMMARY_XML, { doi: DOI });
+
+    for (const pmids of [
+      ['29262038', REPORT],
+      [REPORT, '29262038'],
+    ]) {
+      mockResolve.mockClear();
+      const { output } = await call({ pmids });
+
+      expect(mockResolve).toHaveBeenCalledOnce();
+      expect(output.articles).toMatchObject([{ epmcId: REPORT, doi: DOI }]);
+      expect(output.unavailable).toBeUndefined();
+      expect(output.notice).toBe(summaryNotice(`${REPORT} (${NO_COPY})`));
+    }
+  });
+
+  it('is unavailable when its deposit has no body', async () => {
+    serveChapter(REPORT, chapterXml({ body: '', bookTitle: SUMMARIES_BOOK }));
+
+    const { output } = await call({ pmids: [REPORT] });
+
+    expect(output.articles).toEqual([]);
+    expect(missOf(output, REPORT)).toMatchObject({
+      outcome: 'no-body',
+      detail: `EPMC holds no body text for this NCBI Bookshelf chapter. Read the text at ${pageOf(REPORT)}`,
+    });
+    expect(output.notice).toContain(`No body text could be retrieved for article ${REPORT} —`);
   });
 });
 

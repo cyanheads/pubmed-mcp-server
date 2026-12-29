@@ -36,11 +36,10 @@ import {
   applyPmcFilters,
   isBodylessArticle,
   type PmcFilterOptions,
-  type SectionFilterMiss,
 } from './_fulltext-filter.js';
 import type { CallerId } from './_fulltext-identifiers.js';
 import { articleDisplayId } from './_fulltext-names.js';
-import type { OlderChapterText, PartialBook } from './_fulltext-notices.js';
+import type { OlderChapterText, WholeBook } from './_fulltext-notices.js';
 import type {
   PmcArticleSchema,
   SectionCapArticleSchema,
@@ -117,40 +116,46 @@ interface EpmcStageInput {
   versionIds: Map<z.infer<typeof PmcArticleSchema>, string>;
 }
 
-/** Per-candidate EPMC outcome the handler folds into each id's `triedTiers` chain. */
-type EpmcCandidateOutcome =
-  | { kind: 'hit' }
+/** Why Europe PMC served a candidate nothing, which the handler folds into its `triedTiers` chain. */
+type EpmcMiss =
   | { kind: 'miss' }
-  | { kind: 'no-fulltext'; detail?: string }
-  /** `book` is set on a Bookshelf record Europe PMC holds only a part of, none of it the text. */
-  | { kind: 'no-body'; detail: string; book?: PartialBook }
+  | { kind: 'no-fulltext'; detail: string }
+  /** `book` is set on a whole Bookshelf book, of which Europe PMC holds none of the text. */
+  | { kind: 'no-body'; detail: string; book?: WholeBook }
   | { kind: 'service-error'; detail: string };
 
+/** An article Europe PMC served, with what the filters and budgets took from it. */
+export interface EpmcServedArticle {
+  article: z.infer<typeof PmcArticleSchema>;
+  /** Set when a Bookshelf chapter's text is over a year older than its record. (#382) */
+  olderText?: OlderChapterText;
+  /** Sections the character budget dropped. */
+  omittedSections: number;
+  /** The top-level sections `maxSections` cut. (#268) */
+  sectionCap?: z.infer<typeof SectionCapArticleSchema>;
+  /** Set when the `sections` filter removed every section or missed some terms. */
+  sectionFilterMiss?: ArticleSectionFilterMiss;
+  /** Character accounting when the budget shortened the article. (#81) */
+  truncation?: z.infer<typeof TruncatedArticleSchema>;
+}
+
+/** Every map is keyed by candidate id and holds no joiner. */
 export interface EpmcStageOutput {
-  /** Candidate id (chain key) each EPMC-served article came from. */
-  articleInputIds: Map<z.infer<typeof PmcArticleSchema>, string>;
-  articles: z.infer<typeof PmcArticleSchema>[];
   /**
    * Candidates whose search reached a record an earlier candidate's search
    * already did, or one PMC EFetch already served, each with that owner's id.
-   * A joiner has no outcome and no remaining entry of its own: the owner's
-   * stand for it. (#192)
+   * A joiner appears nowhere else here: the owner's entries stand for it. (#192)
    */
   joins: { id: string; owner: string }[];
-  /** Bookshelf chapters whose text is over a year older than Europe PMC's record of them. (#382) */
-  olderTexts: OlderChapterText[];
-  /** Sections the character budget dropped across EPMC-served articles. */
-  omittedSections: number;
-  /** Per-candidate outcome, keyed by candidate id, for every candidate that is not a joiner. */
-  outcomes: Map<string, EpmcCandidateOutcome>;
-  /** Candidates EPMC did not serve, carrying what their hit told the Unpaywall stage. */
+  misses: Map<string, EpmcMiss>;
+  /** Candidates still without their full text, carrying what their hit told the Unpaywall stage. */
   remaining: FallbackCandidate[];
-  /** Top-level sections `maxSections` cut from EPMC-served articles. (#268) */
-  sectionCapArticles: z.infer<typeof SectionCapArticleSchema>[];
-  /** EPMC-served articles whose `sections` filter removed every section or missed some terms. */
-  sectionFilterMisses: ArticleSectionFilterMiss[];
-  /** Character accounting for EPMC-served articles the budget shortened. */
-  truncatedArticles: z.infer<typeof TruncatedArticleSchema>[];
+  served: Map<string, EpmcServedArticle>;
+  /**
+   * Reports Europe PMC holds only the executive summary of. Unpaywall can have the whole
+   * report, so each is in `remaining` too, and its summary is returned once no copy is. (#397)
+   */
+  summaries: Map<string, EpmcServedArticle>;
 }
 
 /**
@@ -171,21 +176,6 @@ export async function runEpmcStage(
   epmc: EuropePmcService,
   args: EpmcStageInput,
 ): Promise<EpmcStageOutput> {
-  /** The DOI and title the hit carried sit on the run itself, set on non-hit outcomes too. */
-  type CandidateRun = EpmcHitCarry & {
-    c: FallbackCandidate;
-    outcome: EpmcCandidateOutcome;
-    article?: z.infer<typeof PmcArticleSchema>;
-    /** Set when a Bookshelf chapter's text is over a year older than its record. (#382) */
-    olderText?: OlderChapterText;
-    sectionFilterMiss?: SectionFilterMiss;
-    /** Character accounting when the budget shortened this article. (#81) */
-    truncation?: z.infer<typeof TruncatedArticleSchema>;
-    omittedSections?: number;
-    /** The top-level sections `maxSections` cut from this article. (#268) */
-    sectionCap?: z.infer<typeof SectionCapArticleSchema>;
-  };
-
   /**
    * Query shapes are load-bearing and not interchangeable with their quoted
    * variants. Europe PMC matches zero records for `EXT_ID:"<pmid>" AND SRC:MED`
@@ -234,92 +224,49 @@ export async function runEpmcStage(
     return false;
   });
 
-  const runOne = async (c: FallbackCandidate, search: EpmcSearchResult): Promise<CandidateRun> => {
-    if (search.kind === 'error') {
-      return { c, outcome: { kind: 'service-error', detail: search.detail } };
-    }
-    if (search.kind === 'miss') return { c, outcome: { kind: 'miss' } };
+  /** `carry` is what the hit tells the Unpaywall stage, set whatever became of its text. */
+  const runOne = async (
+    c: FallbackCandidate,
+    search: EpmcSearchResult,
+  ): Promise<{ c: FallbackCandidate; carry: EpmcHitCarry; fetched: EpmcFetchResult }> => {
+    if (search.kind !== 'hit') return { c, carry: {}, fetched: search };
     // A Europe PMC title carries one more entity layer than its other fields. (#272)
     const title = (search.hit.title && europePmcTitleText(search.hit.title)) || undefined;
-    const hit: EpmcHitCarry = {
-      ...(search.hit.doi && { doi: search.hit.doi }),
-      ...(title && { title }),
-    };
     const contextPmid = c.idType === 'pmid' ? c.id : undefined;
-    const fetched = await fetchEpmcArticle(epmc, search.hit, args, contextPmid);
-    if (fetched.kind === 'error') {
-      return { c, ...hit, outcome: { kind: 'service-error', detail: fetched.detail } };
-    }
-    if (fetched.kind !== 'article') return { c, ...hit, outcome: fetched };
     return {
       c,
-      ...hit,
-      outcome: { kind: 'hit' },
-      article: fetched.article,
-      omittedSections: fetched.omittedSections,
-      ...(fetched.olderText && { olderText: fetched.olderText }),
-      ...(fetched.sectionFilterMiss && { sectionFilterMiss: fetched.sectionFilterMiss }),
-      ...(fetched.truncation && { truncation: fetched.truncation }),
-      ...(fetched.sectionCap && { sectionCap: fetched.sectionCap }),
+      carry: {
+        ...(search.hit.doi && { doi: search.hit.doi }),
+        ...(title && { title }),
+      },
+      fetched: await fetchEpmcArticle(epmc, search.hit, args, contextPmid),
     };
   };
 
   const runs = await Promise.all(owned.map(({ c, search }) => runOne(c, search)));
 
-  const articles: z.infer<typeof PmcArticleSchema>[] = [];
-  const articleInputIds = new Map<z.infer<typeof PmcArticleSchema>, string>();
+  const served = new Map<string, EpmcServedArticle>();
+  const summaries = new Map<string, EpmcServedArticle>();
+  const misses = new Map<string, EpmcMiss>();
   const remaining: FallbackCandidate[] = [];
-  const outcomes = new Map<string, EpmcCandidateOutcome>();
-  const sectionFilterMisses: ArticleSectionFilterMiss[] = [];
-  const truncatedArticles: z.infer<typeof TruncatedArticleSchema>[] = [];
-  const sectionCapArticles: z.infer<typeof SectionCapArticleSchema>[] = [];
-  let omittedSections = 0;
-
-  const collectHit = (
-    candidateId: string,
-    run: {
-      article: z.infer<typeof PmcArticleSchema>;
-      sectionFilterMiss?: SectionFilterMiss;
-      truncation?: z.infer<typeof TruncatedArticleSchema>;
-      omittedSections?: number;
-      sectionCap?: z.infer<typeof SectionCapArticleSchema>;
-    },
-  ) => {
-    articles.push(run.article);
-    articleInputIds.set(run.article, candidateId);
-    if (run.sectionFilterMiss) {
-      sectionFilterMisses.push({ id: articleDisplayId(run.article), ...run.sectionFilterMiss });
+  for (const { c, carry, fetched } of runs) {
+    if (!('served' in fetched)) misses.set(c.id, fetched);
+    else if (fetched.kind === 'summary') summaries.set(c.id, fetched.served);
+    else {
+      served.set(c.id, fetched.served);
+      continue;
     }
-    if (run.truncation) truncatedArticles.push(run.truncation);
-    if (run.sectionCap) sectionCapArticles.push(run.sectionCap);
-    omittedSections += run.omittedSections ?? 0;
-  };
-
-  for (const run of runs) {
-    outcomes.set(run.c.id, run.outcome);
-    if (run.article) collectHit(run.c.id, { ...run, article: run.article });
     // What the EPMC hit carried is evidence the next stage needs, whatever the
     // fetch outcome was: its DOI spares Unpaywall a DOI lookup (#88, #119), and
     // its title backs up Unpaywall's own record (#144).
-    else remaining.push(carryEpmcHit(run.c, run));
+    remaining.push(carryEpmcHit(c, carry));
   }
 
-  return {
-    articles,
-    articleInputIds,
-    joins,
-    olderTexts: runs.flatMap((run) => run.olderText ?? []),
-    outcomes,
-    remaining,
-    sectionFilterMisses,
-    truncatedArticles,
-    sectionCapArticles,
-    omittedSections,
-  };
+  return { joins, misses, remaining, served, summaries };
 }
 
 type EpmcSearchResult =
-  { kind: 'hit'; hit: EuropePmcSearchHit } | { kind: 'miss' } | { kind: 'error'; detail: string };
+  { kind: 'hit'; hit: EuropePmcSearchHit } | Extract<EpmcMiss, { kind: 'miss' | 'service-error' }>;
 
 /**
  * Single-hit Europe PMC search with discriminated outcomes so the chain can
@@ -349,27 +296,17 @@ async function searchEpmcSafe(
       query,
       error: detail,
     });
-    return { kind: 'error', detail };
+    return { kind: 'service-error', detail };
   }
 }
 
-type EpmcFetchResult =
-  | {
-      kind: 'article';
-      article: z.infer<typeof PmcArticleSchema>;
-      olderText?: OlderChapterText;
-      sectionFilterMiss?: SectionFilterMiss;
-      omittedSections: number;
-      truncation?: z.infer<typeof TruncatedArticleSchema>;
-      sectionCap?: z.infer<typeof SectionCapArticleSchema>;
-    }
-  | Extract<EpmcCandidateOutcome, { kind: 'no-body' | 'no-fulltext' }>
-  | { kind: 'error'; detail: string };
+/** `summary` is a report's executive summary, returned in the report's place only as a last resort. */
+type EpmcFetchResult = { kind: 'article' | 'summary'; served: EpmcServedArticle } | EpmcMiss;
 
-/** A hit's parsed full text, or why Europe PMC has none to give. */
+/** A hit's parsed text, or why Europe PMC has none to give. */
 type EpmcFullText =
-  | { kind: 'parsed'; article: ParsedPmcArticle; chapter?: ParsedBookChapter }
-  | Extract<EpmcFetchResult, { kind: 'no-body' | 'no-fulltext' }>;
+  | { kind: 'article' | 'summary'; article: ParsedPmcArticle; chapter?: ParsedBookChapter }
+  | Extract<EpmcMiss, { kind: 'no-body' | 'no-fulltext' }>;
 
 /** Fetch and parse a hit's `fullTextXML` under the id `epmcFullTextId` returned. */
 async function readFullTextXml(
@@ -395,11 +332,11 @@ async function readFullTextXml(
       detail: 'EPMC fullTextXML carried front matter and abstract only, with no body sections',
     };
   }
-  return { kind: 'parsed', article };
+  return { kind: 'article', article };
 }
 
 /**
- * The Bookshelf book that holds NIHR Health Technology Assessment reports of 2003 to 2010 as
+ * The Bookshelf book that holds NIHR Health Technology Assessment reports of 2003 to 2012 as
  * their executive summaries. The record is the report's, so its summary is not its text; a
  * record of a summary published as such has a book title of another form. (#382)
  */
@@ -408,9 +345,9 @@ const SUMMARIES_BOOK_TITLE = /\bExecutive Summaries$/;
 /**
  * Fetch and parse an NCBI Bookshelf hit's `bookXML` under the id `epmcBookId`
  * returned. A record PubMed keeps for a whole book comes back as its title pages
- * and table of contents, and some reports as their executive summary, neither of
- * which is the text; and Europe PMC marks some records open access it holds
- * nothing for. (#382)
+ * and table of contents, which is not the text, and some reports as their executive
+ * summary; and Europe PMC marks some records open access it holds nothing for.
+ * (#382, #397)
  */
 async function readBookXml(
   epmc: EuropePmcService,
@@ -431,7 +368,6 @@ async function readBookXml(
     };
   }
 
-  const ids = { ...(hit.pmid && { pmid: hit.pmid }), ...(page && { url: page }) };
   const chapter = parseBookChapter(root);
   if (!chapter) {
     return {
@@ -440,18 +376,7 @@ async function readBookXml(
         'EPMC holds only the title pages and table of contents of this NCBI Bookshelf book.',
         page,
       ),
-      book: { held: 'contents', ...ids },
-    };
-  }
-  if (SUMMARIES_BOOK_TITLE.test(chapter.book.title ?? '')) {
-    return {
-      kind: 'no-body',
-      detail: withBookshelfPage(
-        'EPMC holds only the executive summary of this NCBI Bookshelf report.',
-        page,
-        'summary',
-      ),
-      book: { held: 'summary', ...ids },
+      book: { ...(hit.pmid && { pmid: hit.pmid }), ...(page && { url: page }) },
     };
   }
   if (isBodylessArticle(chapter.article)) {
@@ -460,17 +385,17 @@ async function readBookXml(
       detail: withBookshelfPage('EPMC holds no body text for this NCBI Bookshelf chapter.', page),
     };
   }
-  return { kind: 'parsed', article: chapter.article, chapter };
+  return {
+    kind: SUMMARIES_BOOK_TITLE.test(chapter.book.title ?? '') ? 'summary' : 'article',
+    article: chapter.article,
+    chapter,
+  };
 }
 
 /** `detail` with the page an NCBI Bookshelf record can be read at, when the hit names one. (#382) */
-function withBookshelfPage(
-  detail: string,
-  page: string | undefined,
-  held: 'text' | 'summary' = 'text',
-): string {
+function withBookshelfPage(detail: string, page: string | undefined): string {
   if (!page) return detail;
-  return `${detail}${/[.!?]$/.test(detail) ? '' : '.'} Read the ${held} at ${page}`;
+  return `${detail}${/[.!?]$/.test(detail) ? '' : '.'} Read the text at ${page}`;
 }
 
 /**
@@ -526,8 +451,8 @@ async function fetchEpmcArticle(
 
   try {
     const fullText = await read();
-    if (fullText.kind !== 'parsed') return fullText;
-    const { chapter } = fullText;
+    if (!('article' in fullText)) return fullText;
+    const { kind, chapter } = fullText;
     const { pmcVersionId, ...parsedArticle } = fullText.article;
 
     const {
@@ -567,33 +492,25 @@ async function fetchEpmcArticle(
     };
     if (pmcVersionId) args.versionIds.set(article, pmcVersionId);
 
+    const id = articleDisplayId(article);
     const textDate = chapter?.textDate;
     const recordDate = hit.firstPublicationDate;
     return {
-      kind: 'article',
-      ...(filterMiss && { sectionFilterMiss: filterMiss }),
-      ...(textDate &&
-        recordDate &&
-        isOverAYearOlder(textDate, recordDate) && {
-          olderText: {
-            id: articleDisplayId(article),
-            textDate,
-            recordDate,
-            ...(bookshelfUrl && { url: bookshelfUrl }),
-          },
+      kind,
+      served: {
+        article,
+        omittedSections: budgeted.omittedSections,
+        ...(filterMiss && { sectionFilterMiss: { id, ...filterMiss } }),
+        ...(textDate &&
+          recordDate &&
+          isOverAYearOlder(textDate, recordDate) && {
+            olderText: { id, textDate, recordDate, ...(bookshelfUrl && { url: bookshelfUrl }) },
+          }),
+        ...(budgeted.truncation && {
+          truncation: { id, source: 'pmc' as const, ...budgeted.truncation },
         }),
-      article,
-      omittedSections: budgeted.omittedSections,
-      ...(budgeted.truncation && {
-        truncation: {
-          id: articleDisplayId(article),
-          source: 'pmc' as const,
-          ...budgeted.truncation,
-        },
-      }),
-      ...(pastCap.length > 0 && {
-        sectionCap: { id: articleDisplayId(article), omittedSections: pastCap },
-      }),
+        ...(pastCap.length > 0 && { sectionCap: { id, omittedSections: pastCap } }),
+      },
     };
   } catch (error: unknown) {
     if (args.ctx.signal.aborted) throw error;
@@ -603,7 +520,10 @@ async function fetchEpmcArticle(
       source: hit.source,
       error: detail,
     });
-    return { kind: 'error', detail: bookId ? withBookshelfPage(detail, bookshelfUrl) : detail };
+    return {
+      kind: 'service-error',
+      detail: bookId ? withBookshelfPage(detail, bookshelfUrl) : detail,
+    };
   }
 }
 
@@ -863,27 +783,15 @@ export function tierFailureDetail(error: unknown, step?: string): string {
 }
 
 /**
- * Convert an EPMC stage outcome into the `triedTiers` entry stored on
- * `chainByInput`. `hit` is filtered before calling — the chain only records
- * failure outcomes since recovered ids never appear in `unavailable[]`.
+ * Convert what Europe PMC reported of a candidate it did not serve into the
+ * `triedTiers` entry stored on `chainByInput`.
  */
-export function epmcTierFromOutcome(
-  outcome: Exclude<EpmcCandidateOutcome, { kind: 'hit' }>,
-): z.infer<typeof TriedTierSchema> {
-  switch (outcome.kind) {
-    case 'miss':
-      return { tier: 'europepmc', outcome: 'miss' };
-    case 'no-fulltext':
-      return {
-        tier: 'europepmc',
-        outcome: 'no-fulltext',
-        ...(outcome.detail && { detail: outcome.detail }),
-      };
-    case 'no-body':
-      return { tier: 'europepmc', outcome: 'no-body', detail: outcome.detail };
-    case 'service-error':
-      return { tier: 'europepmc', outcome: 'service-error', detail: outcome.detail };
-  }
+export function epmcTierFromMiss(miss: EpmcMiss): z.infer<typeof TriedTierSchema> {
+  return {
+    tier: 'europepmc',
+    outcome: miss.kind,
+    ...(miss.kind !== 'miss' && { detail: miss.detail }),
+  };
 }
 
 /**

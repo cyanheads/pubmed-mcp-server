@@ -22,6 +22,16 @@ import {
   type ParsedPmcTableUnextractableReason,
   PMC_NOTICE_TYPES,
 } from '../types.js';
+import {
+  assetPointer,
+  fileNameOf,
+  filesOf,
+  INLINE_SUPPLEMENT_TAG,
+  isLoneMedia,
+  isSupplementFigure,
+  type SupplementFile,
+  supplementFiles,
+} from './pmc-asset-files.js';
 import { withoutRepeatedAssociatedData } from './pmc-associated-data.js';
 import { extractFrontStatements } from './pmc-front-statements.js';
 import {
@@ -46,6 +56,7 @@ import {
   textContent,
   textContentExcluding,
   textOf,
+  withoutNodes,
 } from './pmc-xml-helpers.js';
 import {
   headingSubjects,
@@ -619,8 +630,16 @@ function flushRun(flow: Flow): void {
  * between a formula — or any element — and the period after it is dropped:
  * `L<0.`, not `L<0 .`. A `<tex-math>` or `<math>` is opened and closed on the
  * run like any element, so that rule sees it. (#185, #197, #225)
+ *
+ * `parentTag` names the element `nodes` are the children of, where it is one a
+ * `<media>` can be the content of; {@link renderBlock} reads it. (#387)
  */
-function walkFlow(nodes: JatsNodeList, flow: Flow, blockTags: ReadonlySet<string>): void {
+function walkFlow(
+  nodes: JatsNodeList,
+  flow: Flow,
+  blockTags: ReadonlySet<string>,
+  parentTag?: string,
+): void {
   for (const node of nodes) {
     if (isTextNode(node)) {
       flow.run.text(textOf(node));
@@ -630,7 +649,7 @@ function walkFlow(nodes: JatsNodeList, flow: Flow, blockTags: ReadonlySet<string
     if (IDENTIFIER_TAGS.has(tag)) continue;
     if (tag === 'alternatives') {
       const chosen = selectAlternative(node);
-      if (chosen) walkFlow([chosen], flow, blockTags);
+      if (chosen) walkFlow([chosen], flow, blockTags, tag);
       continue;
     }
     if (tag === 'tex-math' || isMathTag(tag)) {
@@ -647,20 +666,24 @@ function walkFlow(nodes: JatsNodeList, flow: Flow, blockTags: ReadonlySet<string
     }
     if (blockTags.has(tag)) {
       flushRun(flow);
-      const block = renderBlock(node);
+      const block = renderBlock(node, parentTag);
       if (block.text) flow.out.push(block);
       continue;
     }
     flow.run.open(tag);
-    walkFlow(childrenOf(node), flow, blockTags);
+    walkFlow(childrenOf(node), flow, blockTags, tag);
     flow.run.close(tag);
   }
 }
 
 /** Ordered blocks contributed by one `<p>` — or any other flow container — with their list edges. */
-function flowParts(nodes: JatsNodeList, blockTags: ReadonlySet<string> = BLOCK_TAGS): FlowBlock[] {
+function flowParts(
+  nodes: JatsNodeList,
+  blockTags: ReadonlySet<string> = BLOCK_TAGS,
+  parentTag?: string,
+): FlowBlock[] {
   const flow: Flow = { out: [], run: new TextAssembler() };
-  walkFlow(nodes, flow, blockTags);
+  walkFlow(nodes, flow, blockTags, parentTag);
   flushRun(flow);
   return flow.out;
 }
@@ -701,19 +724,23 @@ function renderCaption(caption: JatsNode | undefined): string | undefined {
  * nothing, which is what keeps a `<sec>` that only wraps one from surviving as
  * an empty "References" heading. (#116, #130)
  *
+ * A `<media>` that links a supplementary file by itself is an asset too, and one that
+ * is the content of the element it sits in, `parentTag`, is not: that one keeps its
+ * label and caption in the text. (#387)
+ *
  * A `<list>`, `<def-list>` or `<array>`, and a delimited `<boxed-text>`, stand on
  * lines of their own at both edges; a container read through the default arm
  * takes the edges of its first and last blocks. (#202, #206, #210)
  */
-function renderBlock(node: JatsNode): FlowBlock {
-  switch (tagNameOf(node)) {
+function renderBlock(node: JatsNode, parentTag?: string): FlowBlock {
+  const tag = tagNameOf(node);
+  switch (tag) {
     case 'table-wrap':
     case 'ref-list':
       return flowBlock('');
     case 'fig':
-      return flowBlock(assetMarker(node, 'Figure'));
     case 'supplementary-material':
-      return flowBlock(assetMarker(node, 'Supplementary'));
+      return flowBlock(assetMarker(node));
     case 'list':
       return flowBlock(renderList(node, 0), true);
     case 'def-list':
@@ -729,7 +756,8 @@ function renderBlock(node: JatsNode): FlowBlock {
     case 'disp-formula':
       return flowBlock(renderDispFormula(node));
     default: {
-      const blocks = flowParts(childrenOf(node));
+      if (tag === 'media' && isLoneMedia(node, parentTag)) return flowBlock(assetMarker(node));
+      const blocks = flowParts(childrenOf(node), BLOCK_TAGS, tag);
       return {
         text: blocks.map((block) => block.text).join('\n\n'),
         ownLineFirst: blocks[0]?.ownLineFirst ?? false,
@@ -740,49 +768,8 @@ function renderBlock(node: JatsNode): FlowBlock {
 }
 
 /**
- * The `<graphic>`/`<media>` pointer an asset hangs its file on, and the element
- * a deposit may hang the label and caption on instead of on the asset itself.
- *
- * A direct child wins, a `<graphic>` before a `<media>`. Without one, the
- * pointer is read from the asset's `<alternatives>`, where publishers offer the
- * same figure in several file formats — the fallback `<table-wrap>` and
- * `<disp-formula>` already apply to their own `<alternatives>` children. (#142)
- */
-function assetPointer(node: JatsNode): JatsNode | undefined {
-  return (
-    findOne(node, 'graphic') ??
-    findOne(node, 'media') ??
-    alternativePointer(findOne(node, 'alternatives'))
-  );
-}
-
-/** Pointer elements an asset's `<alternatives>` can offer its file through. */
-const ASSET_POINTER_TAGS: ReadonlySet<string> = new Set(['graphic', 'media']);
-
-/**
- * The `<graphic>`/`<media>` an `<alternatives>` offers for display: one whose
- * `@specific-use` names the web (`web`, `web-version`, `web-only`), else the
- * first in document order. JATS4R marks the renderings of one figure `web` and
- * `print` exactly this way, and keying on that attribute needs no list of file
- * formats to rank, which would have to track every publisher's spelling of
- * them. Not {@link selectAlternative}: that picks the rendering whose *text*
- * stands for the element, and a pointer carries a file reference, not text.
- * (#142)
- */
-function alternativePointer(alternatives: JatsNode | undefined): JatsNode | undefined {
-  if (!alternatives) return;
-  const pointers = childrenOf(alternatives).filter((child) =>
-    ASSET_POINTER_TAGS.has(tagNameOf(child) ?? ''),
-  );
-  return (
-    pointers.find((pointer) => attrOf(pointer, 'specific-use')?.toLowerCase().includes('web')) ??
-    pointers[0]
-  );
-}
-
-/**
  * An asset's display label: its own `<label>`, else one the deposit hung on the
- * pointer. Shared by {@link assetMarker} and {@link parseAsset} so the marker
+ * pointer. Shared by {@link assetMarker} and the readers of each asset so the marker
  * left in the section text and the `label` reported in `assets[]` cannot
  * disagree — the tool layer removes the marker by rebuilding it from that label,
  * so a label resolved one way here and another way there strands the marker in
@@ -819,10 +806,17 @@ function withoutDelimiter(text: string): string {
  * The marker a lifted asset leaves at the position it occupied. Prose refers to
  * figures and supplements by label far more often than to tables, so removing
  * the anchor while leaving every `<xref>` pointing at it would cost more than
- * the ~18 characters the marker spends. (#130)
+ * the ~18 characters the marker spends. A supplementary item leaves one, however
+ * many files it holds. (#130)
  */
-function assetMarker(node: JatsNode, kind: 'Figure' | 'Supplementary'): string {
-  const label = assetLabel(node);
+function assetMarker(node: JatsNode): string {
+  const isFigure = tagNameOf(node) === 'fig' && !isSupplementFigure(node);
+  return markerText(isFigure ? 'figure' : 'supplementary-material', assetLabel(node));
+}
+
+/** The marker of an asset of this type and label, as the tool builds it again to remove it. */
+function markerText(assetType: ParsedPmcAssetType, label: string | undefined): string {
+  const kind = assetType === 'figure' ? 'Figure' : 'Supplementary';
   return label ? `[${kind}: ${label}]` : `[${kind}]`;
 }
 
@@ -1457,7 +1451,7 @@ function renderBlockWithoutTitle(node: JatsNode): string {
  *
  * A section also carries what it is about, by its deposited title or else by its
  * type (see {@link sectionSubjects}) — never by the title its element names, which
- * says nothing of the content. A label is no title: the `sections` filter never
+ * says nothing of the content, but for an `<ack>`. A label is no title: the `sections` filter never
  * reads one, and ACS labels a note with its footnote symbol (`#`), so the type is
  * all that finds it. An `<app-group>` carries what its title names, and never a
  * type. (#374, #379)
@@ -1604,7 +1598,12 @@ function collectSectioned<T>(
   placement: SectionPlacement,
   nodes: SectionNodes,
   out: T[],
-  take: (child: JatsNode, tag: string, placement: SectionPlacement) => T[],
+  take: (
+    child: JatsNode,
+    tag: string,
+    placement: SectionPlacement,
+    parentTag: string | undefined,
+  ) => T[],
   inBox = false,
   inBack = false,
 ): void {
@@ -1613,7 +1612,7 @@ function collectSectioned<T>(
   for (const child of childrenOf(node)) {
     const tag = tagNameOf(child);
     if (!tag) continue;
-    out.push(...take(child, tag, placement));
+    out.push(...take(child, tag, placement, parentTag));
     const inFront = parentTag === 'front' && isPublisherFrontSection(child);
     const own = inBox
       ? undefined
@@ -1826,10 +1825,25 @@ function extractTableRows(table: JatsNode): { headerRowCount: number; rows: stri
 
 // ─── Assets ─────────────────────────────────────────────────────────────────
 
+/** One asset the walk found, before the links to one file are brought together. */
+interface FoundAsset {
+  asset: ParsedPmcAsset;
+  /** A `<fig>` or `<supplementary-material>`, which describes its file where other elements only link one. */
+  isItem: boolean;
+  /** The marker it leaves in the text; absent for a link that reads in its sentence. */
+  marker?: string;
+}
+
 /**
- * Extract every `<fig>` and `<supplementary-material>` under `root` in document
+ * Extract every figure and supplementary file under `root` in document
  * order — pass the `<article>` node. One inside another follows it: over 50 eLife
  * articles, 406 of 793 figures sat in another figure.
+ *
+ * A `<fig>` is one figure, or the wrapper of a supplementary file (see
+ * {@link isSupplementFigure}). A `<supplementary-material>` is one entry per file it
+ * holds, and one without any is still an entry. A `<media>` or an
+ * `<inline-supplementary-material>` that links a file outside both is one too, and a
+ * file linked from several places comes back once (see {@link oneEntryPerFile}). (#387)
  *
  * Whole-article, for the reason the table walk is: 17% of figures and 23% of
  * supplementary material sit outside `<body>` entirely — `<floats-group>`
@@ -1845,84 +1859,296 @@ export function extractPmcAssets(
   nodes: SectionNodes = new Map(),
 ): ParsedPmcAsset[] {
   if (!root) return [];
-  const assets: ParsedPmcAsset[] = [];
-  collectSectioned(root, {}, nodes, assets, (child, tag, placement) => {
-    const assetType = ASSET_TAG_TYPES[tag];
-    return assetType ? [parseAsset(child, assetType, placement)] : [];
+  const found: FoundAsset[] = [];
+  /** The elements that are a file of the item around them, whose entry has it. */
+  const held = new Set<JatsNode>();
+  collectSectioned(root, {}, nodes, found, (child, tag, placement, parentTag) => {
+    if (held.has(child)) return [];
+    switch (tag) {
+      case 'fig':
+        return isSupplementFigure(child)
+          ? [readLoneFile(child, placement)]
+          : [{ asset: readFigure(child, placement), isItem: true, marker: assetMarker(child) }];
+      case 'supplementary-material': {
+        const files = supplementFiles(child);
+        for (const { pointer, wrapper } of files) held.add(pointer).add(wrapper);
+        const marker = assetMarker(child);
+        return readSupplement(child, files, placement).map((asset) => ({
+          asset,
+          isItem: true,
+          marker,
+        }));
+      }
+      case 'media':
+        return isLoneMedia(child, parentTag) ? [readLoneFile(child, placement)] : [];
+      case INLINE_SUPPLEMENT_TAG:
+        return readInlineLink(child, placement);
+      default:
+        return [];
+    }
   });
-  return assets;
+  return oneEntryPerFile(found);
 }
 
-/** Tags lifted into `assets[]`, mapped to the type they are reported as. */
-const ASSET_TAG_TYPES: Readonly<Record<string, ParsedPmcAssetType>> = {
-  fig: 'figure',
-  'supplementary-material': 'supplementary-material',
-};
-
-function parseAsset(
-  node: JatsNode,
-  assetType: ParsedPmcAssetType,
-  placement: SectionPlacement,
-): ParsedPmcAsset {
-  const id = attrOf(node, 'id');
-  // Both `fig` and `supplementary-material` carry the pointer on a child
-  // element — a `<graphic>` for images, a `<media>` for everything else — or on
-  // one of the renderings their `<alternatives>` offers.
-  const pointer = assetPointer(node);
-  const href = pointer ? attrOf(pointer, 'xlink:href') : undefined;
+/** One `<fig>`, with the file its pointer names and the text its deposit describes it by. */
+function readFigure(fig: JatsNode, placement: SectionPlacement): ParsedPmcAsset {
+  const id = attrOf(fig, 'id');
+  const pointer = assetPointer(fig);
+  const href = fileNameOf(pointer);
   // `label?, caption?` are in the JATS content model of `<media>` and
   // `<graphic>` as well as of the asset element, and a common deposit style
   // hangs them there instead — 19 of 84 supplementary items in a 68-record draw
   // carry their caption on the `<media>` and nothing on the element itself.
   // Reading direct children alone returns a pointer with no text at all. The
   // asset's own label and caption win where it deposits them. (#130)
-  const label = assetLabel(node);
+  const label = assetLabel(fig);
   const deposited =
-    renderCaption(findOne(node, 'caption')) ?? renderCaption(findOne(pointer, 'caption'));
-  const isFigure = assetType === 'figure';
-  const beside = isFigure || !deposited ? textBesideCaption(node, assetType) : '';
-  const caption = [deposited, beside].filter(Boolean).join(' ');
+    renderCaption(findOne(fig, 'caption')) ?? renderCaption(findOne(pointer, 'caption'));
+  const notes = textBesideCaption(
+    childrenOf(fig).filter((child) => FIGURE_NOTE_TAGS.has(tagNameOf(child) ?? '')),
+  );
+  const caption = joinText(deposited, notes);
 
   return {
-    assetType,
+    assetType: 'figure',
     ...(id && { id }),
     ...(label && { label }),
     ...(caption && { caption }),
-    ...(isFigure && figureDescriptions(node, pointer, [label, deposited ?? caption])),
+    ...figureDescriptions(fig, pointer, [label, deposited ?? caption]),
     ...placement,
     ...(href && { href }),
   };
 }
 
 /**
- * Direct children that carry an asset's caption text outside its `<caption>`.
+ * One `<supplementary-material>` as an entry per file in `files`, or one entry when it
+ * holds none. Each repeats the item's id, label, and section, as the parts of a split
+ * table do.
  *
- * A figure's are its notes — sources, abbreviation keys, footnotes — deposited
- * as `<attrib>` (PMC13816120), as `<statement>` (PMC4715392), or by ACS as a
- * `<p>` around an `<fn>` (PMC13884711); they end the caption, or are the only
- * one the figure has. A supplementary item's `<p>` describes the file when
- * nothing else does (PMC13815748); beside a caption it is publisher boilerplate
- * repeating it (PMC13815254), so {@link parseAsset} reads it only without one.
- * (#372)
+ * With one file, the caption is the item's own, else the one on its pointer, else the
+ * item's `<p>`s: a `<p>` describes the file when nothing else does (PMC13815748), and
+ * beside a caption it is publisher boilerplate repeating it (PMC13815254). (#130, #372)
+ *
+ * With several, what the item says of them all is followed by what it says of this one:
+ * the statement that links it, or the words of the link where a statement links more than
+ * one, then the pointer's own label and caption. ERS lists a paper's disclosures as ten
+ * paragraphs of one item, a name and a link in each (PMC9488585). (#387)
  */
-const BESIDE_CAPTION_TAGS: Readonly<Record<ParsedPmcAssetType, ReadonlySet<string>>> = {
-  figure: new Set(['attrib', 'p', 'statement']),
-  'supplementary-material': new Set(['p']),
-};
+function readSupplement(
+  item: JatsNode,
+  files: readonly SupplementFile[],
+  placement: SectionPlacement,
+): ParsedPmcAsset[] {
+  const id = attrOf(item, 'id');
+  const itemLabel = floatLabel(findOne(item, 'label'));
+  // The words of a link are part of the statement around it. Any other element that is
+  // one of the files is left out, so none reads as a marker or as text of the item.
+  const fileElements = new Set(
+    files.map(({ wrapper }) => wrapper).filter((node) => tagNameOf(node) !== INLINE_SUPPLEMENT_TAG),
+  );
+  const withoutFiles = (statements: JatsNodeList) =>
+    statements
+      .filter((node) => !fileElements.has(node))
+      .map((node) => withoutNodes(node, fileElements));
+  const statements = childrenOf(findOne(item, 'caption') ?? {});
+  const paragraphs = findAll(item, 'p');
+  const inCaption = (nodes: JatsNodeList) =>
+    flowBlocks(withoutFiles(nodes), STATEMENT_BLOCK_TAGS).join(' ');
+  const inParagraphs = (nodes: JatsNodeList) => textBesideCaption(withoutFiles(nodes));
+
+  const itemCaption = inCaption(statements);
+  const entry = (pointer: JatsNode | undefined, caption: string): ParsedPmcAsset => {
+    const label = itemLabel ?? floatLabel(findOne(pointer, 'label'));
+    const href = fileNameOf(pointer) ?? fileNameOf(item);
+    return {
+      assetType: 'supplementary-material',
+      ...(id && { id }),
+      ...(label && { label }),
+      ...(caption && { caption }),
+      ...placement,
+      ...(href && { href }),
+    };
+  };
+
+  if (files.length <= 1) {
+    const pointer = assetPointer(item);
+    const pointerCaption = renderCaption(findOne(pointer, 'caption'));
+    return [entry(pointer, itemCaption || (pointerCaption ?? inParagraphs(paragraphs)))];
+  }
+
+  const filesHeld = Map.groupBy(files, ({ holder }) => holder);
+  const isShared = (node: JatsNode) => !filesHeld.has(node);
+  const sharedCaption = inCaption(statements.filter(isShared));
+  const sharedParagraphs = itemCaption ? '' : inParagraphs(paragraphs.filter(isShared));
+  const captionStatements = new Set(statements);
+  /** What each holder says, read once however many files it links. */
+  const said = new Map(
+    [...filesHeld.keys()].map((holder) => [
+      holder,
+      captionStatements.has(holder)
+        ? inCaption([holder])
+        : tagNameOf(holder) === 'p'
+          ? inParagraphs([holder])
+          : '',
+    ]),
+  );
+  return files.map(({ holder, pointer }) => {
+    const pointerCaption = renderCaption(findOne(pointer, 'caption'));
+    const linksOthers = (filesHeld.get(holder)?.length ?? 0) > 1;
+    const words = tagNameOf(pointer) === INLINE_SUPPLEMENT_TAG ? textContent(pointer) : '';
+    return entry(
+      pointer,
+      joinText(
+        sharedCaption || (pointerCaption ? '' : sharedParagraphs),
+        (linksOthers && words) || said.get(holder),
+        itemLabel && floatLabel(findOne(pointer, 'label')),
+        pointerCaption,
+      ),
+    );
+  });
+}
 
 /**
- * The text of an asset's {@link BESIDE_CAPTION_TAGS} children in source order,
+ * An element that links one supplementary file with no `<supplementary-material>` around
+ * it, a `<media>` or a `<fig>` that only wraps one, by the id, label, and caption it
+ * carries itself. (#387)
+ */
+function readLoneFile(node: JatsNode, placement: SectionPlacement): FoundAsset {
+  const id = attrOf(node, 'id');
+  const label = assetLabel(node);
+  const caption = renderCaption(findOne(node, 'caption'));
+  const href = fileNameOf(node) ?? fileNameOf(assetPointer(node));
+  return {
+    asset: {
+      assetType: 'supplementary-material',
+      ...(id && { id }),
+      ...(label && { label }),
+      ...(caption && { caption }),
+      ...placement,
+      ...(href && { href }),
+    },
+    isItem: false,
+    marker: assetMarker(node),
+  };
+}
+
+/**
+ * A supplementary file linked from a sentence, labelled by the words of the link, which
+ * stay in the sentence and leave no marker. Nothing for a link that names no file. (#387)
+ */
+function readInlineLink(link: JatsNode, placement: SectionPlacement): FoundAsset[] {
+  const href = fileNameOf(link);
+  if (!href) return [];
+  const id = attrOf(link, 'id');
+  const label = floatLabel(link);
+  return [
+    {
+      asset: {
+        assetType: 'supplementary-material',
+        ...(id && { id }),
+        ...(label && { label }),
+        ...placement,
+        href,
+      },
+      isItem: false,
+    },
+  ];
+}
+
+/** How much an asset's label and caption say, in characters. */
+const describedBy = ({ asset }: FoundAsset): number =>
+  (asset.label?.length ?? 0) + (asset.caption?.length ?? 0);
+
+/**
+ * `found` with each supplementary file once. A paper's text links a file its
+ * supplementary list holds (PMC13178631), and some journals deposit one file as two
+ * items (PMC12282423).
+ *
+ * The entry kept is the item that describes the file, or the first link when none does.
+ * Of two items it is the one that says more, and two that name different things in one
+ * file both stay (see {@link isSameItem}). An item with no label or caption takes those of a
+ * link, and of several links the longest words are kept. Every section that links the file is
+ * one the `sections` filter finds it by, and every marker left for it is kept to be removed
+ * with it. A figure is never merged with an item, only with links to its file. (#387)
+ */
+function oneEntryPerFile(found: readonly FoundAsset[]): ParsedPmcAsset[] {
+  const byFile = new Map<string, { kept: FoundAsset; others: FoundAsset[] }>();
+  const merged = new Set<FoundAsset>();
+  for (const next of found) {
+    const { href } = next.asset;
+    if (!href) continue;
+    const file = byFile.get(href);
+    if (!file) {
+      byFile.set(href, { kept: next, others: [] });
+      continue;
+    }
+    const { kept, others } = file;
+    if (kept.isItem && next.isItem && !isSameItem(kept.asset, next.asset)) continue;
+    const nextWins = next.isItem && (!kept.isItem || describedBy(next) > describedBy(kept));
+    if (nextWins) file.kept = next;
+    const dropped = nextWins ? kept : next;
+    others.push(dropped);
+    merged.add(dropped);
+  }
+  for (const { kept, others } of byFile.values()) if (others.length > 0) absorbLinks(kept, others);
+  return found.filter((entry) => !merged.has(entry)).map(({ asset }) => asset);
+}
+
+/**
+ * True for two supplementary items that describe one file, false for two that name
+ * different things in it: by different labels, or by different captions and no label.
+ */
+function isSameItem(a: ParsedPmcAsset, b: ParsedPmcAsset): boolean {
+  if (a.assetType === 'figure' || b.assetType === 'figure') return false;
+  if (a.label || b.label) return !a.label || !b.label || a.label === b.label;
+  return !a.caption || !b.caption || a.caption === b.caption;
+}
+
+/** Give `kept` what `others`, the other links to its file, add (see {@link oneEntryPerFile}). */
+function absorbLinks(kept: FoundAsset, others: readonly FoundAsset[]): void {
+  const { asset } = kept;
+  const fullest = others.reduce((most, other) =>
+    describedBy(other) > describedBy(most) ? other : most,
+  );
+  const says = describedBy(kept);
+  if (says === 0 || (!kept.isItem && describedBy(fullest) > says)) {
+    const { caption, label } = fullest.asset;
+    delete asset.caption;
+    delete asset.label;
+    Object.assign(asset, label && { label }, caption && { caption });
+  }
+  const links = [kept, ...others];
+  const enclosing = new Set(links.flatMap((link) => link.asset.enclosing ?? []));
+  if (enclosing.size > 0) asset.enclosing = [...enclosing];
+  const markers = new Set(links.flatMap((link) => link.marker ?? []));
+  markers.delete(markerText(asset.assetType, asset.label));
+  if (markers.size > 0) asset.otherMarkers = [...markers];
+}
+
+/** The parts that say something, one space between them. */
+const joinText = (...parts: readonly (string | undefined)[]): string =>
+  parts.filter(Boolean).join(' ');
+
+/**
+ * Direct children of a `<fig>` that carry caption text outside its `<caption>`: its
+ * notes — sources, abbreviation keys, footnotes — deposited as `<attrib>`
+ * (PMC13816120), as `<statement>` (PMC4715392), or by ACS as a `<p>` around an `<fn>`
+ * (PMC13884711). They end the caption, or are the only one the figure has. (#372)
+ */
+const FIGURE_NOTE_TAGS: ReadonlySet<string> = new Set(['attrib', 'p', 'statement']);
+
+/** Elements inside an asset's paragraphs that have an entry of their own, and so their text. */
+const BESIDE_EXCLUDED_TAGS: ReadonlySet<string> = new Set([...LIFTED_BLOCK_TAGS, 'media']);
+
+/**
+ * The text of the children an asset carries beside its `<caption>`, in source order,
  * space-joined. A lifted block inside one is left out, marker included: eLife
  * nests a figure's supplements in its `<p>`s (PMC13249424), and some deposits
  * wrap several supplementary files the same way (PMC12699793), where a marker
  * would read as a caption nobody wrote. (#372)
  */
-function textBesideCaption(node: JatsNode, assetType: ParsedPmcAssetType): string {
-  const tags = BESIDE_CAPTION_TAGS[assetType];
-  return textContentExcluding(
-    childrenOf(node).filter((child) => tags.has(tagNameOf(child) ?? '')),
-    LIFTED_BLOCK_TAGS,
-  );
+function textBesideCaption(children: JatsNodeList): string {
+  return textContentExcluding(children, BESIDE_EXCLUDED_TAGS);
 }
 
 /**
@@ -2458,7 +2684,7 @@ export function extractReferences(root: JatsNode | undefined): ParsedPmcReferenc
 export function parsePmcArticle(articleNode: JatsNode): ParsedPmcArticle {
   const article = withoutRepeatedAssociatedData(articleNode, {
     citation: referenceCitation,
-    pointer: assetPointer,
+    files: filesOf,
   });
   const front = findOne(article, 'front');
   const articleMeta = findOne(front, 'article-meta');

@@ -38,12 +38,20 @@ const ASSET_TYPE_NAMES: Record<ParsedPmcAsset['assetType'], string> = {
   'supplementary-material': 'Supplementary material',
 };
 
-/** How an asset is named in a notice: its label, else its id, else its position. */
-export function assetDisplayName(
-  asset: NamedAsset & { id?: string | undefined },
-  index: number,
-): string {
-  return assetLabelName(asset) ?? asset.id ?? `asset ${index + 1}`;
+/**
+ * How each asset of an article is named in a notice: its label, else its id, else its
+ * position. Assets that would share a name have their file added: the ten files of one
+ * item share its id, and BMJ labels every supplement `Supplementary data`. (#387)
+ */
+export function assetDisplayNames(
+  assets: readonly (NamedAsset & { href?: string | undefined; id?: string | undefined })[],
+): string[] {
+  const names = assets.map((asset, i) => assetLabelName(asset) ?? asset.id ?? `asset ${i + 1}`);
+  const uses = Map.groupBy(names, (name) => name);
+  return names.map((name, i) => {
+    const href = assets[i]?.href;
+    return href && (uses.get(name)?.length ?? 0) > 1 ? `${name} (${href})` : name;
+  });
 }
 
 /**
