@@ -1301,9 +1301,9 @@ export interface ParsedPmcSection {
   /**
    * What the section is about, as the names of `sectionSubjects`: what its
    * deposited title names, else what its type attributes, or those of a footnote
-   * directly in it, declare, or being an `<ack>` does. Absent when none names a
-   * subject. For the `sections` filter to read, and never returned to a caller.
-   * (#374, #379, #399)
+   * directly in it, declare, or being an `<ack>` does; and funding, for
+   * acknowledgments whose text states it. Absent when none names a subject. For the
+   * `sections` filter to read, and never returned to a caller. (#374, #379, #399)
    */
   subjects?: string[];
   subsections?: ParsedPmcSection[];

@@ -704,6 +704,58 @@ describe('an <ack> (#399)', () => {
     for (const term of ['ack', 'acknowledgments', 'acknowledgements'])
       expect(about(moved, undefined, term), term).toBe(true);
   });
+
+  it('is on funding too when one of its paragraphs says who funded the work', () => {
+    // PMC12949228 opens its acknowledgments with the first of these.
+    for (const text of [
+      'This work was supported and funded by GSK. We thank the study participants.',
+      'We thank the staff. A.B. was supported by the Wellcome Trust.',
+      'We gratefully acknowledge the financial support of the Smith Foundation.',
+      'This research received no external funding.',
+    ])
+      for (const [node, title] of [
+        [ack(THANKS, p(text)), 'Acknowledgements'],
+        [ack(p(text)), undefined],
+        [element('sec', { 'sec-type': 'ack' }, [p(text)]), undefined],
+        [element('sec', {}, [p(text)]), 'Acknowledgments'],
+        [element('sec', {}, [p(text)]), 'Danksagung'],
+      ] as const)
+        for (const term of ['funding', 'sources of funding', 'acknowledg', 'acknowledgements'])
+          expect(about(node, title, term), `${title}, ${term}: ${text}`).toBe(true);
+  });
+
+  it('is not on funding when it names no funder', () => {
+    for (const text of [
+      'We thank the patients and their families for their support.',
+      'We thank J. Smith for technical assistance and helpful discussions.',
+      'We thank the members of the trial steering committee, who supported this work throughout.',
+      'None.',
+    ])
+      for (const title of ['Acknowledgements', undefined]) {
+        expect(about(ack(p(text)), title, 'funding'), text).toBe(false);
+        expect(about(ack(p(text)), title, 'acknowledgments'), text).toBe(true);
+      }
+  });
+
+  it('leaves funding to the section inside it that states it', () => {
+    const grant = p('This work was supported by the Swiss National Science Foundation.');
+    const inside = [
+      element('sec', {}, [{ title: [{ '#text': 'Funding' }] }, grant]),
+      element('sec', {}, [{ title: [{ '#text': 'Conflict of interest' }] }, p('None.')]),
+    ];
+    const subjects = sectionSubjects(ack(...inside), 'Acknowledgements') ?? [];
+    expect(matchedSubjects(subjects, ['funding'])).toEqual([]);
+    // With no text of its own it is still acknowledgments, not a set of statements.
+    const nested = ['Funding', 'Conflict of interest'].map((title) => headingSubjects(title));
+    expect(subjectsAround(subjects, nested, true)).toBe(subjects);
+  });
+
+  it('gives funding to no other section whose text states it', () => {
+    const grant = p('This work was supported by the Swiss National Science Foundation.');
+    expect(about(element('sec', {}, [grant]), 'Methods', 'funding')).toBe(false);
+    expect(about(ack(grant), 'Author contributions', 'funding')).toBe(false);
+    expect(sectionSubjects(element('notes', {}, [grant]), 'Notes')).toBeUndefined();
+  });
 });
 
 describe('a section that only gathers statements (#379)', () => {
@@ -806,6 +858,20 @@ describe('subjectKey and matchedSubjects — linear time', () => {
     (_label, build) =>
       scalesLinearly(build, (text) =>
         sectionSubjects(element('ack', {}, [{ p: [{ '#text': text }] }]), 'Notes'),
+      ),
+    0,
+  );
+
+  it.each<[string, (n: number) => string]>([
+    ...INPUTS,
+    ['the words before a funder repeated', (n) => fill('. This work was supported ', n)],
+    ['a denial of funding repeated', (n) => fill('. We received no external ', n)],
+    ['thanks repeated', (n) => fill('. We gratefully thank all the staff ', n)],
+  ])(
+    'reads acknowledgments for a funder in linear time from 5k to 320k characters: %s',
+    (_label, build) =>
+      scalesLinearly(build, (text) =>
+        sectionSubjects(element('ack', {}, [{ p: [{ '#text': text }] }]), undefined),
       ),
     0,
   );

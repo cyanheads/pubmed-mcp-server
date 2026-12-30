@@ -671,13 +671,21 @@ describe('a statement the article also prints (#380)', () => {
     const titlesWith = (text: string) =>
       backOf({
         meta: funding(text),
-        back: sec('Acknowledgments', `We thank the staff. ${text}`),
+        back: sec('Notes', `Accepted May 1. ${text}`),
       }).map(([title]) => title);
-    expect(titlesWith('No funding was received.')).toEqual([
-      'Acknowledgments',
-      'Funding Statement',
-    ]);
-    expect(titlesWith('There was no external funding.')).toEqual(['Acknowledgments']);
+    expect(titlesWith('No funding was received.')).toEqual(['Notes', 'Funding Statement']);
+    expect(titlesWith('There was no external funding.')).toEqual(['Notes']);
+  });
+
+  it('counts a short one as printed in acknowledgments that say who funded the work', () => {
+    const text = 'No funding was received.';
+    const { backSections = [] } = parse({
+      meta: funding(text),
+      back: sec('Acknowledgments', `We thank the staff. ${text}`),
+    });
+    expect(backSections.map((s) => s.title)).toEqual(['Acknowledgments']);
+    expect(isFoundBy(backSections[0], 'funding')).toBe(true);
+    expect(isFoundBy(backSections[0], 'acknowledgments')).toBe(true);
   });
 
   it('compares whole words, in one section’s own text', () => {

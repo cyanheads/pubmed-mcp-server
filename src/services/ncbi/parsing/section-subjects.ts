@@ -9,6 +9,7 @@
  */
 
 import { attrOf, findAll, type JatsNode, tagNameOf, textContent } from './pmc-xml-helpers.js';
+import { statesFunding } from './statement-wording.js';
 
 /** One subject: the names its section goes by, and the headings and type values that carry it. */
 interface SectionSubject {
@@ -508,6 +509,10 @@ function isAcknowledgments(node: JatsNode, title: string | undefined): boolean {
  * something else, as publishers put their funding or data statement in an `<ack>`.
  * (#379, #399)
  *
+ * Acknowledgments are on funding too when a paragraph directly in them says who funded
+ * the work, or that nobody did: many articles print it nowhere else (PMC12949228). A
+ * section inside them that says so has subjects of its own.
+ *
  * `inBodySection` is set for a section nested in a body section that is not
  * {@link headsEndMatter end matter}. There a heading this file does not list
  * outranks any type it does: PMC types by the words of a heading, so `Relational
@@ -520,6 +525,19 @@ export function sectionSubjects(
   node: JatsNode,
   title: string | undefined,
   inBodySection = false,
+): string[] | undefined {
+  const subjects = namedSubjects(node, title, inBodySection);
+  if (!subjects?.some((name) => ACKNOWLEDGMENTS.includes(name))) return subjects;
+  return findAll(node, 'p').some((p) => statesFunding(textContent(p)))
+    ? [...new Set([...subjects, ...namesOfType('funding')])]
+    : subjects;
+}
+
+/** What {@link sectionSubjects} reads from the heading of a section, else from its element. */
+function namedSubjects(
+  node: JatsNode,
+  title: string | undefined,
+  inBodySection: boolean,
 ): string[] | undefined {
   const headed = title ? headingSubjects(title, inBodySection) : undefined;
   if (headed) return headed;

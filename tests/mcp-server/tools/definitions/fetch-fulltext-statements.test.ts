@@ -40,6 +40,7 @@ const THANKS_AND_GRANT =
   'We thank Marc Schönwiesner for his support. This work was supported by Grant PO 548/18-1 by the Deutsche Forschungsgemeinschaft to S.P.';
 const THANKS = 'The authors thank the participants of the Swiss cohort.';
 const GRANT = 'The cohort is funded by the Swiss MS Society.';
+const FUNDED_THANKS = `This work was supported and funded by GSK. ${THANKS}`;
 
 const ARTICLES: Record<string, string> = {
   // eNeuro types the sentence `other` and heads it with nothing.
@@ -66,6 +67,9 @@ const ARTICLES: Record<string, string> = {
     back: sec('Acknowledgements and funding', `${THANKS} ${GRANT}`),
   }),
   '6332149': article('PMC6332149', { back: sec('Funding', GRANT) }),
+  '12949228': article('PMC12949228', {
+    back: `<ack><title>Acknowledgements</title><p>${FUNDED_THANKS}</p></ack>`,
+  }),
 };
 
 let fetchSpy: ReturnType<typeof vi.spyOn>;
@@ -156,6 +160,22 @@ describe('acknowledgments under any usual heading (#399)', () => {
     expect(await titled('PMC10827899')).toEqual(['Funding']);
     expect(await titled('PMC12936911')).toEqual(['Acknowledgements and funding']);
     expect(await titled('PMC13649639')).toEqual(['Acknowledgments and Funding']);
+    const { notice, sections } = await fetchArticle('PMC10506534', ['funding']);
+    expect(sections).toEqual([]);
+    expect(notice).toContain(
+      'matched the requested section filter (funding) for article PMC10506534',
+    );
+  });
+
+  it('are what `funding` asks for when they say who funded the work', async () => {
+    const acknowledgements = { title: 'Acknowledgements', text: FUNDED_THANKS };
+    const both = await fetchArticle('PMC12949228', ['Results', 'funding']);
+    expect(both.sections).toEqual([{ title: 'Results', text: RESULTS }, acknowledgements]);
+    expect(both.text).toContain(`#### Acknowledgements\n${FUNDED_THANKS}`);
+    expect(both.notice).toBeUndefined();
+
+    const byTitle = await fetchArticle('PMC12949228', ['acknowledg']);
+    expect(byTitle.sections).toEqual([acknowledgements]);
   });
 
   it('are found beside the other terms of the call, each once, in document order', async () => {
