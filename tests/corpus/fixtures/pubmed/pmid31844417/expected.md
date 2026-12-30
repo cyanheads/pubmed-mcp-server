@@ -114,6 +114,7 @@ Li, Haixia, et al. "MicroRNA-582-3p negatively regulates cell proliferation and 
   doi      = {10.1186/s11658-019-0184-7},
   pmid     = {31844417},
   pmcid    = {PMC6894134},
+  note     = {Retraction in: Cell Mol Biol Lett. 2025 Apr 18;30(1):51. doi: 10.1186/s11658-025-00729-3.},
   keywords = {{Acute myeloid leukemia}, {CCNB2}, {Cell cycle}, {miR-582–3p}, {Adolescent}, {Adult}, {Aged}, {Case-Control Studies}, {Cell Line, Tumor}, {Cell Proliferation}, {Computational Biology}, {Cyclin B2}, {Female}, {G2 Phase Cell Cycle Checkpoints}, {Gene Expression Regulation, Leukemic}, {Genes, Reporter}, {Humans}, {K562 Cells}, {Leukemia, Myelogenous, Chronic, BCR-ABL Positive}, {Leukemia, Myeloid, Acute}, {Luciferases}, {Male}, {MicroRNAs}, {Middle Aged}, {RNA, Small Interfering}, {Signal Transduction}, {THP-1 Cells}}
 }
 ```
@@ -138,6 +139,7 @@ DO  - 10.1186/s11658-019-0184-7
 AN  - 31844417
 UR  - https://pubmed.ncbi.nlm.nih.gov/31844417/
 UR  - https://pmc.ncbi.nlm.nih.gov/articles/PMC6894134/
+N1  - Retraction in: Cell Mol Biol Lett. 2025 Apr 18;30(1):51. doi: 10.1186/s11658-025-00729-3.
 KW  - Acute myeloid leukemia
 KW  - CCNB2
 KW  - Cell cycle

@@ -36,7 +36,7 @@ const CITATION_STYLE_ERROR = `Invalid option: expected one of ${CitationStyleEnu
 
 export const formatCitationsTool = tool('pubmed_format_citations', {
   description:
-    'Get formatted citations for PubMed articles in one or more formats (apa, mla, bibtex, ris, vancouver). Pass a single format as a string or multiple as an array. Retractions, errata, and expressions of concern NCBI links to an article come back in `notices`; Vancouver and APA also cite a retraction in the reference itself.',
+    'Get formatted citations for PubMed articles in one or more formats (apa, mla, bibtex, ris, vancouver). Pass a single format as a string or multiple as an array. Retractions, errata, and expressions of concern NCBI links to an article come back in `notices`; every format but MLA also names a retraction in the citation itself.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   _meta: conceptMeta([SCHEMA_CREATIVE_WORK, EDAM_DATA_FORMATTING]),
   sourceUrl:
@@ -98,7 +98,7 @@ export const formatCitationsTool = tool('pubmed_format_citations', {
               .array(NoticeLinkSchema)
               .optional()
               .describe(
-                "Retraction, erratum, and expression-of-concern notices NCBI links to this article, in NCBI's order. Vancouver notes each `RetractionIn` and `ErratumIn` after the reference and APA each `RetractionIn`; the other types, and MLA, BibTeX, and RIS, carry none, so check this before citing. Absent when NCBI links none.",
+                "Retraction, erratum, and expression-of-concern notices NCBI links to this article, in NCBI's order. Vancouver notes each `RetractionIn` and `ErratumIn` after the reference; APA notes each `RetractionIn` there, BibTeX in its `note` field, and RIS on an `N1` line. No format names the other types, and MLA names none, so check this before citing. Absent when NCBI links none.",
               ),
           })
           .describe('Citations for a single article'),

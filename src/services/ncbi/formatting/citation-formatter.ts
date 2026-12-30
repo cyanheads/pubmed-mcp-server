@@ -50,6 +50,18 @@ export function citationNotices(article: ParsedArticle): CitationNotice[] {
   return (article.commentsCorrections ?? []).filter(isCitationNotice);
 }
 
+/** The `RefSource` of each retraction notice NCBI links to the article, in its order. */
+function retractionSources(article: ParsedArticle): string[] {
+  return citationNotices(article)
+    .filter((notice) => notice.refType === 'RetractionIn')
+    .map((notice) => notice.refSource);
+}
+
+/** The note a reference manager keeps for each retraction, in Vancouver's words. */
+function retractionNotes(article: ParsedArticle): string[] {
+  return retractionSources(article).map((source) => `Retraction in: ${source}`);
+}
+
 /** A Bookshelf record — a chapter or a whole book — with its book metadata. */
 type BookRecord = ParsedArticle & { book: ParsedBookInfo };
 
@@ -998,9 +1010,7 @@ export function formatApa(article: ParsedArticle): string {
   // APA 7 notes a retraction after the DOI. Its own form names the notice's
   // year, full journal title, and location, which `RefSource` does not carry
   // apart; NCBI's exporter fills the parenthetical with `RefSource` instead.
-  const retractions = citationNotices(article)
-    .filter((notice) => notice.refType === 'RetractionIn')
-    .map((notice) => stripTrailingPeriod(notice.refSource));
+  const retractions = retractionSources(article).map(stripTrailingPeriod);
   if (retractions.length > 0) {
     parts.push(`(Retraction published ${retractions.join('; ')})`);
   }
@@ -1152,7 +1162,9 @@ export function formatMla(article: ParsedArticle): string {
  * }
  * ```
  * A record ahead of print (`publicationStatus` `aheadofprint`) with no volume, or
- * volume `0`, omits `volume`, `number`, `pages`, and `eid` (no `note` field).
+ * volume `0`, omits `volume`, `number`, `pages`, and `eid`, and no field says so. A
+ * retracted article carries `note = {Retraction in: <RefSource>}`, one field however
+ * many notices NCBI links, each closed by a period.
  */
 export function formatBibtex(article: ParsedArticle): string {
   const key = `pmid${article.pmid}`;
@@ -1256,6 +1268,10 @@ export function formatBibtex(article: ParsedArticle): string {
     if (url) fields.push(['url', url]);
   }
 
+  // Retractions — one `note`, as BibTeX reads only the first of a repeated field
+  const note = retractionNotes(article).map(terminate).join(' ');
+  if (note) fields.push(['note', escapeBibtex(note)]);
+
   // Keywords — article keywords merged with MeSH descriptor names. Brace-wrap
   // each term so MeSH descriptors that carry internal commas in their inverted
   // form (e.g. "Databases, Protein") stay a single keyword — biblatex's
@@ -1297,7 +1313,8 @@ function formatNameRis(person: ParsedArticleAuthor): string {
  * Each tag is 2 characters, followed by two spaces, a dash, two spaces, then the value.
  * Record ends with `ER  - ` (trailing spaces per spec).
  * A record ahead of print (`publicationStatus` `aheadofprint`) with no volume, or
- * volume `0`, omits `VL`, `IS`, `SP`, `EP`, and `C7` (no `N1` field).
+ * volume `0`, omits `VL`, `IS`, `SP`, `EP`, and `C7`, and no tag says so. A retracted
+ * article carries one `N1  - Retraction in: <RefSource>` line per notice.
  */
 export function formatRis(article: ParsedArticle): string {
   const lines: string[] = [];
@@ -1392,6 +1409,9 @@ export function formatRis(article: ParsedArticle): string {
     const url = bookshelfUrl(book);
     if (url) lines.push(`UR  - ${url}`);
   }
+
+  // Retractions — one N1 (note) line per notice
+  for (const note of retractionNotes(article)) tag('N1', note);
 
   // Keywords — article keywords merged with MeSH descriptor names
   for (const kw of mergedKeywords(article)) {

@@ -2055,7 +2055,8 @@ describe('whitespace runs in record text collapse in every style (#233)', () => 
 // NCBI links a retracted or corrected article to its notice through
 // `CommentsCorrectionsList`. Vancouver prints Citing Medicine's `Retraction in:` /
 // `Erratum in:` note, as NCBI's own NLM export does; APA adds APA 7's retraction
-// parenthetical. Every record here is real (see the fixture files).
+// parenthetical, and BibTeX and RIS carry a retraction in `note` and `N1`. Every
+// record here is real (see the fixture files).
 
 describe('retraction and erratum notices (#215)', () => {
   const corpusRecord = (pmid: string): ParsedArticle => {
@@ -2096,14 +2097,62 @@ describe('retraction and erratum notices (#215)', () => {
     }
   });
 
-  it('leaves MLA, BibTeX, and RIS byte-identical for every record', () => {
-    for (const article of [retracted(), corrected(), wakefield(), erratumWithNote()]) {
-      for (const style of ['mla', 'bibtex', 'ris'] as const) {
+  it('leaves MLA byte-identical for every record, and BibTeX and RIS without a retraction', () => {
+    for (const article of [retracted(), corrected(), wakefield(), erratumWithNote()])
+      expect(formatMla(article), article.pmid).toBe(formatMla(withoutNotices(article)));
+    for (const article of [corrected(), erratumWithNote()])
+      for (const style of ['bibtex', 'ris'] as const)
         expect(formatCitation(article, style), `${article.pmid} ${style}`).toBe(
           formatCitation(withoutNotices(article), style),
         );
-      }
-    }
+  });
+
+  it('adds one BibTeX `note` field that names the retraction, and changes nothing else', () => {
+    const note =
+      '  note     = {Retraction in: Cell Mol Biol Lett. 2025 Apr 18;30(1):51. doi: 10.1186/s11658-025-00729-3.},\n';
+    const bibtex = formatBibtex(retracted());
+    expect(bibtex).toContain(`  pmcid    = {PMC6894134},\n${note}  keywords = {`);
+    expect(bibtex.replace(note, '')).toBe(formatBibtex(withoutNotices(retracted())));
+  });
+
+  it('joins several retractions in one BibTeX `note`, in NCBI order', () => {
+    const bibtex = formatBibtex(wakefield());
+    expect(bibtex.match(/^ {2}note\s+= /gm)).toHaveLength(1);
+    expect(bibtex).toMatch(
+      /^ {2}note\s+= \{Retraction in: Lancet\. 2004 Mar 6;363\(9411\):750\. doi: 10\.1016\/S0140-6736\(04\)15715-2\. Retraction in: Lancet\. 2010 Feb 6;375\(9713\):445\. doi: 10\.1016\/S0140-6736\(10\)60175-4\.\},?$/m,
+    );
+    expect(bibtex).not.toContain('Eur J Gastroenterol Hepatol');
+  });
+
+  it('escapes the BibTeX `note`, and keeps two retractions apart when NCBI closes neither', () => {
+    const article: ParsedArticle = {
+      ...sampleArticle,
+      commentsCorrections: [
+        { refType: 'RetractionIn', refSource: 'J Cells & Tissue. 2020;1:2. doi: 10.1/a_b' },
+        { refType: 'RetractionIn', refSource: 'J 100%\nRes. 2021;2:3' },
+      ],
+    };
+    expect(formatBibtex(article)).toMatch(
+      /^ {2}note\s+= \{Retraction in: J Cells \\& Tissue\. 2020;1:2\. doi: 10\.1\/a\\_b\. Retraction in: J 100\\% Res\. 2021;2:3\.\},?$/m,
+    );
+    expect(formatRis(article)).toContain(
+      '\nN1  - Retraction in: J Cells & Tissue. 2020;1:2. doi: 10.1/a_b\nN1  - Retraction in: J 100% Res. 2021;2:3\n',
+    );
+  });
+
+  it('adds one RIS `N1` line per retraction, in NCBI order, and changes nothing else', () => {
+    const lines = [
+      'N1  - Retraction in: Lancet. 2004 Mar 6;363(9411):750. doi: 10.1016/S0140-6736(04)15715-2.',
+      'N1  - Retraction in: Lancet. 2010 Feb 6;375(9713):445. doi: 10.1016/S0140-6736(10)60175-4.',
+    ];
+    const ris = formatRis(wakefield()).split('\n');
+    expect(ris.filter((line) => line.startsWith('N1'))).toEqual(lines);
+    expect(ris.filter((line) => !line.startsWith('N1')).join('\n')).toBe(
+      formatRis(withoutNotices(wakefield())),
+    );
+    expect(formatRis(retracted())).toContain(
+      '\nUR  - https://pmc.ncbi.nlm.nih.gov/articles/PMC6894134/\nN1  - Retraction in: Cell Mol Biol Lett. 2025 Apr 18;30(1):51. doi: 10.1186/s11658-025-00729-3.\nKW  - ',
+    );
   });
 
   it("appends Vancouver's Retraction in: note after the DOI, which then closes with a period", () => {

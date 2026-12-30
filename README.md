@@ -144,7 +144,7 @@ Biomedical literature from PubMed, PubMed Central, and Europe PMC. Search it, fe
 - Bookshelf records cite as edited books, each chapter dated by its own last revision or contribution date; PMIDs that can't be fetched are reported as unavailable
 - For an ahead-of-print article with no volume, or the volume `0` PubMed lists before one is assigned, APA cites `*Journal*. Advance online publication.`, Vancouver appends `Epub ahead of print.`, and every style omits the provisional volume, issue, pages, and non-DOI locators; an issue with no volume prints as `(395)` in APA and `2020;(395):1-8` in Vancouver; a title ending in `?` or `!` takes no added period in APA, MLA, and Vancouver; MLA writes a bare forename initial with its period (`Geoffrey D.`)
 - Vancouver writes page ranges in elided Citing Medicine form (`1637-1645` → `1637-45`) and names the languages of an article in any but English alone (`German.`, `English, Spanish.`); BibTeX `issn` and RIS `SN` carry the journal's linking ISSN, and RIS `TI` drops its trailing period
-- Retractions, errata, and expressions of concern NCBI links to an article come back as `notices` and are shown ahead of its citations; Vancouver adds a `Retraction in:` / `Erratum in:` note and APA a retraction parenthetical
+- Retractions, errata, and expressions of concern NCBI links to an article come back as `notices` and are shown ahead of its citations; Vancouver adds a `Retraction in:` / `Erratum in:` note and APA a retraction parenthetical, and BibTeX `note` and RIS `N1` carry `Retraction in:`, so a retraction survives import into a reference manager; MLA carries none
 
 ---
 

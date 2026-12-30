@@ -1,5 +1,5 @@
 {
-  "why": "A retracted article: Retracted Publication type plus a RetractionIn notice linked by PMID. Also a four-label structured abstract (CONCLUSION labelled, CONCLUSIONS categorised) with <i> runs, 23 MeSH headings with 17 qualifiers, an entity-encoded en dash in a keyword, &amp; in the journal title, and no Issue element, so journalInfo carries no issue key (the journal invariant fails on an empty string, #213) while the Journal line and every citation read as before. The RetractionIn notice reaches the citations: Vancouver ends on its Retraction in: note, APA on its retraction parenthetical, and pubmed_format_citations' content[] warns before the first style (#215).",
+  "why": "A retracted article: Retracted Publication type plus a RetractionIn notice linked by PMID. Also a four-label structured abstract (CONCLUSION labelled, CONCLUSIONS categorised) with <i> runs, 23 MeSH headings with 17 qualifiers, an entity-encoded en dash in a keyword, &amp; in the journal title, and no Issue element, so journalInfo carries no issue key (the journal invariant fails on an empty string, #213) while the Journal line and every citation read as before. The RetractionIn notice reaches the citations: Vancouver ends on its Retraction in: note, APA on its retraction parenthetical, BibTeX and RIS carry the note in `note` and N1, and pubmed_format_citations' content[] warns before the first style (#215).",
   "title": "MicroRNA-582-3p negatively regulates cell proliferation and cell cycle progression in acute myeloid leukemia by targeting cyclin B2.",
   "abstractLabels": ["BACKGROUND", "METHODS", "RESULTS", "CONCLUSION"],
   "authors": 6,
@@ -49,13 +49,15 @@
       "journal  = {Cellular \\& molecular biology letters}",
       "volume   = {24}",
       "pages    = {66}",
+      "note     = {Retraction in: Cell Mol Biol Lett. 2025 Apr 18;30(1):51. doi: 10.1186/s11658-025-00729-3.}",
       "{miR-582–3p}"
     ],
     "ris": [
       "AU  - Nie, Tian",
       "JF  - Cellular & molecular biology letters",
       "VL  - 24",
-      "SP  - 66"
+      "SP  - 66",
+      "N1  - Retraction in: Cell Mol Biol Lett. 2025 Apr 18;30(1):51. doi: 10.1186/s11658-025-00729-3."
     ],
     "vancouver": [
       "Li H, Tian X, Wang P, Huang M, Xu R, Nie T. MicroRNA-582-3p negatively regulates",

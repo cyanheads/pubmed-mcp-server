@@ -1081,6 +1081,11 @@ describe('formatCitationsTool retraction and erratum notices (issue #215)', () =
     expect(wakefield.apa).toContain(
       '(Retraction published Lancet. 2004 Mar 6;363(9411):750. doi: 10.1016/S0140-6736(04)15715-2; Lancet. 2010',
     );
+    expect(wakefield.bibtex).toMatch(
+      /^ {2}note\s+= \{Retraction in: Lancet\. 2004 .*\. Retraction in: Lancet\. 2010 .*\.\},?$/m,
+    );
+    expect(wakefield.ris?.match(/^N1 {2}- Retraction in: Lancet\. 20(?:04|10) /gm)).toHaveLength(2);
+    expect(wakefield.mla).not.toMatch(/retraction/i);
   });
 
   it('warns on a retracted-and-republished article, and not on an expression of concern', () => {
