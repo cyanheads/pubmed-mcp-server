@@ -1817,6 +1817,134 @@ describe('Europe PMC and Unpaywall failures', () => {
   });
 });
 
+// ─── An Unpaywall copy in place of structured text ───────────────────────────
+
+describe('an Unpaywall copy returned because structured text could not be had', () => {
+  afterEach(restoreUpstreams);
+
+  const EPMC_ID = 'PPR1282913';
+  const XML_URL = `https://www.ebi.ac.uk/europepmc/webservices/rest/${EPMC_ID}/fullTextXML`;
+  const NO_PMC = { tier: 'pmc', outcome: 'not-attempted', detail: 'DOI has no PMC counterpart' };
+
+  /** The preprint with an Unpaywall PDF, and the Europe PMC record `hit` describes. */
+  function servePreprintBehindEpmc(hit: Partial<EpmcHit> = openAccess(EPMC_ID)) {
+    servePreprint({ record: preprintRecord({ title: PREPRINT_TITLE }) });
+    epmcHits.set(`DOI:"${PREPRINT_DOI}"`, {
+      id: EPMC_ID,
+      source: 'PPR',
+      doi: PREPRINT_DOI,
+      ...hit,
+    });
+  }
+
+  async function fetchLogged(input: Record<string, unknown>) {
+    const ctx = createMockContext({ errors: fetchFulltextTool.errors });
+    const result = await fetchFulltextTool.handler(fetchFulltextTool.input.parse(input), ctx);
+    const text = textBlocks(fetchFulltextTool.format!(result))
+      .map((b) => b.text)
+      .join('\n');
+    const warnings = (ctx.log as MockContextLogger).calls.filter((c) => c.level === 'warning');
+    return { result, text, notice: getEnrichment(ctx).notice, warnings };
+  }
+
+  it('says so on both surfaces when the Europe PMC full text failed', async () => {
+    servePreprintBehindEpmc();
+    failing.add(XML_URL);
+    const { result, text, notice } = await fetchLogged({ dois: [PREPRINT_DOI] });
+
+    const article = unpaywallArticle(result);
+    expect(article.triedTiers).toEqual([
+      NO_PMC,
+      { tier: 'europepmc', outcome: 'service-error', detail: expect.stringContaining('503') },
+    ]);
+    expect(text).toMatch(
+      /\*\*Tried first:\*\* pmc:not-attempted \(DOI has no PMC counterpart\) → europepmc:service-error \(.*503/,
+    );
+    expect(notice).toContain(PREPRINT_DOI);
+    expect(notice).toContain('europepmc:service-error');
+    expect(notice).toContain('Repeat the call');
+  });
+
+  it('says so when the Europe PMC search failed', async () => {
+    servePreprintBehindEpmc();
+    failing.add('https://www.ebi.ac.uk/europepmc/webservices/rest/search');
+    const { result, notice } = await fetchLogged({ dois: [PREPRINT_DOI] });
+
+    expect(unpaywallArticle(result).triedTiers?.at(-1)).toMatchObject({
+      tier: 'europepmc',
+      outcome: 'service-error',
+    });
+    expect(notice).toContain('europepmc:service-error');
+  });
+
+  it('says so when PMC failed and Europe PMC has no open-access text', async () => {
+    servePreprintBehindEpmc({ isOpenAccess: 'N' });
+    // A 400 is never retried, so the lookup fails at once.
+    answerWhere(
+      (url) => url.pathname.includes('/idconv/'),
+      () => new Response('bad request', { status: 400 }),
+    );
+    const { result, notice } = await fetchLogged({ dois: [PREPRINT_DOI] });
+
+    expect(unpaywallArticle(result).triedTiers?.map((t) => `${t.tier}:${t.outcome}`)).toEqual([
+      'pmc:service-error',
+      'europepmc:no-fulltext',
+    ]);
+    expect(notice).toContain('pmc:service-error');
+    expect(notice).not.toContain('europepmc:');
+  });
+
+  it.each([
+    ['a 404', undefined, 'EPMC has no fullTextXML for this record'],
+    ['an empty body', ' ', 'EPMC returned an empty fullTextXML body'],
+  ])(
+    'says so, and logs a warning, when an open-access record answers with %s',
+    async (_label, body, detail) => {
+      servePreprintBehindEpmc();
+      if (body) epmcFullText.set(EPMC_ID, body);
+      const { result, notice, warnings } = await fetchLogged({ dois: [PREPRINT_DOI] });
+
+      expect(unpaywallArticle(result).triedTiers).toEqual([
+        NO_PMC,
+        { tier: 'europepmc', outcome: 'no-fulltext', detail },
+      ]);
+      expect(notice).toContain(`europepmc:no-fulltext, ${detail}`);
+      expect(notice).not.toContain('Repeat the call');
+      expect(warnings).toContainEqual(
+        expect.objectContaining({
+          data: { epmcId: EPMC_ID, source: 'PPR', outcome: 'no-fulltext', detail },
+        }),
+      );
+    },
+  );
+
+  it.each([
+    ['does not mark the record open access', { isOpenAccess: 'N' as const }],
+    ['has no record of the article', undefined],
+  ])('adds nothing when Europe PMC %s', async (_label, hit) => {
+    servePreprintBehindEpmc(hit);
+    if (!hit) epmcHits.clear();
+    const { result, text, notice, warnings } = await fetchLogged({ dois: [PREPRINT_DOI] });
+
+    expect(unpaywallArticle(result)).not.toHaveProperty('triedTiers');
+    expect(text).not.toContain('Tried first');
+    expect(notice).toBeUndefined();
+    expect(warnings).toEqual([]);
+  });
+
+  it('names only returned articles: one the response budget deferred is left out', async () => {
+    servePreprintBehindEpmc();
+    failing.add(XML_URL);
+    const { result, notice } = await fetchLogged({
+      dois: [PREPRINT_DOI],
+      maxResponseCharacters: 10,
+    });
+
+    expect(result.articles).toEqual([]);
+    expect(notice).not.toContain('europepmc:service-error');
+  });
+});
+
 // ─── #350: an address Unpaywall refuses ──────────────────────────────────────
 
 describe('a 422 from Unpaywall (#350)', () => {

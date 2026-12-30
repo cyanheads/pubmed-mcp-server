@@ -55,9 +55,10 @@ import { normalizePmcid } from './_schemas.js';
  * What a Europe PMC search hit tells the Unpaywall stage about a candidate it
  * did not serve: the record's DOI and its display title, captured whatever the
  * fetch outcome was. The title is the article's fallback when Unpaywall's own
- * record carries none. (#88, #144)
+ * record carries none. (#88, #144) `openAccess` is set when Europe PMC marks the
+ * record open access, so it should have had the text it did not serve.
  */
-type EpmcHitCarry = { doi?: string; title?: string };
+type EpmcHitCarry = { doi?: string; openAccess?: true; title?: string };
 
 /**
  * An id the chain is still resolving after PMC, under its chain key: a
@@ -79,6 +80,7 @@ function carryEpmcHit<C extends EpmcHitCarry>(candidate: C, hit: EpmcHitCarry): 
   return {
     ...candidate,
     ...(hit.doi && !candidate.doi && { doi: hit.doi }),
+    ...(hit.openAccess && { openAccess: hit.openAccess }),
     ...(hit.title && { title: hit.title }),
   };
 }
@@ -237,6 +239,7 @@ export async function runEpmcStage(
       c,
       carry: {
         ...(search.hit.doi && { doi: search.hit.doi }),
+        ...(search.hit.isOpenAccess === 'Y' && { openAccess: true }),
         ...(title && { title }),
       },
       fetched: await fetchEpmcArticle(epmc, search.hit, args, contextPmid),
@@ -317,7 +320,7 @@ async function readFullTextXml(
 ): Promise<EpmcFullText> {
   const result = await epmc.fullTextXml(fullTextId, hit.source, args.ctx.signal, args.deadline);
   if (result.kind === 'not-available') {
-    return { kind: 'no-fulltext', detail: 'EPMC fullTextXML not available for this record' };
+    return { kind: 'no-fulltext', detail: result.reason };
   }
 
   const articleNode = epmc.parseFullTextXml(result.xml);
@@ -451,7 +454,21 @@ async function fetchEpmcArticle(
 
   try {
     const fullText = await read();
-    if (!('article' in fullText)) return fullText;
+    if (!('article' in fullText)) {
+      // Only an open-access record is asked for its text, so having none is unexpected.
+      if (fullText.kind === 'no-fulltext') {
+        args.ctx.log.warning(
+          'Europe PMC returned no full text for an open-access record; chain continues with next layer',
+          {
+            epmcId: hit.id,
+            source: hit.source,
+            outcome: fullText.kind,
+            detail: fullText.detail,
+          },
+        );
+      }
+      return fullText;
+    }
     const { kind, chapter } = fullText;
     const { pmcVersionId, ...parsedArticle } = fullText.article;
 
@@ -792,6 +809,23 @@ export function epmcTierFromMiss(miss: EpmcMiss): z.infer<typeof TriedTierSchema
     outcome: miss.kind,
     ...(miss.kind !== 'miss' && { detail: miss.detail }),
   };
+}
+
+/**
+ * The chain behind an Unpaywall copy that stands in for structured text the article
+ * may well have: a tier failed, or Europe PMC gave no text for a record it marks open
+ * access. Undefined for the ordinary fallback, where the tiers answered and hold none.
+ */
+export function missedStructuredText(
+  chain: z.infer<typeof TriedTierSchema>[],
+  openAccess: boolean,
+): z.infer<typeof TriedTierSchema>[] | undefined {
+  const missed = chain.some(
+    ({ tier, outcome }) =>
+      outcome === 'service-error' ||
+      (openAccess && tier === 'europepmc' && outcome !== 'not-attempted'),
+  );
+  return missed ? chain : undefined;
 }
 
 /**

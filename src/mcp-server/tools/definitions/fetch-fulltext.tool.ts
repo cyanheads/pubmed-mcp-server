@@ -44,6 +44,10 @@
  * Unpaywall, which can have the whole report. With no copy there, the summary is
  * returned as a chapter is, and `notice` says that it is one. (#397)
  *
+ * An Unpaywall article returned because PMC or Europe PMC failed, or because Europe
+ * PMC had no text for a record it marks open access, carries its chain in
+ * `triedTiers`, and `notice` names it: the article may have structured text.
+ *
  * Every upstream failure is folded into each id's `triedTiers` rather than
  * thrown. A failed PMC ID Converter lookup is the `pmc` tier's `service-error`
  * for each `pmids` or `dois` entry it was resolving, and those ids go on to
@@ -92,6 +96,7 @@ import {
 import {
   formatPmcArticle,
   formatSectionCap,
+  formatTierChain,
   formatTruncation,
   formatUnpaywallArticle,
   formatUnqueriedTiers,
@@ -110,6 +115,7 @@ import {
 import { articleDisplayId } from './_fulltext-names.js';
 import {
   buildBodylessNotice,
+  buildMissedStructuredTextNotice,
   buildOlderChapterTextNotice,
   buildOverLimitNotice,
   buildReportSummaryNotice,
@@ -145,6 +151,7 @@ import {
   type FallbackCandidate,
   fetchPubmedDois,
   hasTimeLeft,
+  missedStructuredText,
   outOfTime,
   reasonFromChain,
   resolveUnpaywall,
@@ -379,12 +386,13 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
     overLimit: OverLimitSchema.optional(),
   }),
 
-  // Recovery guidance for eleven cases — a `sections` filter that removed every
+  // Recovery guidance for twelve cases — a `sections` filter that removed every
   // section (#80), `sections` terms that matched nothing in an article other
   // terms matched (#298), a record the chain could only retrieve as front
   // matter (#86) or, from Bookshelf, as a whole book's contents list (#382), a
   // report returned as its executive summary (#397), a Bookshelf chapter whose text
-  // is over a year older than its record (#382), a table returned with no cell values
+  // is over a year older than its record (#382), an Unpaywall copy standing in for
+  // structured text a tier failed to return, a table returned with no cell values
   // (#111), a body the per-article character budget shortened (#81), top-level sections
   // `maxSections` cut (#268), articles the whole-response budget withheld (#100),
   // identifiers past the per-call fetch limit (#222), and articles whose PDF and file
@@ -396,7 +404,7 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
       .string()
       .optional()
       .describe(
-        'Optional guidance for a partial or empty body. A `sections`-filter miss names the requested terms and affected article id(s) and suggests retrying without `sections`. A `sections` filter that matched in an article only in part names, per article, the terms that matched nothing there. Both point at `overflowMode: "outline"` for the section and subsection headings and name returned articles only. A metadata-only record names the id(s) the chain could retrieve as front matter only, or a whole NCBI Bookshelf book with the page to read it at, and points at `pubmed_fetch_articles` for the abstract. A returned article that is only the executive summary of an NCBI Bookshelf report is named as one, with why Unpaywall returned no copy of the full report. A Bookshelf chapter whose text is dated over a year before its Europe PMC record names both dates and the Bookshelf page that has the current version. A table returned with no cell values names the affected table(s), the article each came from, and why the cells cannot be recovered. A budgeted response names the characters returned versus carried and points at `truncation`. A `maxSections` cap that dropped sections names, per article, how many it kept of how many and the titles it left out, and points at `sections` or a larger cap. A response-wide budget that deferred articles names the ids to re-request. Identifiers past the per-call limit are named with the field to resend each under. Articles whose PDF and file links were not checked are named with the reason; their text is not affected. Absent when none of those applies.',
+        'Optional guidance for a partial or empty body. A `sections`-filter miss names the requested terms and affected article id(s) and suggests retrying without `sections`. A `sections` filter that matched in an article only in part names, per article, the terms that matched nothing there. Both point at `overflowMode: "outline"` for the section and subsection headings and name returned articles only. A metadata-only record names the id(s) the chain could retrieve as front matter only, or a whole NCBI Bookshelf book with the page to read it at, and points at `pubmed_fetch_articles` for the abstract. A returned article that is only the executive summary of an NCBI Bookshelf report is named as one, with why Unpaywall returned no copy of the full report. A Bookshelf chapter whose text is dated over a year before its Europe PMC record names both dates and the Bookshelf page that has the current version. An Unpaywall copy returned because PMC or Europe PMC failed, or because Europe PMC had no text for a record it marks open access, is named with what that tier reported, and with a call to repeat after a failure. A table returned with no cell values names the affected table(s), the article each came from, and why the cells cannot be recovered. A budgeted response names the characters returned versus carried and points at `truncation`. A `maxSections` cap that dropped sections names, per article, how many it kept of how many and the titles it left out, and points at `sections` or a larger cap. A response-wide budget that deferred articles names the ids to re-request. Identifiers past the per-call limit are named with the field to resend each under. Articles whose PDF and file links were not checked are named with the reason; their text is not affected. Absent when none of those applies.',
       ),
     truncated: z
       .boolean()
@@ -1051,6 +1059,11 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
       const outcomes = await Promise.all(
         [...ownerByDoi.values()].map(async (c) => ({
           inputId: c.id,
+          // A whole Bookshelf book is marked open access, but Europe PMC never has its text.
+          triedTiers: missedStructuredText(
+            chainByInput.get(c.id) ?? [],
+            c.openAccess === true && !bodylessInputIds.get(c.id),
+          ),
           // A PMC ID or PMID is stamped on the article so a partially-recovered
           // batch reports its successes and its failures under the same
           // identifier; Unpaywall itself only knows the DOI. (#92)
@@ -1068,10 +1081,11 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
           ),
         })),
       );
-      for (const { inputId, result } of outcomes) {
+      for (const { inputId, result, triedTiers } of outcomes) {
         if ('article' in result) {
-          fallbackArticles.push(result.article);
-          inputIdByArticle.set(result.article, inputId);
+          const article = { ...result.article, ...(triedTiers && { triedTiers }) };
+          fallbackArticles.push(article);
+          inputIdByArticle.set(article, inputId);
           if (result.truncation) truncatedArticles.push(result.truncation);
           recoveredIds.add(inputId);
         } else {
@@ -1262,6 +1276,8 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
     if (summaries.length > 0) notices.push(buildReportSummaryNotice(summaries));
     const datedChapters = inReturnedOrder(olderTexts);
     if (datedChapters.length > 0) notices.push(buildOlderChapterTextNotice(datedChapters));
+    const missedTextNotice = buildMissedStructuredTextNotice(articles);
+    if (missedTextNotice) notices.push(missedTextNotice);
     const unextractableTables = collectUnextractableTables(articles);
     if (unextractableTables.length > 0) {
       notices.push(buildUnextractableTablesNotice(unextractableTables));
@@ -1322,12 +1338,7 @@ export const fetchFulltextTool = tool('pubmed_fetch_fulltext', {
         // already cut any request URL to its origin. The escape keeps its delimiters
         // from pairing with the id and the other details in the item's paragraph.
         // (#255, #261, #318)
-        const chain = u.triedTiers
-          .map(
-            (t) =>
-              `${t.tier}:${t.outcome}${t.detail ? ` (${escapeMarkdownInParagraph(t.detail)})` : ''}`,
-          )
-          .join(' → ');
+        const chain = formatTierChain(u.triedTiers);
         if (chain) lines.push(`  chain: ${chain}`);
       }
       // One explanation for the whole list — repeating it per entry buries the

@@ -3755,8 +3755,11 @@ describe('fetchFulltextTool', () => {
         expect(article.version).toBe('publishedVersion');
       }
       expect(result.unavailable).toBeUndefined();
-      // Recovered — the metadata-only notice is for records nothing recovers.
-      expect(getEnrichment(ctx).notice).toBeUndefined();
+      // Recovered — the metadata-only notice is for records nothing recovers. The
+      // notice left says Europe PMC had no text for a record it marks open access.
+      const { notice } = getEnrichment(ctx);
+      expect(notice).not.toContain('No body text could be retrieved');
+      expect(notice).toContain('PMC2600426 (europepmc:no-fulltext, no XML)');
     });
 
     it('keeps the bodyless PMC record in triedTiers and the recovery notice when nothing recovers it', async () => {

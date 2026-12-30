@@ -181,6 +181,31 @@ export function buildOlderChapterTextNotice(chapters: OlderChapterText[]): strin
   return `The text Europe PMC holds for ${subject} is over a year older than ${records} there, so it may be out of date: ${named.join('; ')}.`;
 }
 
+/**
+ * Compose the notice for returned Unpaywall copies that stand in for structured text a
+ * tier should have returned, each with what that tier reported: the failures in its
+ * `triedTiers`, or where nothing failed, Europe PMC's miss on an open-access record.
+ * Only a failure is worth repeating the call for. `undefined` when no returned article
+ * is such a copy.
+ */
+export function buildMissedStructuredTextNotice(
+  articles: readonly FulltextArticle[],
+): string | undefined {
+  const copies = articles.flatMap((article) => {
+    if (article.source !== 'unpaywall' || !article.triedTiers) return [];
+    const failed = article.triedTiers.filter((t) => t.outcome === 'service-error');
+    const causes = failed.length > 0 ? failed : article.triedTiers.filter((t) => t.tier !== 'pmc');
+    const reported = causes.map((t) =>
+      [`${t.tier}:${t.outcome}`, t.detail?.replace(/\.$/, '')].filter(Boolean).join(', '),
+    );
+    return [{ id: articleDisplayId(article), failed: failed.length > 0, reported }];
+  });
+  if (copies.length === 0) return;
+  const named = copies.map(({ id, reported }) => `${id} (${reported.join('; ')})`).join('; ');
+  const retry = copies.filter(({ failed }) => failed).map(({ id }) => id);
+  return `The text returned for ${named} is a best-effort Unpaywall copy, which can lack sections and tables, because PMC or Europe PMC did not return the structured text it may have.${retry.length > 0 ? ` Repeat the call for ${retry.join(', ')} to try for that text again.` : ''}`;
+}
+
 type UnextractableTableReason = NonNullable<z.infer<typeof TableSchema>['unextractableReason']>;
 
 /** Why a table arrived with no rows, in the reader's terms. */

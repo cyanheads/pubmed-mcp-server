@@ -56,6 +56,15 @@ export function formatUnqueriedTiers(
     .join(', ');
 }
 
+/** A tier chain on one line, `tier:outcome (detail) → …`, its details escaped for the paragraph. */
+export function formatTierChain(chain: z.infer<typeof TriedTierSchema>[]): string {
+  return chain
+    .map(
+      (t) => `${t.tier}:${t.outcome}${t.detail ? ` (${escapeMarkdownInParagraph(t.detail)})` : ''}`,
+    )
+    .join(' → ');
+}
+
 /**
  * Render the response-level character accounting. Every field is rendered
  * unconditionally so `content[]` readers see the same budget detail
@@ -504,6 +513,7 @@ export function formatUnpaywallArticle(
   // One paragraph from here to the notice below, so every upstream value takes
   // the paragraph escape. (#261)
   lines.push(`**Source:** ${formatLabel}`);
+  if (a.triedTiers) lines.push(`**Tried first:** ${formatTierChain(a.triedTiers)}`);
   if (a.journalName) lines.push(`**Journal:** ${escapeMarkdownInParagraph(a.journalName)}`);
   if (a.year !== undefined) lines.push(`**Year:** ${a.year}`);
   if (a.pmcId) lines.push(`**PMCID:** ${a.pmcId}`);

@@ -418,6 +418,31 @@ export const PmcArticleSchema = z
     'Structured full text of an article, or of an NCBI Bookshelf chapter, which carries `book`. `viaSource` records whether it came from NCBI PMC or Europe PMC.',
   );
 
+export const TierOutcomeSchema = z
+  .enum([
+    'not-attempted',
+    'miss',
+    'no-fulltext',
+    'no-body',
+    'no-doi',
+    'doi-lookup-failed',
+    'no-oa',
+    'fetch-failed',
+    'parse-failed',
+    'service-error',
+  ])
+  .describe(
+    "Per-tier outcome. not-attempted: the tier did not run — it is not configured, it could not apply to this id, or the tool call's deadline left it no time; `detail` says which. miss: tier returned no record. no-fulltext: EPMC indexed the record but publishes no full text for it. no-body: the tier returned a record with front matter and abstract but no body sections, or a whole NCBI Bookshelf book's title pages and table of contents, so the chain continued. When `detail` concerns an NCBI Bookshelf record, it ends with the page to read it at. no-doi: the DOI lookup ran and this record has none, so Unpaywall could not be queried. doi-lookup-failed: the DOI lookup itself errored, so whether a DOI exists is unknown and Unpaywall was never reached — retry the request, unless `detail` shows NCBI refused it (such as HTTP 400), which a retry repeats. no-oa: Unpaywall reports no open-access copy. fetch-failed: the OA copy did not download, or was larger than the 50 MiB read limit — `detail` says which. parse-failed: the OA copy downloaded, but extraction returned no text, failed, (HTML) ran past its 10 s deadline, or was stopped or never started because the tool call's deadline ran out — `detail` says which. service-error: tier service threw — an upstream failure, or Unpaywall refusing the address the server operator set in `UNPAYWALL_EMAIL`, which it does for every DOI until the operator changes it; `detail` says which. A tier whose upstream request the tool call's deadline cut reports its usual failure outcome, with the provider's `*_deadline_exceeded` reason leading `detail`.",
+  );
+
+export const TriedTierSchema = z
+  .object({
+    tier: z.enum(['pmc', 'europepmc', 'unpaywall']).describe('Which tier in the resolution chain'),
+    outcome: TierOutcomeSchema,
+    detail: z.string().optional().describe('Tier-specific context when available'),
+  })
+  .describe('One tier the resolution chain attempted, with its outcome');
+
 export const UnpaywallArticleSchema = z
   .object({
     source: z
@@ -448,6 +473,12 @@ export const UnpaywallArticleSchema = z
     pubmedUrl: z.string().optional().describe('PubMed URL — present when `pmid` is set'),
     doi: z.string().describe('DOI used to locate the open-access copy'),
     sourceUrl: z.string().describe('URL the content was fetched from'),
+    triedTiers: z
+      .array(TriedTierSchema)
+      .optional()
+      .describe(
+        'What PMC and Europe PMC reported before this copy was fetched, in execution order. Present only when one of them failed, or Europe PMC returned no text for a record it marks open access, so the article may have structured text that this copy stands in for; after a `service-error`, repeating the call can return it. Absent when they answered and hold none, the ordinary fallback.',
+      ),
     title: z
       .string()
       .optional()
@@ -516,31 +547,6 @@ export const UnavailableReasonSchema = z
 export const UnqueriedTierSchema = z
   .enum(['europepmc', 'unpaywall'])
   .describe('A fallback tier this deployment has not configured');
-
-export const TierOutcomeSchema = z
-  .enum([
-    'not-attempted',
-    'miss',
-    'no-fulltext',
-    'no-body',
-    'no-doi',
-    'doi-lookup-failed',
-    'no-oa',
-    'fetch-failed',
-    'parse-failed',
-    'service-error',
-  ])
-  .describe(
-    "Per-tier outcome. not-attempted: the tier did not run — it is not configured, it could not apply to this id, or the tool call's deadline left it no time; `detail` says which. miss: tier returned no record. no-fulltext: EPMC indexed the record but publishes no full text for it. no-body: the tier returned a record with front matter and abstract but no body sections, or a whole NCBI Bookshelf book's title pages and table of contents, so the chain continued. When `detail` concerns an NCBI Bookshelf record, it ends with the page to read it at. no-doi: the DOI lookup ran and this record has none, so Unpaywall could not be queried. doi-lookup-failed: the DOI lookup itself errored, so whether a DOI exists is unknown and Unpaywall was never reached — retry the request, unless `detail` shows NCBI refused it (such as HTTP 400), which a retry repeats. no-oa: Unpaywall reports no open-access copy. fetch-failed: the OA copy did not download, or was larger than the 50 MiB read limit — `detail` says which. parse-failed: the OA copy downloaded, but extraction returned no text, failed, (HTML) ran past its 10 s deadline, or was stopped or never started because the tool call's deadline ran out — `detail` says which. service-error: tier service threw — an upstream failure, or Unpaywall refusing the address the server operator set in `UNPAYWALL_EMAIL`, which it does for every DOI until the operator changes it; `detail` says which. A tier whose upstream request the tool call's deadline cut reports its usual failure outcome, with the provider's `*_deadline_exceeded` reason leading `detail`.",
-  );
-
-export const TriedTierSchema = z
-  .object({
-    tier: z.enum(['pmc', 'europepmc', 'unpaywall']).describe('Which tier in the resolution chain'),
-    outcome: TierOutcomeSchema,
-    detail: z.string().optional().describe('Tier-specific context when available'),
-  })
-  .describe('One tier the resolution chain attempted, with its outcome');
 
 export const UnavailableSchema = z
   .object({
