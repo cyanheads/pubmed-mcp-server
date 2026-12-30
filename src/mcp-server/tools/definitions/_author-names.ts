@@ -49,12 +49,18 @@ const DEGREES_OR_SURNAMES = ['MA', 'BA', 'DO'];
 /** Every degree, and every surname that reads as one. */
 const DEGREE_LIKE = [...DEGREES, ...DEGREES_OR_SURNAMES];
 
-/** Any of `degrees` as written, or with a period after each part (`M.D.`, `Ph.D.`). */
+/**
+ * Any of `degrees` as written, with a period after it (`MD.`) or after each part (`M.D.`,
+ * `Ph.D.`), and with the `(C)` of a Canadian fellowship (`FRCP(C)`).
+ */
 const degreePattern = (degrees: readonly string[]) =>
-  `(?:${degrees.map((degree) => `${degree}|${degree.replace(/[A-Z][a-z]*(?=[A-Z])/g, String.raw`$&\.\s?`)}\\.?`).join('|')})`;
+  `(?:${degrees.map((degree) => `${degree}|${degree.replace(/[A-Z][a-z]*(?=[A-Z])/g, String.raw`$&\.\s?`)}`).join('|')})\\.?(?:\\s?\\(C\\))?`;
 
-/** What a name in an `author` value ends at. */
-const NAME_END = String.raw`(?=\s*(?:$|[,;\/&+\(\)\[]|(?:AND|OR|NOT|and)(?![\p{L}\p{N}])))`;
+/**
+ * What a name in an `author` value ends at. An opening parenthesis is no end: without the
+ * degree, what it holds would run into the initials, `Smith J, MD (B)` into `Smith J B`.
+ */
+const NAME_END = String.raw`(?=\s*(?:$|[,;\/&+\)\[]|(?:AND|OR|NOT|and)(?![\p{L}\p{N}])))`;
 
 /** The degrees after a comma that end a name. */
 const CLOSING_DEGREES = new RegExp(

@@ -512,6 +512,8 @@ describe('withoutNameMarks: degrees', () => {
     ['Smith J. A., MD PhD', 'Smith J. A.'],
     ['van der Berg J-P, PharmD', 'van der Berg J-P'],
     ['Smith J, M.P.H.', 'Smith J'],
+    ['Smith J, MD.', 'Smith J'],
+    ['Smith J, MD, PhD.', 'Smith J'],
     ['Smith J, MD OR Jones K, PhD', 'Smith J OR Jones K'],
     ['Smith J, MD, Jones K, RN, MS', 'Smith J, Jones K'],
     ['Smith J, MD / Jones K, DVM', 'Smith J / Jones K'],
@@ -520,6 +522,9 @@ describe('withoutNameMarks: degrees', () => {
     ['Smith Jᵃ, MDᵇ, et al.', 'Smith J'],
     ['Garcia Lopez, JA, MD', 'Garcia Lopez, JA'],
     ['Smith PT, MD', 'Smith PT'],
+    // Its `C` left behind would be an initial of another author, `Smith JC`.
+    ['Smith J, MD, FRCP(C)', 'Smith J'],
+    ['Smith J, FRCS (C) OR Jones K', 'Smith J OR Jones K'],
   ])('reads %s as %s', (names, left) => {
     expect(withoutNameMarks(names)).toBe(left);
   });
@@ -556,6 +561,9 @@ describe('withoutNameMarks: degrees', () => {
       'Smith, PT, PhD',
       'Smith J MD',
       'Smith J, Dr. med.',
+      'Smith J, FRCS(I)',
+      'Smith J, MD (Boston)',
+      'Islam R, MD. Rahman',
       'MD, PhD',
       ', MD',
     ].map((name) => [name]),
