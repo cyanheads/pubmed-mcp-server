@@ -4,19 +4,17 @@
  * and PubMed indexes them apart: it drops the sign, so `10 µg/mL` is indexed and searched
  * as `10 g/mL`, and writes the letter as `mu`, so `10 μg/mL` is `10 mug/mL`. A search typed
  * with one misses the records that print the other. {@link spellQuery} sends an amount in
- * quotes, in grams, metres, moles, or molar, both ways and any other mu as the letter, and
- * says what that finds or misses. (#396)
+ * quotes both ways where few records print it without the mu ({@link AMOUNT}), and any other
+ * mu as the letter, and says what that finds or misses. (#396, #403)
  * @module src/mcp-server/tools/definitions/_micro-sign
  */
 
 import { McpError } from '@cyanheads/mcp-ts-core/errors';
 import { fieldTagKind, holdsRecordText } from '@/services/ncbi/field-tags.js';
-import { clauseKey, greekMu, ordinaryLetters } from './_letters.js';
+import { clauseKey, GREEK_MU, greekMu, MICRO_SIGN, ordinaryLetters } from './_letters.js';
 import { readTerms, type Span } from './_query-terms.js';
 import { markdownCodeSpan } from './_text.js';
 
-const MICRO_SIGN = '\u00b5';
-const GREEK_MU = '\u03bc';
 const EITHER = /[\u00b5\u03bc]/g;
 
 /** A run of Greek letters with their accents, the micro sign read as one of them. */
@@ -35,16 +33,22 @@ const holdsMu = (text: string) => (text.match(GREEK_RUN) ?? []).some(isSymbol);
 const respelled = (text: string, mu: string) =>
   text.replace(GREEK_RUN, (run) => (isSymbol(run) ? run.replace(EITHER, mu) : greekMu(run)));
 
+/** What stands between a unit and the one it is per: a slash, a point, a bracket, `per`, or a space. */
+const PER = String.raw`(?:[\s\p{Cf}/.\u00b7\u22c5(]|per\b)+`;
+
 /**
- * An amount in grams, metres, moles, or molar: a number, spaces or hyphens, and the unit.
- * Publishers' pages put a zero-width space in that gap. A number before any other unit is
- * common without the mu, so the micro sign there finds little else: of 12,020 records with
- * `20 s`, 2 in 100 print `20 µs`, and the Greek letter finds 299. So is one before a unit
- * that a wildcard ends: `10 µM*` runs as `10 m*`, which `10 months` and `10 mg` match, and
- * both spellings find 654,153 records where the Greek letter finds 30,378.
+ * An amount in micrograms per mL, per m3, or per kg per minute: a number, spaces or hyphens,
+ * and the unit. Publishers' pages put a zero-width space in that gap.
+ *
+ * These are the units whose amounts are rare without the mu, so that the micro sign, which
+ * PubMed drops, finds little else. Of the records it alone finds, read at amounts from 0.05
+ * to 1,000, 93, 82, and 97 in 100 print `µ`; for grams per kg it is 38, per litre 30, per dL
+ * 9, for grams alone 29, and for molar and metres, which PubMed reads alike, 44.
  */
-const AMOUNT =
-  /\p{N}[\s\p{Pd}\p{Cf}\u2212]*[\u00b5\u03bc](?:[gG]m?|[mM](?:ol(?:es?|ar)?)?)(?![\p{L}*])/u;
+const AMOUNT = new RegExp(
+  String.raw`\p{N}[\s\p{Pd}\p{Cf}\u2212]*[\u00b5\u03bc][gG]m?${PER}(?:[mM][lL]|m[\s(]*[\p{Pd}\u2212\u207b]?[3\u00b3]|[kK][gG](?:\(?[\p{Pd}\u2212\u207b][1\u00b9]\)?)?${PER}min(?:utes?)?)(?![\p{L}\p{N}])`,
+  'u',
+);
 
 /** Each {@link AMOUNT} among unquoted words, from the start of its number to the end of its unit. */
 const WHOLE_AMOUNT = new RegExp(`(?<![\\p{N}.,])[\\p{N}.,]*${AMOUNT.source}\\S*`, 'gu');
@@ -84,7 +88,7 @@ interface MuTerm {
 function muTerm(words: string, quoted: boolean, tag: string): MuTerm {
   const inner = quoted ? words.slice(1, -1) : words;
   const plain = withoutMu(inner);
-  // An unquoted amount finds the sign once it is in quotes, where it is sent both ways.
+  // An unquoted {@link AMOUNT} finds the sign once it is in quotes, where it is sent both ways.
   const amounts = quoted ? [] : (inner.match(WHOLE_AMOUNT) ?? []);
   const phrases = amounts.map((amount) => `"${amount.replace(AROUND_AMOUNT, '')}"`);
   const rest = quoted ? `"${plain}"` : plain;
@@ -130,12 +134,12 @@ function greekSentence(terms: readonly MuTerm[]): string {
  * `written` as it is sent to PubMed, its letters in another style made ordinary
  * ({@link ordinaryLetters}), with what to say about its mu:
  *
- * - An amount in quotes (`"10 µg/mL"[tiab]`), in a unit {@link AMOUNT} names, goes out in both
+ * - An amount in quotes, in a unit {@link AMOUNT} names (`"10 µg/mL"[tiab]`), goes out in both
  *   spellings, as one group with the phrase's field tag on each:
  *   `("10 µg/mL"[tiab] OR "10 μg/mL"[tiab])`. Where that group would turn off a field tag
  *   after other parentheses, it goes out as the next one does.
  * - Any other mu goes out as the Greek letter. The sign there would be too broad: PubMed
- *   reads `µ-opioid receptor` as `opioid receptor`, `µCT` as `CT`, and `20 µs` as `20 s`.
+ *   reads `µ-opioid receptor` as `opioid receptor`, `µCT` as `CT`, and `2 µg/kg` as `2 g/kg`.
  * - In an indexed field, such as MeSH, it goes out as the letter with nothing said, since
  *   the index spells the letter out.
  * - A query that already holds both characters is sent as written.

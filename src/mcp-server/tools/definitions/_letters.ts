@@ -161,13 +161,19 @@ export function ordinaryLetters(text: string): string {
   });
 }
 
+/** The micro sign `µ`, which looks the same as {@link GREEK_MU}. */
+export const MICRO_SIGN = '\u00b5';
+
+/** The Greek letter mu `μ`. */
+export const GREEK_MU = '\u03bc';
+
 /**
  * `text` with the micro sign (U+00B5) as the Greek letter mu it looks the same as.
  * PubMed and MeSH drop the sign, so `5 µg` would be searched as `5 g`, and read the
  * letter as `mu`. Linear in `text`.
  */
 export function greekMu(text: string): string {
-  return text.replaceAll('\u00b5', '\u03bc');
+  return text.replaceAll(MICRO_SIGN, GREEK_MU);
 }
 
 /**

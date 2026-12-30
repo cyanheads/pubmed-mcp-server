@@ -117,13 +117,13 @@ describe('pubmed_search_articles: an amount in quotes is searched in both spelli
       answer({
         count: 0,
         idList: [],
-        warningList: { QuotedPhraseNotFound: ['"77 g zzq"[tiab]', '"77 mug zzq"[tiab]'] },
+        warningList: { QuotedPhraseNotFound: ['"77 g/mL zzq"[tiab]', '"77 mug/mL zzq"[tiab]'] },
       }),
     );
-    const { structured } = await search({ query: `"77 ${MICRO}g zzq"[tiab]` });
+    const { structured } = await search({ query: `"77 ${MICRO}g/mL zzq"[tiab]` });
 
     expect(structured.notice).toContain(
-      'PubMed matched nothing for `"77 g zzq"[tiab]`, `"77 mug zzq"[tiab]`, so those clauses contributed no results.',
+      'PubMed matched nothing for `"77 g/mL zzq"[tiab]`, `"77 mug/mL zzq"[tiab]`, so those clauses contributed no results.',
     );
   });
 
@@ -176,6 +176,23 @@ describe('pubmed_search_articles: any other mu is searched as the Greek letter (
     expect(terms()).toEqual([`${MU}CT[tiab] AND bone`]);
     expect(structured.effectiveQuery).toBe(`${MU}CT[tiab] AND bone`);
     const notice = `\`${typed}CT[tiab]\` was searched with the Greek letter \`${MU}\`, which can miss records that print the micro sign \`${MICRO}\`, since PubMed indexes those without it; \`CT[tiab]\` finds them, among others.`;
+    expect(structured.notice).toBe(notice);
+    expect(text).toContain(notice);
+  });
+
+  // `2 g/kg` is a common dose of its own, so the micro sign would find mostly those (#403).
+  it.each([
+    ['the micro sign', MICRO],
+    ['the Greek letter', MU],
+  ])('a quoted dose per kg typed with %s included', async (_label, typed) => {
+    const { structured, text } = await search({
+      query: `"2 ${typed}g/kg"[tiab] AND mice[tiab]`,
+    });
+
+    const term = `"2 ${MU}g/kg"[tiab] AND mice[tiab]`;
+    expect(terms()).toEqual([term]);
+    expect(structured.effectiveQuery).toBe(term);
+    const notice = `\`"2 ${typed}g/kg"[tiab]\` was searched with the Greek letter \`${MU}\`, which can miss records that print the micro sign \`${MICRO}\`, since PubMed indexes those without it; \`"2 g/kg"[tiab]\` finds them, among others.`;
     expect(structured.notice).toBe(notice);
     expect(text).toContain(notice);
   });
@@ -236,6 +253,13 @@ describe('pubmed_find_related: the filter reads a mu the same way (#396)', () =>
       expect(structured.notice).toContain(bothNotice(MICRO));
       expect(text).toContain(bothNotice(MICRO));
     }
+  });
+
+  it('searches a dose per kg as the Greek letter alone (#403)', async () => {
+    const { structured } = await related({ pmid: '32450205', query: `"2 ${MICRO}g/kg"[tiab]` });
+
+    expect(terms()).toEqual([`"2 ${MU}g/kg"[tiab]`]);
+    expect(structured.notice).toContain('`"2 g/kg"[tiab]` finds them, among others.');
   });
 
   it('says nothing to a caller who typed both, whose search is the same one', async () => {
