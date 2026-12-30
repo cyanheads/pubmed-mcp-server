@@ -2,7 +2,8 @@
  * @fileoverview Unit tests for how an unquoted author name is read from ESearch's report
  * (#388): what counts as initials, which names of an `author` filter are to be quoted,
  * which are only noted, which are left alone, and the names a query holds under a field
- * tag, with the linear-time cases. The translations are ESearch's own, 2026-12-28.
+ * tag, with the linear-time cases. The translations are ESearch's own, 2026-12-28, and
+ * those of lists and degrees (#402) 2026-12-29.
  * @module tests/mcp-server/tools/definitions/_author-names.test
  */
 
@@ -170,6 +171,79 @@ describe('readAuthorNames', () => {
     ['nothing that shows how it ran', 'Buckbery S', '"cancer"[All Fields]', []],
   ])('leaves a name with %s', (_, name, translation, unknown) => {
     expect(read(name, translation, ...unknown)).toEqual({ missing: [], split: [], whole: [name] });
+  });
+
+  const SMITH_J = '(j, smith[Investigator] OR smith j[Author] OR smith j[Investigator])';
+  const SMITH_AND_JONES = `${SMITH_J} AND jones k[Author]`;
+  const DOUDNA = '((doudna, ja[Author] OR doudna ja[Author]) AND charpentier e[Author])';
+
+  // PubMed reads each of these marks between two names as it reads a comma. (#402)
+  it.each([
+    ['Smith J / Jones K', SMITH_AND_JONES],
+    ['Smith J/Jones K', SMITH_AND_JONES],
+    ['Smith J & Jones K', SMITH_AND_JONES],
+    ['Smith J + Jones K', SMITH_AND_JONES],
+    ['Smith J and Jones K', SMITH_AND_JONES],
+    ['Smith, J. / Jones, K.', '(smith, j[Author] OR smith, j[Investigator]) AND jones, k[Author]'],
+    [
+      'Smith, John / Jones, K.',
+      '(smith, john[Author] OR smith, john[Investigator]) AND jones, k[Author]',
+    ],
+    ['Doudna JA / Charpentier E, Jinek M', `${DOUDNA} AND jinek m[Author]`],
+    ['Doudna JA, Charpentier E, and Jinek M', `${DOUDNA} AND jinek m[Author]`],
+    [
+      'Doudna, J. A., Charpentier, E., & Jinek, M.',
+      '(doudna ja[Author] OR doudna, j a[Author]) AND charpentier e[Author] AND jinek, m[Author]',
+    ],
+    [
+      'Jennifer Doudna / Emmanuelle Charpentier',
+      'doudna, jennifer[Author] AND charpentier, emmanuelle[Author]',
+    ],
+    ['Garcia-Lopez M / Ma Y', 'garcia lopez m[Author] AND (y, ma[Author] OR ma y[Author])'],
+    // A surname in capitals that reads as a degree, after a mark that only parts names.
+    ['SMITH, J; MA, Y', 'smith, j[Author] AND (y, ma[Author] OR ma y[Author])'],
+    // More words than are read of a name PubMed split.
+    [
+      'Lee A, Kim B, Park C, Choi D, Jung E, Kang F, Cho G, Yoon H',
+      'lee a[Author] AND kim b[Author] AND park c[Author] AND choi d[Author] AND jung e[Author] AND kang f[Author] AND cho g[Author] AND yoon h[Author]',
+    ],
+  ])('leaves the list %j, each name of which PubMed searched', (name, translation) => {
+    expect(read(name, translation)).toEqual({ missing: [], split: [], whole: [name] });
+  });
+
+  it.each([
+    // The first surname went to other fields, though the second is the same word.
+    ['Johnson & Johnson', '"Johnson"[All Fields] AND Johnson[Author]', []],
+    ['Smith & Nephew', '("smith"[All Fields] OR "smiths"[All Fields]) AND Nephew[Author]', []],
+    ['Müller/Schmidt H', '"muller"[All Fields] AND schmidt h[Author]', []],
+    [
+      'HIV/AIDS Clinical Trials Group',
+      '("hiv"[MeSH Terms] OR "hiv"[All Fields]) AND ("aids"[All Fields] AND trials group, clinical[Author])',
+      [],
+    ],
+    // Cut in the wrong place: `Guo` went to the author before it, `Jones` to `Smith J`.
+    [
+      'Cao H, Guo S, Xu Y',
+      '((cao, h guo[Author] OR cao h guo[Author]) AND "S"[All Fields]) AND xu y[Author]',
+      [],
+    ],
+    [
+      'Smith J, Jones, Brown K',
+      '(smith, j jones[Author] OR smith j jones[Author]) AND brown k[Author]',
+      [],
+    ],
+    ['Jones K / Buckbery S', 'jones k[Author] AND S[Author]', ['/', 'Buckbery']],
+    // A person surnamed Mba, not the degree.
+    ['Jane Smith, MBA', 'smith, jane[Author] AND mba[Author]', []],
+    // Degrees its index holds as a person's name, with another or with a place.
+    ['Jane Smith, MD, MS', '(smith, jane[Author] OR jane smith[Author]) AND ms, md[Author]', []],
+    ['Smith John, MD, MSc', '(smith, john[Author] OR smith john[Author]) AND md msc[Author]', []],
+    ['Smith, John, MD, MS', 'smith, john[Author] AND ms, md[Author]', []],
+    ['Jane Smith, MD, Boston', 'smith, jane[Author] AND boston, md[Author]', []],
+  ])('says PubMed split %j', (name, translation, unknown) => {
+    const { split, whole } = read(name, translation, ...unknown);
+    expect(split.map((each) => each.name)).toEqual([name]);
+    expect(whole).toEqual([]);
   });
 
   it('reads each name of a group by itself', () => {
@@ -346,6 +420,150 @@ describe('nameNotices', () => {
   });
 });
 
+/** What to do about each kind of value PubMed has no author for. (#402) */
+describe('nameNotices: the advice for an `author` value', () => {
+  const ORGANIZATION =
+    'earch an organization in `query`, as `"name"[cn]`, without a country or abbreviation after the name.';
+  const LIST = 'Join the names of several authors with AND or OR, as in `Smith J AND Jones K`.';
+  const DEGREE = /Leave out .+ if (?:it is a degree|they are degrees)\./;
+  const noticeFor = (name: string, translation: string, ...unknown: string[]) =>
+    nameNotices(
+      '',
+      report(translation, ...unknown),
+      read(name, translation, ...unknown),
+    ).notices.join(' ');
+
+  it.each([
+    [
+      'a name searched in quotes',
+      'National Institutes of Health US',
+      '"health"[All Fields] AND US[Author]',
+    ],
+    ['a split one', 'KBASE Research Group', '"KBASE"[All Fields] AND research group[Author]'],
+  ])('says where to search an organization, for %s', (_, name, translation) => {
+    const notice = noticeFor(name, translation);
+    expect(notice).toContain(ORGANIZATION);
+    expect(notice).not.toContain(LIST);
+    expect(notice).not.toMatch(DEGREE);
+  });
+
+  it.each([
+    ['Cao H, Guo S, Xu Y', 'cao h guo[Author] AND "S"[All Fields] AND xu y[Author]'],
+    ['Müller/Schmidt H', '"muller"[All Fields] AND schmidt h[Author]'],
+    ['Smith J & Jones Qqqq', 'smith j[Author] AND "jones"[All Fields] AND Qqqq[Author]'],
+  ])('says how to join the authors of %j', (name, translation) => {
+    expect(noticeFor(name, translation)).toContain(LIST);
+  });
+
+  it.each([
+    ['Buckbery, S', 'S[Author]', 'Buckbery'],
+    ['Olivé, Renata', '"Renata"[All Fields] AND Olive[Author]'],
+  ])('takes the comma of %j for the name’s own', (name, translation, ...unknown) => {
+    expect(noticeFor(name, translation, ...unknown)).not.toContain(LIST);
+  });
+
+  it.each([
+    [
+      'Jane Smith, MD',
+      '"Jane"[All Fields] AND smith, md[Author]',
+      'Leave out `MD` if it is a degree.',
+    ],
+    [
+      'John Smith, MD, PhD',
+      '(smith, john[Author] OR john smith[Author]) AND md phd[Author]',
+      'Leave out `MD`, `PhD` if they are degrees.',
+    ],
+    [
+      'Jane Smith, MD, MS',
+      '(smith, jane[Author] OR jane smith[Author]) AND ms, md[Author]',
+      'Leave out `MD`, `MS` if they are degrees.',
+    ],
+    ['Smith J MD', '"smith"[All Fields] AND j, md[Author]', 'Leave out `MD` if it is a degree.'],
+    ['Smith J, MA', '"smith"[All Fields] AND j, ma[Author]', 'Leave out `MA` if it is a degree.'],
+    ['SMITH J, PHD', 'smith j[Author] AND phd[Author]', 'Leave out `PHD` if it is a degree.'],
+    [
+      'Jane Smith, M.D.',
+      '"Jane"[All Fields] AND smith, m d[Author]',
+      'Leave out `M.D.` if it is a degree.',
+    ],
+  ])('says to leave out the degree of %j', (name, translation, sentence) => {
+    const notice = noticeFor(name, translation);
+    expect(notice).toContain(sentence);
+    expect(notice).not.toContain(LIST);
+  });
+
+  it.each([
+    ['Buckbery MD', 'MD[Author]', 'Buckbery'],
+    ['Buckbery, JD', 'JD[Author]', 'Buckbery'],
+    ['Buckbery Md', '"Buckbery"[All Fields] AND Md[Author]'],
+  ])(
+    'takes what follows the one surname of %j for initials or a name',
+    (name, translation, ...unknown) => {
+      expect(noticeFor(name, translation, ...unknown)).not.toMatch(DEGREE);
+    },
+  );
+});
+
+describe('withoutNameMarks: degrees', () => {
+  it.each([
+    ['Smith J, MD', 'Smith J'],
+    ['Smith JA, M.D., Ph.D.', 'Smith JA'],
+    ['Smith, J., MD/PhD', 'Smith, J.'],
+    ['Smith J. A., MD PhD', 'Smith J. A.'],
+    ['van der Berg J-P, PharmD', 'van der Berg J-P'],
+    ['Smith J, M.P.H.', 'Smith J'],
+    ['Smith J, MD OR Jones K, PhD', 'Smith J OR Jones K'],
+    ['Smith J, MD, Jones K, RN, MS', 'Smith J, Jones K'],
+    ['Smith J, MD / Jones K, DVM', 'Smith J / Jones K'],
+    ['Smith J, MBBS and Jones K', 'Smith J and Jones K'],
+    ['(Smith J, MD) NOT Jones K, JD[1au]', '(Smith J) NOT Jones K[1au]'],
+    ['Smith Jᵃ, MDᵇ, et al.', 'Smith J'],
+    ['Garcia Lopez, JA, MD', 'Garcia Lopez, JA'],
+    ['Smith PT, MD', 'Smith PT'],
+  ])('reads %s as %s', (names, left) => {
+    expect(withoutNameMarks(names)).toBe(left);
+  });
+
+  // Each can be a person's initials, forename, or surname, so PubMed decides.
+  it.each(
+    [
+      'Smith MD',
+      'Smith, MD',
+      'Smith, M. D.',
+      'Smith, MD, PhD',
+      'Smith MD, PhD',
+      'Smith M.D., PhD',
+      'Garcia Lopez, MD',
+      'de Jong, MD',
+      'Messer, MS',
+      'Islam, Md',
+      'Islam R, Md',
+      'Smith J, Ma D',
+      'Smith J, MD Rahman',
+      'Smith J, MS Lee',
+      'Smith J, Jr',
+      'Smith J, III',
+      'Smith J, MA',
+      'Smith J, BA',
+      'Smith J, DO',
+      'SMITH J, MD',
+      'WU Y, MD',
+      'Jane Smith, MD',
+      'John Smith, MD, PhD',
+      'Jane Smith, MSN, RN',
+      'Jane Smith, DMD, PhD',
+      'Jane Smith, PT, PhD',
+      'Smith, PT, PhD',
+      'Smith J MD',
+      'Smith J, Dr. med.',
+      'MD, PhD',
+      ', MD',
+    ].map((name) => [name]),
+  )('sends %s as written', (name) => {
+    expect(withoutNameMarks(name)).toBe(name);
+  });
+});
+
 describe('withoutNameMarks', () => {
   it.each([
     ['Smith Jᵃ', 'Smith J'],
@@ -389,6 +607,13 @@ describe('author names — linear time', () => {
     ['separators before no et al', (n) => `J${' ,'.repeat(n / 2)}x`],
     ['an et al that never ends', (n) => `J et${' .'.repeat(n / 2)}x`],
     ['the start of an et al', (n) => `${'et . '.repeat(n / 5)}[au]`],
+    ['names with a degree', (n) => 'Smith J, MD OR '.repeat(n / 15)],
+    ['degrees in a row', (n) => `Smith J, ${'MD, '.repeat(n / 4)}x`],
+    ['a degree and a long gap', (n) => `Smith J, MD${' ,'.repeat(n / 2)}x`],
+    ['a comma and a long gap', (n) => `Smith J,${' '.repeat(n)}MDx`],
+    ['long gaps with no comma', (n) => `Smith J${' '.repeat(n)}x`],
+    ['commas before no degree', (n) => `Smith J${', '.repeat(n / 2)}x`],
+    ['slashes', (n) => `${'Smith J/'.repeat(n / 8)}[au]`],
   ];
 
   it.each(SHAPES)(

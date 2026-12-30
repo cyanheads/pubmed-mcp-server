@@ -37,12 +37,68 @@ const NAME_MARKS = new RegExp(
 /** The `et al.` that ends a pasted author list, with what sets it off from the name before it. */
 const CLOSING_ET_AL = /(?<=[^\s,;])[\s,;]+et[\s.]+al(?!\p{L})\.?/giu;
 
+/** Degrees a byline puts after a name. */
+const DEGREES =
+  'MD PhD PHD MPH MSc BSc MS BS MBA MBBS MBChB PharmD DrPH ScD DPhil RN DVM DDS JD FRCP FRCS'.split(
+    ' ',
+  );
+
+/** Degrees that are also common surnames (`Ma Y`), so none is ever left out of a name. */
+const DEGREES_OR_SURNAMES = ['MA', 'BA', 'DO'];
+
+/** Every degree, and every surname that reads as one. */
+const DEGREE_LIKE = [...DEGREES, ...DEGREES_OR_SURNAMES];
+
+/** Any of `degrees` as written, or with a period after each part (`M.D.`, `Ph.D.`). */
+const degreePattern = (degrees: readonly string[]) =>
+  `(?:${degrees.map((degree) => `${degree}|${degree.replace(/[A-Z][a-z]*(?=[A-Z])/g, String.raw`$&\.\s?`)}\\.?`).join('|')})`;
+
+/** What a name in an `author` value ends at. */
+const NAME_END = String.raw`(?=\s*(?:$|[,;\/&+\(\)\[]|(?:AND|OR|NOT|and)(?![\p{L}\p{N}])))`;
+
+/** The degrees after a comma that end a name. */
+const CLOSING_DEGREES = new RegExp(
+  String.raw`,\s*${degreePattern(DEGREES)}(?:[\s,\/]+${degreePattern(DEGREES)})*${NAME_END}`,
+  'gu',
+);
+
 /**
- * An `author` filter value without what a byline puts after a name: its marks, and `et al.`.
- * PubMed would look either up as part of the name. Linear in `names`.
+ * A surname and its initials, at the end of a text: one to three capitals after a word that
+ * holds a lower-case letter. In a name all in capitals a short surname reads as initials.
+ */
+const SURNAME_AND_INITIALS =
+  /\p{Ll}[\p{L}'’-]*[\s,]+(?<initials>\p{Lu}(?:[.\s-]{0,2}\p{Lu}){0,2}\.?)\s*$/u;
+
+/**
+ * What a byline prints after a comma for a qualification {@link DEGREES} leaves out
+ * (`Jane Smith, MSN, RN`), and seldom for initials: any three capitals, or one of these pairs.
+ */
+const CREDENTIAL = /,\s*(?:\p{Lu}{3}|DC|NP|OD|OT|PA|PT|RD)\s*$/u;
+
+/** Most characters read before a degree, for the surname and initials it follows. */
+const MAX_HEAD_CHARS = 64;
+
+/**
+ * `names` without the degrees that follow a comma after a person's initials
+ * (`Smith J, MD, PhD`). Anywhere else a degree can be the person's own initials, forename, or
+ * surname (`Garcia Lopez, MD`, `Islam, Md`), as can initials that read as one (`Smith MD, PhD`,
+ * `Smith, PT, PhD`), so it stays, and {@link degreesIn} names it for the notice. Of 28,421
+ * authors in PubMed records, in 14 spellings each, none loses part of the name. (#402)
+ */
+const withoutDegrees = (names: string) =>
+  names.replace(CLOSING_DEGREES, (degrees, at: number) => {
+    const head = names.slice(Math.max(0, at - MAX_HEAD_CHARS), at);
+    const initials = SURNAME_AND_INITIALS.exec(head)?.groups?.initials?.replace(/\P{L}/gu, '');
+    const follows = initials && !DEGREE_LIKE.includes(initials) && !CREDENTIAL.test(head);
+    return follows ? '' : degrees;
+  });
+
+/**
+ * An `author` filter value without what a byline puts after a name: its marks, `et al.`, and
+ * a degree after initials. PubMed would look each up as part of the name. Linear in `names`.
  */
 export const withoutNameMarks = (names: string) =>
-  names.replace(CLOSING_ET_AL, '').replace(NAME_MARKS, '');
+  withoutDegrees(names.replace(CLOSING_ET_AL, '').replace(NAME_MARKS, ''));
 
 /** A {@link nameKey} whatever the order of its words: PubMed writes `JQ Smith` as `smith, jq`. */
 const anyOrder = (key: string) => [...key].sort().join('');
@@ -139,6 +195,66 @@ export function nameReport(
 
 type SearchReport = Pick<ESearchResult, 'errorList' | 'queryTranslation' | 'warningList'>;
 
+/** What PubMed reads between two names of a list, and in `Smith, J.` between the parts of one. */
+const LIST_MARK = /[,;/&+]|(?<![\p{L}\p{N}])and(?![\p{L}\p{N}])/giu;
+
+/** Most parts a {@link LIST_MARK} cuts one name into: `Smith, J., Jr`. */
+const MAX_NAME_PARTS = 3;
+
+/** The stretches of `name` between its {@link LIST_MARK}s that hold a letter or digit. */
+function betweenMarks(name: string): { end: number; start: number }[] {
+  const stretches: { end: number; start: number }[] = [];
+  let start = 0;
+  for (const { 0: mark, index } of name.matchAll(LIST_MARK)) {
+    stretches.push({ start, end: index });
+    start = index + mark.length;
+  }
+  stretches.push({ start, end: name.length });
+  return stretches.filter(({ start, end }) => nameKey(name.slice(start, end)) !== '');
+}
+
+/** Whether `text` is a surname with initials after it, so that what follows a mark is another name. */
+const endsInInitials = (text: string) => {
+  const words = wordsOf(text);
+  const last = words.at(-1);
+  return words.length > 1 && last !== undefined && isInitials(text.slice(last.start, last.end));
+};
+
+/** A part of a name that is a degree alone. */
+const LONE_DEGREE = new RegExp(String.raw`^\s*${degreePattern(DEGREE_LIKE)}\s*$`, 'u');
+
+/**
+ * Whether `name` is a list of names PubMed searched each of, one it cut in another place
+ * (`Smith J, Jones` as one person) being none. A single word is no name of a list: PubMed
+ * searches a surname before another name in other fields (`Johnson & Johnson`), and a degree
+ * as the surname of someone else (`Jane Smith, MBA`). Nor is a degree after a comma with what
+ * follows it, which its index can hold as a person (`md, ms` in `Jane Smith, MD, MS`).
+ * Linear in `name`. (#402)
+ */
+function isSearchedList(name: string, names: ReadonlySet<string>): boolean {
+  const parts = betweenMarks(name);
+  let found = 0;
+  for (let first = 0; first < parts.length; found += 1) {
+    const { start = 0, end } = parts[first] ?? {};
+    const sinceLast = name.slice(parts[first - 1]?.end ?? start, start);
+    if (/^[\s,]+$/.test(sinceLast) && LONE_DEGREE.test(name.slice(start, end))) return false;
+    let next = first;
+    for (let last = first; last < Math.min(parts.length, first + MAX_NAME_PARTS); last += 1) {
+      const text = name.slice(start, parts[last]?.end);
+      if (wordsOf(text).length > 1 && !isInitials(text) && names.has(anyOrder(nameKey(text)))) {
+        next = last + 1;
+        break;
+      }
+      const following = parts[last + 1];
+      const more = following && name.slice(following.start, following.end);
+      if (!more || (endsInInitials(text) && !isInitials(more))) break;
+    }
+    if (next === first) return false;
+    first = next;
+  }
+  return found > 1;
+}
+
 /** A name PubMed did not search whole, by what it did with each part, as written. */
 interface SplitName {
   /** Words it does not know. */
@@ -160,20 +276,13 @@ interface Part {
 /**
  * The parts PubMed split `name` into, in order, or `undefined` when it searched the name
  * whole, dropped it whole, or left no sign of either. A list of names (`Smith J, Jones
- * K`), which PubMed searches as each of them, is whole when each is. Linear in `name`.
+ * K`), which PubMed searches as each of them, is whole when each is ({@link isSearchedList}).
+ * Linear in `name`.
  */
 function partsOf(name: string, report: NameReport): Part[] | undefined {
   if (!canSplit(name)) return;
   const { names, sentBack, unknown } = report;
-  if (!sentBack) {
-    if (names.has(anyOrder(nameKey(name)))) return;
-    // In `Smith, J.; Jones, K.` the commas are the names' own.
-    const listed = name
-      .split(name.includes(';') ? ';' : ',')
-      .filter((entry) => nameKey(entry) !== '');
-    const isName = (entry: string) => names.has(anyOrder(nameKey(entry))) && !isInitials(entry);
-    if (listed.length > 1 && listed.every(isName)) return;
-  }
+  if (!sentBack && (names.has(anyOrder(nameKey(name))) || isSearchedList(name, names))) return;
 
   const words = wordsOf(name).slice(-MAX_NAME_WORDS);
   const kindOf = (run: readonly Word[]): Part['kind'] | undefined => {
@@ -370,14 +479,62 @@ function splitSentence(
 /** How the notices say an author is not in the index the `author` filter searches. */
 const NOT_INDEXED = "PubMed's author index has no entry for";
 
+/** A degree, or what can be one, that ends a name, with what sets it off from the name. */
+const LAST_DEGREE = new RegExp(
+  String.raw`(?<=[\s,\/])${degreePattern(DEGREE_LIKE)}${NAME_END}`,
+  'gu',
+);
+
+/** The degrees in `name`, as written, each after more than a surname, which could be initials. */
+const degreesIn = (name: string) =>
+  Array.from(name.matchAll(LAST_DEGREE)).flatMap(({ 0: degree, index }) =>
+    wordsOf(name.slice(0, index)).length > 1 ? [degree] : [],
+  );
+
+/** Whether `name`, its degrees aside, reads as several names: `Cao H, Guo S`, not `Olivé, Renata`. */
+function readsAsList(name: string): boolean {
+  const text = name.replace(LAST_DEGREE, '');
+  const parts = betweenMarks(text);
+  return parts.some(({ end }, index) => {
+    const next = parts[index + 1];
+    if (!next) return false;
+    return (
+      /[^\s,.]/.test(text.slice(end, next.start)) ||
+      (wordsOf(text.slice(0, end)).length > 1 && !isInitials(text.slice(next.start, next.end)))
+    );
+  });
+}
+
+/**
+ * The advice for names of the `author` filter that PubMed does not hold, beside the one for a
+ * misspelled person. Nothing in a value tells an organization, which PubMed holds as a
+ * corporate author, so that is said of every one. A country or abbreviation after its name
+ * is no part of it there: `"National Institutes of Health (US)"[cn]` matches nothing, and
+ * the name alone 293 articles. (#402)
+ */
+function otherAdvice(names: readonly string[]): string {
+  const degrees = [...new Set(names.flatMap(degreesIn))];
+  return [
+    'Search an organization in `query`, as `"name"[cn]`, without a country or abbreviation after the name.',
+    ...(names.some(readsAsList)
+      ? ['Join the names of several authors with AND or OR, as in `Smith J AND Jones K`.']
+      : []),
+    ...(degrees.length > 0
+      ? [
+          `Leave out ${spans(degrees)} if ${degrees.length === 1 ? 'it is a degree' : 'they are degrees'}.`,
+        ]
+      : []),
+  ].join(' ');
+}
+
 /**
  * The sentences for names of the `author` filter that PubMed split. A real author typed
- * given name first (`Renata Olivé`) and an organization, which PubMed holds as a corporate
- * author, are split like a misspelled name, so the advice covers all three.
+ * given name first (`Renata Olivé`) is split like a misspelled name, so the advice covers
+ * both.
  */
 function splitAuthorNotice(split: readonly SplitName[]): string {
   const sentences = split.map((read) => splitSentence(read, 'name', NOT_INDEXED));
-  return `${sentences.join(' ')} Check the spelling, and write a person's surname first, as in \`Smith J\`; search an organization in \`query\`, as \`"name"[cn]\`.`;
+  return `${sentences.join(' ')} Check the spelling, and write a person's surname first, as in \`Smith J\`. ${otherAdvice(split.map(({ name }) => name))}`;
 }
 
 /** The sentences for names of a query that PubMed split, the first shown in the form it never splits. */
@@ -415,7 +572,7 @@ export function nameNotices(
     const [left, sent] =
       missing.length === 1 ? ['the name', 'it was'] : ['these names', 'each was'];
     notices.push(
-      `${NOT_INDEXED} ${spans(missing)}. Left unquoted, ${left} would match other authors by initials alone, so ${sent} searched in double quotes and matched nothing. Check the spelling, the initials, and that the surname comes first, as in \`Smith J\`, or search the surname alone.`,
+      `${NOT_INDEXED} ${spans(missing)}. Left unquoted, ${left} would match other authors by initials alone, so ${sent} searched in double quotes and matched nothing. Check the spelling, the initials, and that the surname comes first, as in \`Smith J\`, or search the surname alone. ${otherAdvice(missing)}`,
     );
   }
   if (unread.length > 0) {

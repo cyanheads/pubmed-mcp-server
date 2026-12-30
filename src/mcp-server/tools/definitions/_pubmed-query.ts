@@ -615,7 +615,8 @@ export function queryNotices(
     ...(warningList?.PhraseNotFound ?? []),
     // An amount searched in both spellings matched when either did. (#396)
     ...withoutHalfMatched(matchedNothing, query),
-  ].filter((phrase) => !(anyDropped && OPERATOR.test(phrase)));
+    // The `/` between two authors is reported as a word not found. (#402)
+  ].filter((phrase) => /[\p{L}\p{N}]/u.test(phrase) && !(anyDropped && OPERATOR.test(phrase)));
 
   // ESearch reports a Greek word as the names of its letters, which the caller never
   // wrote, so it is named as written. A quoted phrase holding one keeps its own

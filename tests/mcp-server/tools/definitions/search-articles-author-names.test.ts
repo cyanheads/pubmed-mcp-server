@@ -90,7 +90,7 @@ const down = () =>
 
 const METHYLATION = '"methylation"[MeSH Terms]';
 const NOT_LISTED = (names: string) =>
-  `PubMed's author index has no entry for ${names}. Left unquoted, the name would match other authors by initials alone, so it was searched in double quotes and matched nothing. Check the spelling, the initials, and that the surname comes first, as in \`Smith J\`, or search the surname alone.`;
+  `PubMed's author index has no entry for ${names}. Left unquoted, the name would match other authors by initials alone, so it was searched in double quotes and matched nothing. Check the spelling, the initials, and that the surname comes first, as in \`Smith J\`, or search the surname alone. Search an organization in \`query\`, as \`"name"[cn]\`, without a country or abbreviation after the name.`;
 
 beforeEach(() => {
   mockESearch.mockReset();
@@ -199,7 +199,7 @@ describe('an author name with only its initials left to search', () => {
     const { structured } = await search({ author: 'Buckbery S OR Qqqqx AB OR Smith JQ' });
 
     expect(structured.notice).toBe(
-      "PubMed's author index has no entry for `Buckbery S`, `Qqqqx AB`. Left unquoted, these names would match other authors by initials alone, so each was searched in double quotes and matched nothing. Check the spelling, the initials, and that the surname comes first, as in `Smith J`, or search the surname alone.",
+      'PubMed\'s author index has no entry for `Buckbery S`, `Qqqqx AB`. Left unquoted, these names would match other authors by initials alone, so each was searched in double quotes and matched nothing. Check the spelling, the initials, and that the surname comes first, as in `Smith J`, or search the surname alone. Search an organization in `query`, as `"name"[cn]`, without a country or abbreviation after the name.',
     );
   });
 
@@ -395,7 +395,7 @@ describe('an author name in a term ESearch sends back unmapped with its matches'
 
 describe('an author name PubMed searches another name for', () => {
   const ADVICE =
-    'Check the spelling, and write a person\'s surname first, as in `Smith J`; search an organization in `query`, as `"name"[cn]`.';
+    'Check the spelling, and write a person\'s surname first, as in `Smith J`. Search an organization in `query`, as `"name"[cn]`, without a country or abbreviation after the name.';
 
   it.each([
     [
@@ -531,6 +531,84 @@ describe('a mark that ends an author name copied from a byline', () => {
     answers({ 'Mc Donald J[Author]': answer(900, 'mc donald j[Author]') });
     const { structured } = await search({ author: 'Mᶜ Donald J' });
     expect(structured.effectiveQuery).toBe('Mc Donald J[Author]');
+  });
+});
+
+/** ESearch's own answers, 2026-12-29. (#402) */
+describe('a list of authors, an organization, and a degree', () => {
+  const PAIR =
+    '(j, smith[Investigator] OR smith j[Author] OR smith j[Investigator]) AND jones k[Author]';
+
+  it('says nothing of a list whose names PubMed searched, and sends it as written', async () => {
+    answers({ 'Smith J / Jones K[Author]': answer(60, PAIR) });
+    const { structured } = await search({ author: 'Smith J / Jones K' });
+
+    expect(structured).toMatchObject({
+      totalCount: 60,
+      effectiveQuery: 'Smith J / Jones K[Author]',
+    });
+    expect(structured.notice).toBeUndefined();
+  });
+
+  it('names no `/` as a term PubMed matched nothing for', async () => {
+    answers({
+      'Jones K / Buckbery S[Author]': answer(0, 'jones k[Author] AND S[Author]', {
+        unknown: ['/', 'Buckbery'],
+      }),
+    });
+    const { structured, text } = await search({ author: 'Jones K / Buckbery S' });
+
+    expect(structured.notice).toContain('it dropped `Buckbery` and searched for the names');
+    expect(structured.notice).toContain('Join the names of several authors with AND or OR');
+    expect(structured.notice).not.toContain('matched nothing');
+    expect(text).not.toContain('`/`');
+  });
+
+  it('points an organization with a country after it at the corporate author field', async () => {
+    const name = 'National Institutes of Health US';
+    answers({
+      [`${name}[Author]`]: answer(0, '"national institutes of health"[All Fields] AND US[Author]'),
+      [`"${name}"[Author]`]: answer(0, `"${name}"[Author]`),
+    });
+    const { structured, text } = await search({ author: 'National Institutes of Health (US)' });
+
+    expect(structured.notice).toBe(NOT_LISTED(`\`${name}\``));
+    expect(text).toContain('without a country or abbreviation after the name');
+  });
+
+  it('searches a name without the degree after its initials, and shows what it searched', async () => {
+    answers({ 'Smith J[Author]': answer(35_319, 'smith j[Author]') });
+    const { structured, text } = await search({ author: 'Smith J, MD, PhD' });
+
+    expect(structured).toMatchObject({
+      totalCount: 35_319,
+      effectiveQuery: 'Smith J[Author]',
+      appliedFilters: { author: 'Smith J' },
+    });
+    expect(structured.notice).toBeUndefined();
+    expect(text).toContain('**Effective Query:** `Smith J[Author]`');
+  });
+
+  it('still searches a name PubMed does not hold in quotes once its degree is out', async () => {
+    answers({
+      'Buckbery J[Author]': answer(4_000, 'J[Author]', { unknown: ['Buckbery'] }),
+      '"Buckbery J"[Author]': answer(0, '"Buckbery J"[Author]'),
+    });
+    const { structured } = await search({ author: 'Buckbery J, PhD' });
+
+    expect(structured).toMatchObject({ totalCount: 0, notice: NOT_LISTED('`Buckbery J`') });
+  });
+
+  it('sends a degree after a full name as written, and says to leave it out', async () => {
+    const term = 'John Smith, MD, PhD[Author]';
+    answers({
+      [term]: answer(0, '(smith, john[Author] OR john smith[Author]) AND md phd[Author]'),
+    });
+    const { structured, text } = await search({ author: 'John Smith, MD, PhD' });
+
+    expect(structured.effectiveQuery).toBe(term);
+    expect(structured.notice).toContain('Leave out `MD`, `PhD` if they are degrees.');
+    expect(text).toContain('Leave out `MD`, `PhD` if they are degrees.');
   });
 });
 
