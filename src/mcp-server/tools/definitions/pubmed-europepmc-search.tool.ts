@@ -7,7 +7,8 @@
  * `maxResults` are accepted as aliases for `pageSize`, and a `pageSize` past the
  * per-call cap is served at the cap with a notice. A `query` with no search
  * term (`()`, `<b></b>`) or a blank `cursorMark` is rejected before Europe PMC
- * is called. A lower-case `sources` code is read as its upper-case form.
+ * is called. A lower-case `sources` code is read as its upper-case form. A term with
+ * a micro sign or a Greek mu is searched with both (`_europepmc-query.ts`).
  * The total hit count rides in `output` so `format()` can state it in the
  * header, and `searchUrl` opens the source-filtered query Europe PMC actually
  * ran.
@@ -38,6 +39,7 @@ import {
   EDAM_PUBMED_ID,
   SCHEMA_SEARCH_ACTION,
 } from './_concepts.js';
+import { europePmcQuery } from './_europepmc-query.js';
 import { EpmcNoticeSchema, epmcRecordFields, epmcRecordLines } from './_europepmc-record.js';
 import { pageSizeCeiling, pageSizeClampNotice } from './_page-size.js';
 import { europePmcSourceInputSchema } from './_schemas.js';
@@ -154,7 +156,7 @@ export const pubmedEuropepmcSearchTool = tool('pubmed_europepmc_search', {
       .string()
       .min(1)
       .describe(
-        'Europe PMC search query. Supports field tokens like `AUTH:"<name>"`, `JOURNAL:"<title>"`, `TITLE:"<words>"`, `PUB_YEAR:[2020 TO 2024]`, `DOI:"..."`, `EXT_ID:<pmid> AND SRC:MED`, `PMCID:PMC<digits>`. Identifier tokens may be quoted or unquoted — this tool wraps every query with its `sources` filter, and Europe PMC honors a quoted identifier inside that wrapper. A PubMed-indexed article resolves under `SRC:MED`, not `SRC:PMC`, whichever identifier is used. Free text is matched broadly across abstract/title/keywords. A query with no search term — blank once HTML entities are decoded and markup, parentheses, and invisible characters are disregarded, such as `()` or `<b></b>` — is rejected; any other query is sent as written.',
+        'Europe PMC search query. Supports field tokens like `AUTH:"<name>"`, `JOURNAL:"<title>"`, `TITLE:"<words>"`, `PUB_YEAR:[2020 TO 2024]`, `DOI:"..."`, `EXT_ID:<pmid> AND SRC:MED`, `PMCID:PMC<digits>`. Identifier tokens may be quoted or unquoted — this tool wraps every query with its `sources` filter, and Europe PMC honors a quoted identifier inside that wrapper. A PubMed-indexed article resolves under `SRC:MED`, not `SRC:PMC`, whichever identifier is used. Free text is matched broadly across abstract/title/keywords. A query with no search term — blank once HTML entities are decoded and markup, parentheses, and invisible characters are disregarded, such as `()` or `<b></b>` — is rejected; any other query is sent as written, except that each phrase or word with the micro sign `µ` or the Greek letter `μ` is searched with both, whichever is typed (`(TITLE:µCT OR TITLE:μCT)`), since records print either; a query that holds both characters keeps them as written.',
       ),
     pageSize: z
       .number()
@@ -338,7 +340,7 @@ export const pubmedEuropepmcSearchTool = tool('pubmed_europepmc_search', {
     // applies pubmed_search_articles' rule: markup stripped, entities decoded,
     // parentheses and invisible characters disregarded. Europe PMC would search
     // `<b></b>` as the word `b`, but that is no term the caller wrote. The
-    // sanitized copy only decides blankness; the query is sent as written. (#176)
+    // sanitized copy only decides blankness; the caller's own query is sent. (#176)
     const checkedQuery = await sanitization.sanitizeString(input.query, { context: 'text' });
     if (!hasVisibleText(checkedQuery.replace(/[()]/g, ''))) {
       throw ctx.fail(
@@ -369,7 +371,7 @@ export const pubmedEuropepmcSearchTool = tool('pubmed_europepmc_search', {
     // PMC is only ever asked for the applied size. (#232)
     const pageSize = Math.min(input.pageSize, PAGE_SIZE_CAP);
     const result = await epmc.search({
-      query: input.query,
+      query: europePmcQuery(input.query),
       resultType: input.resultType,
       pageSize,
       cursorMark: input.cursorMark,

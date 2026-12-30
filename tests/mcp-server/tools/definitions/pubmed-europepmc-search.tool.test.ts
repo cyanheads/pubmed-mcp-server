@@ -752,6 +752,61 @@ describe('pubmedEuropepmcSearchTool searchUrl (issue #150)', () => {
   });
 });
 
+describe('pubmedEuropepmcSearchTool searches both micro characters (issue #400)', () => {
+  /** The micro sign, U+00B5, and the Greek letter mu, U+03BC, which look the same. */
+  const MICRO = '\u00b5';
+  const MU = '\u03bc';
+  const group = `(ABSTRACT:"10 ${MICRO}g/mL" OR ABSTRACT:"10 ${MU}g/mL")`;
+  const ran = `(${group}) AND (SRC:"MED" OR SRC:"PMC" OR SRC:"PPR")`;
+
+  beforeEach(() => {
+    mockSearch.mockReset();
+    mockGetEpmc.mockReset();
+    mockGetEpmc.mockReturnValue({ search: mockSearch });
+    mockSearch.mockResolvedValue(page(6960, [], ran));
+  });
+
+  it.each([
+    ['the micro sign', MICRO],
+    ['the Greek letter', MU],
+  ])('typed with %s, and shows the search that ran on both surfaces', async (_label, typed) => {
+    const result = await runToolContract(pubmedEuropepmcSearchTool, {
+      query: `ABSTRACT:"10 ${typed}g/mL"`,
+    });
+    const structured = result.structuredContent as { searchUrl: string; query: string };
+
+    expect(mockSearch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ query: group }));
+    expect(structured.query).toBe(ran);
+    expect(new URL(structured.searchUrl).searchParams.get('query')).toBe(ran);
+    expect(contractText(result)).toContain(`**Effective Query:** \`${ran}\``);
+    expect(contractText(result)).toContain(`**Search URL:** <${structured.searchUrl}>`);
+  });
+
+  it('repeats the same search for the next page', async () => {
+    for (const cursorMark of ['*', 'AoIIQXNkZg==']) {
+      await runToolContract(pubmedEuropepmcSearchTool, {
+        query: `ABSTRACT:"10 ${MICRO}g/mL"`,
+        cursorMark,
+      });
+    }
+    expect(mockSearch.mock.calls.map(([params]) => params.query)).toEqual([group, group]);
+  });
+
+  it.each([`TITLE:${MICRO}CT OR TITLE:${MU}CT`, 'ABSTRACT:"10 ug/mL"'])(
+    'sends %s as written',
+    async (query) => {
+      await runToolContract(pubmedEuropepmcSearchTool, { query });
+      expect(mockSearch).toHaveBeenCalledWith(expect.objectContaining({ query }));
+    },
+  );
+
+  it('says so in the advertised `query` description', () => {
+    const description = pubmedEuropepmcSearchTool.input.shape.query.description ?? '';
+    expect(description).toContain(MICRO);
+    expect(description).toContain(MU);
+  });
+});
+
 describe('pubmedEuropepmcSearchTool total match count in the header (issue #147)', () => {
   beforeEach(() => {
     mockSearch.mockReset();
