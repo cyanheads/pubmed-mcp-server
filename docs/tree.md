@@ -1,6 +1,6 @@
 # pubmed-mcp-server - Directory Structure
 
-Generated on: 2026-12-29 00:29:09
+Generated on: 2026-12-30 02:17:15
 
 ```text
 pubmed-mcp-server/
@@ -177,6 +177,7 @@ pubmed-mcp-server/
 │   │           ├── _budget.ts
 │   │           ├── _cited-by.ts
 │   │           ├── _concepts.ts
+│   │           ├── _europepmc-query.ts
 │   │           ├── _europepmc-record.ts
 │   │           ├── _filter-clauses.ts
 │   │           ├── _fulltext-budget.ts
@@ -384,6 +385,7 @@ pubmed-mcp-server/
 │   │           ├── _author-names.test.ts
 │   │           ├── _budget.test.ts
 │   │           ├── _cited-by.test.ts
+│   │           ├── _europepmc-query.test.ts
 │   │           ├── _filter-clauses.test.ts
 │   │           ├── _fuzz-helpers.ts
 │   │           ├── _geo-series.test.ts

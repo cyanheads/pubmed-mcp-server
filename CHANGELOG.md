@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [2.13.2](changelog/2.13.x/2.13.2.md) — 2026-12-29
+
+Europe PMC searches match both micro characters, fewer PubMed amounts go out both ways, author notices fit lists and degrees, full text reports missed structured text and finds funding in acknowledgments, and BibTeX and RIS carry retractions.
+
 ## [2.13.1](changelog/2.13.x/2.13.1.md) — 2026-12-28
 
 A misspelled author no longer matches other authors by initials, a quoted amount finds records that print either micro character, and pubmed_fetch_fulltext lists supplementary files wherever an article links them and returns author notes deposited without a label.
